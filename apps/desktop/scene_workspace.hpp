@@ -96,6 +96,16 @@ public:
     }
 
     [[nodiscard]] const rackScene::Editor& sceneBank() const noexcept { return assembly_.editor(); }
+    [[nodiscard]] rackEq::Bands peakEq() const noexcept {
+        const auto& current=assembly_.editor().snapshot().current;
+        return rackEq::join(current.effects.eq,current.extraEq);
+    }
+    [[nodiscard]] bool mayEditRackEq() const noexcept {
+        return !front_ && !assembly_.locked() && !chooser_ && !inFlight_ && !staged_;
+    }
+    [[nodiscard]] bool saveRackEq(const rackEq::Bands& shown,const rackEq::Bands& value) noexcept {
+        return mayEditRackEq() && bool(assembly_.forOwnedPanel().replacePeakEq(shown,value));
+    }
 
     void paint(juce::Graphics& g) override { g.fillAll(dark_); }
     void resized() override {
@@ -337,6 +347,9 @@ public:
         sceneView_.onClick=[this]{ show(View::scenes); };
         takeView_.onClick=[this]{ show(View::take); };
         rack_.onStateChanged=[this](State state) { if (onStateChanged) onStateChanged(state); };
+        rack_.eqDraft().onSaveDraft=[this](const rackEq::Bands& shown,const rackEq::Bands& proposed) {
+            return front_==View::rack && isShowing() && !rack_.armEnabled() && scene_.saveRackEq(shown,proposed);
+        };
         show(View::rack);
     }
     ~RackWithScenes() override { stopTimer(); }
@@ -380,12 +393,20 @@ private:
     }
     void refreshFront() {
         scene_.setFront(front_==View::scenes && isShowing());
-        if (front_==View::take && isShowing()) {
-            takePanel_.refresh();
+        refreshRackEq();
+        if (isShowing() && (front_==View::take || front_==View::rack)) {
+            if (front_==View::take) takePanel_.refresh();
             startTimerHz(6);
         } else stopTimer();
     }
-    void timerCallback() override { takePanel_.refresh(); }
+    void refreshRackEq() {
+        rack_.eqDraft().follow(scene_.peakEq(),
+            front_==View::rack && isShowing() && !rack_.armEnabled() && scene_.mayEditRackEq());
+    }
+    void timerCallback() override {
+        if (front_==View::take) takePanel_.refresh();
+        else if (front_==View::rack) refreshRackEq();
+    }
     RackPanel rack_;
     SceneWorkspace scene_;
     // This workbench never injects a native lease. Display and explicit

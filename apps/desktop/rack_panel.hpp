@@ -2,6 +2,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "core/rack/endpoint_inventory.hpp"
 #include "backing_codec_preview.hpp"
+#include "apps/desktop/four_band_eq_panel.hpp"
 #include "session.hpp"
 #if VOXGLEAM_DESKTOP_SMOKE
 #include <iostream>
@@ -21,6 +22,7 @@ public:
         addAndMakeVisible(state_);
         addAndMakeVisible(detail_);
         addAndMakeVisible(backingPick_);
+        addAndMakeVisible(eq_);
         backingPick_.setButtonText(t("导入伴奏"));
         backingPick_.setTitle(t("导入本地伴奏预览，不开启播放"));
         backingPick_.onClick=[this] {
@@ -69,6 +71,8 @@ public:
     [[nodiscard]] auto selectedBackingPreview() const noexcept { return backing_; }
     [[nodiscard]] bool selectingBackingPreview() const noexcept { return backingInFlight_ || bool(backingChooser_); }
 
+    [[nodiscard]] FourBandEqPanel& eqDraft() noexcept { return eq_; }
+
     void paint(juce::Graphics& g) override {
         using namespace juce;
         g.fillAll(dark);
@@ -79,7 +83,7 @@ public:
         label(g,t("实时处理与路由   /   DSP 与控件仅预览"),subtitle.reduced(8,0), subdued,11.5f);
         auto tail = r.removeFromBottom(28);
         label(g,t("监听：关闭    推流：未连接    不会切换到系统默认设备。"),tail.reduced(8,0),subdued,12.f);
-        auto eq = r.removeFromBottom(juce::jlimit(122,212,getHeight()/3));
+        auto eq = r.removeFromBottom(eqHeight());
         r.removeFromBottom(6);
         auto mic = r.removeFromLeft(juce::jlimit(140,205,getWidth()/5));
         r.removeFromLeft(6);
@@ -91,7 +95,7 @@ public:
         shell(g,mic); shell(g,r); shell(g,sends); shell(g,output); shell(g,eq);
         auto a=body(g,mic,t("麦克风"),t("未开启"));
         row(g,a.removeFromTop(26),t("噪声门"),t("未启用"));
-        row(g,a.removeFromTop(26),t("均衡"),t("未启用"));
+        row(g,a.removeFromTop(26),t("均衡"),t("场景草稿"));
         row(g,a.removeFromTop(26),t("压缩"),t("未启用"));
         row(g,a.removeFromTop(26),t("去齿"),t("未启用"));
         row(g,a.removeFromTop(26),"VST3",t("未加载"));
@@ -130,24 +134,12 @@ public:
         strip(g,pair,t("监听"),t("已停止"));
         strip(g,d,t("推流"),t("未连接"));
 
-        auto e=body(g,eq,t("均衡"),t("未启用"));
-        const auto controls=e.removeFromRight(juce::jlimit(225,334,getWidth()/3));
-        e.removeFromRight(6);
-        auto axis=e.removeFromBottom(17);
-        constexpr const char* freqs[]{"40", "100", "200", "500", "1k", "2k", "5k", "10k"};
-        for (int i=0;i<8;++i)
-            label(g,freqs[i],axis.withX(axis.getX()+axis.getWidth()*i/8).withWidth(axis.getWidth()/8),
-                  subdued,9.5f,Justification::centred);
-        mesh(g,e,16,8);
-        g.setColour(rail);
-        g.drawHorizontalLine(e.getCentreY(),static_cast<float>(e.getX()),static_cast<float>(e.getRight()));
-        auto p=controls;
-        row(g,p.removeFromTop(26),"HPF",t("未启用"));
-        row(g,p.removeFromTop(26),t("峰值 EQ 1"),t("未启用"));
-        row(g,p.removeFromTop(26),t("峰值 EQ 2"),t("未启用"));
     }
 
     void resized() override {
+        auto eqArea=getLocalBounds().reduced(9,7);
+        eqArea.removeFromBottom(28);
+        eq_.setBounds(eqArea.removeFromBottom(eqHeight()).reduced(1));
         auto r=getLocalBounds().reduced(19,12).removeFromTop(31);
         notArmed_.setBounds(r.removeFromRight(112));
         r.removeFromRight(6);
@@ -162,6 +154,7 @@ public:
         backingPick_.setBounds(b.removeFromTop(29).removeFromRight(96).reduced(4,3));
     }
 private:
+    int eqHeight() const noexcept { return juce::jlimit(145,212,getHeight()/3); }
     static void drawPeaks(juce::Graphics& g,Rect area,const std::array<voxgleam::rack::Envelope,
                           voxgleam::rack::backingPreviewBins>& points,const juce::String& channel) {
         auto r=area.reduced(5,4);
@@ -388,6 +381,7 @@ private:
     }
     voxgleam::rack::PanelGuard guard_;
     juce::TextButton check_,notArmed_,backingPick_;
+    FourBandEqPanel eq_;
     juce::Label state_,detail_;
     uint64_t generation_{};
     bool inFlight_{};

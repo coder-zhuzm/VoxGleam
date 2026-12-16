@@ -1,6 +1,7 @@
 #pragma once
 #include "core/use_case/publish.hpp"
 #include "core/use_case/wav.hpp"
+#include "take_checkpoint.hpp"
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -22,6 +23,7 @@ struct TakeConfig {
     unsigned sampleRate{};
     std::uint64_t firstFrame{};
     Tracks tracks;
+    bool interruptedRecovery{}; // Opt-in disk checkpoints; never used by the audio producer.
 };
 using Samples = std::span<const float>;
 struct Stereo { Samples left, right; };
@@ -72,6 +74,7 @@ public:
             slots_ = std::make_unique<Slot[]>(queueBlocks);
             // Freeze relative paths now, not at the time of publication.
             batch_.emplace(std::filesystem::absolute(destination), false);
+            if (config_.interruptedRecovery) recovery::reserveTakeIdentity(*batch_);
             for (unsigned i = 0; i < streams_.size(); ++i) {
                 if (!enabled_[i]) continue;
                 auto& f = streams_[i];
@@ -136,6 +139,8 @@ public:
                 written_ += b.frames;
                 tail_.store(++tail, std::memory_order_release);
             }
+            if (config_.interruptedRecovery && status()==TakeStatus::capturing
+                && written_-checkpointed_>=config_.sampleRate) checkpoint();
         } catch (...) {
             fail(TakeStatus::writeFailed);
         }
@@ -217,7 +222,24 @@ private:
             }
         }
         streams_[i].write(packed.data(), static_cast<std::streamsize>(n));
+        if (config_.interruptedRecovery) digests_[i].update({packed.data(),n});
         return true;
+    }
+
+    void checkpoint() {
+        if (written_==checkpointed_) return;
+        std::string body="VOXGLEAM_PCM24_CHECKPOINT_1\nid "+batch_->stage.filename().string()
+            +"\nrate "+std::to_string(config_.sampleRate)+"\nfirst "+std::to_string(config_.firstFrame)
+            +"\nframes "+std::to_string(written_)+"\n";
+        for (unsigned i=0;i<enabled_.size();++i) {
+            if (!enabled_[i]) continue;
+            streams_[i].flush();
+            recovery::syncFile(batch_->stage/names_[i]);
+            body+=std::string("stem ")+names_[i]+" "+std::to_string(width(i))+" "
+                +std::to_string(written_*width(i)*3u)+" "+digests_[i].digest()+"\n";
+        }
+        recovery::persist(batch_->stage,body);
+        checkpointed_=written_;
     }
 
     void publish() noexcept {
@@ -226,6 +248,8 @@ private:
             return;
         }
         try {
+            // Anchor the complete final prefix before repairing RIFF sizes.
+            if (config_.interruptedRecovery) checkpoint();
             for (unsigned i = 0; i < streams_.size(); ++i) {
                 if (!enabled_[i]) continue;
                 auto& f = streams_[i];
@@ -249,6 +273,8 @@ private:
         }
     }
 
+    std::array<recovery::Sha256,4> digests_{};
+    std::uint64_t checkpointed_{};
     TakeConfig config_;
     std::array<bool,4> enabled_{};
     std::atomic<TakeStatus> state_{TakeStatus::capturing};

@@ -1,0 +1,12 @@
+# Standalone entrypoint, or default-off caller under root BUILD_TESTING.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  cmake_minimum_required(VERSION 3.20)
+  project(VoxGleamSoftwareRateOutputTest LANGUAGES CXX)
+  include(CTest)
+endif()
+add_executable(vg_software_rate_output software_rate_output_test.cpp)
+target_compile_features(vg_software_rate_output PRIVATE cxx_std_20)
+target_include_directories(vg_software_rate_output PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+set_target_properties(vg_software_rate_output PROPERTIES CXX_EXTENSIONS OFF)
+add_test(NAME vg_software_rate_output COMMAND vg_software_rate_output)
+set_tests_properties(vg_software_rate_output PROPERTIES TIMEOUT 20)
