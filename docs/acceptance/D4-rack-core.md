@@ -31,3 +31,7 @@ ctest --test-dir build -R '^vg_rack_mixer$' --output-on-failure
 构建时启用 `-DVOXGLEAM_BUILD_RACK_PROBE=ON`，运行 `voxgleam-rack-probe`。它用 Windows Core Audio 分开列举活动录音与播放端点，读取 [PnP Container ID](https://learn.microsoft.com/en-us/windows/win32/coreaudio/device-properties) 匹配可能来自同一设备的端点。没有分配容器 ID 或为系统/空值时不配对。不按名称配对，不请求默认设备，不启动麦克风或输出；日志只打印计数。
 
 [原生 Windows CI](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49755142500)：MSVC 编译通过，混音与路由 CTest 2/2；系统枚举调用成功，runner 返回 0 个录音端点、0 个播放端点，因此尚未验证真实声卡上的容器配对和采集/播放。首次 CI 的 Windows SDK 外部 CLSID/IID 链接错误已改为使用 SDK 类型自带 UUID。
+
+## 便携机架音频图
+
+话筒噪声门 → 复用的高通/两段 EQ/压缩/去齿与输出增益 → 居中混音；伴奏保持立体声、绕过话筒效果。会话验证不通过、关输出或失联时不得输出；旧回调不能改变当前会话的斜坡和状态。原始输入只读、FX 用固定工作缓冲区；错误或重叠缓冲区需要宿主接收失败并丢块。Linux CTest 11/11，合成图专项 ASan/UBSan 通过（未测 LeakSanitizer）。这不包含真实设备回调线程桥接、四段 EQ、发送、母线真峰限幅或完整客户端界面。

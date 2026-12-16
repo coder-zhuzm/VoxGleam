@@ -35,6 +35,7 @@ public:
         return rate_ != 0;
     }
     void reset() noexcept { micGain_ = backingGain_ = mainGain_ = 0.0f; }
+    static bool buffersValid(Inputs in, Output out) noexcept { return validBuffers(in,out); }
     Result process(Inputs in, Output out, const Controls& c) noexcept {
         if (!validBuffers(in, out)) {
             reset();
