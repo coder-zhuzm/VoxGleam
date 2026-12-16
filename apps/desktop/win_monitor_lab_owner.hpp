@@ -1,6 +1,7 @@
 #pragma once
 #ifdef _WIN32
 #include "core/rack/wasapi_preflight.hpp"
+#include "win_monitor_lab_backing.hpp"
 #if defined(VOXGLEAM_ENABLE_WASAPI_MONITOR_LAB) && defined(VOXGLEAM_ENABLE_WASAPI_SILENT_PROBE) && \
     defined(VOXGLEAM_ENABLE_WASAPI_RENDER_SHADOW)
 #define VOXGLEAM_WINDOWS_LAB_PAGE_HAS_NATIVE 1
@@ -21,14 +22,27 @@ using voxgleam::rack::InventoryStatus;
 enum class Access { unknown, denied, granted };
 using ReadAccess=Access(*)() noexcept; // trusted OS-only, read-only, never prompts
 using Clock=std::chrono::steady_clock;
-enum class Action { refresh, inspect, audition };
+enum class Action { refresh, inspect, audition
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+    , prepareBacking
+#endif
+};
 enum class End { refreshed, noPair, inspected, needsRefresh, cancelled, denied, unavailable,
-                 unexpected, noStreamAcquired, closedAndDrained, closeUnknown };
+                 unexpected, noStreamAcquired, closedAndDrained, closeUnknown
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+                 , backingPrepared, backingRejected
+#endif
+};
 struct Selection {
     int capture{},playback{}; // presentation indices in the current catalog ONLY
     unsigned rate{},period{},channel{}; // channel is one-based in UI
     bool operator==(const Selection&) const = default;
 };
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+inline BackingKey backingKey(Selection s,std::uint64_t revision) noexcept {
+    return {revision,s.capture,s.playback,s.rate,s.period,s.channel};
+}
+#endif
 struct Confirmations {
     bool headphonesLow{}, allowCapture{}, softwareOnlyDirectOff{};
     [[nodiscard]] bool all() const noexcept { return headphonesLow && allowCapture && softwareOnlyDirectOff; }
@@ -40,6 +54,11 @@ struct Job {
     std::uint64_t revision{};
     Clock::time_point reviewExpires{};
     std::stop_source cancel;
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+    std::filesystem::path backingPath{};
+    std::shared_ptr<const BackingOffer> backing{};
+    bool expectsBacking{};
+#endif
 };
 struct Row {
     int index{};
@@ -58,6 +77,9 @@ struct Message {
     double relativePpm{};
     unsigned peakBuffered{},underruns{},overruns{};
     bool auditionCancelled{};
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+    std::shared_ptr<const BackingOffer> backing;
+#endif
 #ifdef VOXGLEAM_WINDOWS_LAB_PAGE_HAS_NATIVE
     wa::ProbeEnd probeEnd{wa::ProbeEnd::notAuthorized};
 #endif
@@ -204,6 +226,24 @@ private:
             return m;
         }
 
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+        if(job.action==Action::prepareBacking) {
+            if(!ticket_ || ticket_->revision!=job.revision || ticket_->selection!=job.selected ||
+               job.backingPath.empty() || !bothMatch(ticket_->inspection,ticket_->inspection)) {
+                m.end=End::backingRejected; return m;
+            }
+            try {
+                m.backing=prepareBackingOffer(job.backingPath,backingKey(job.selected,job.revision),stopped);
+            } catch(const voxgleam::app::detail::Cancelled&) {
+                m.end=End::cancelled; return m;
+            } catch(...) {
+                m.end=End::backingRejected; return m;
+            }
+            m.end=stopped.stop_requested()?End::cancelled:m.backing?End::backingPrepared:End::backingRejected;
+            return m;
+        }
+#endif
+
 #ifdef VOXGLEAM_WINDOWS_LAB_PAGE_HAS_NATIVE
         // Consume before doing any work. No retry/restore may reuse approval.
         auto reviewed=std::exchange(ticket_,std::nullopt);
@@ -231,6 +271,13 @@ private:
            verified->captureIdForNativeBinding()!=native->captureIdForNativeBinding() ||
            verified->playbackIdForNativeBinding()!=native->playbackIdForNativeBinding() ||
            Clock::now()>=job.reviewExpires) {m.end=End::needsRefresh;return m;}
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+        if(job.expectsBacking!=static_cast<bool>(job.backing) ||
+           (job.backing && !stillCurrent(*job.backing,backingKey(job.selected,job.revision),stopped))) {
+            m.end=stopped.stop_requested()?End::cancelled:End::backingRejected;
+            return m;
+        }
+#endif
         if(access_()!=Access::granted) {m.end=End::denied;return m;}
         {
             const std::lock_guard lock(mutex_);
@@ -247,8 +294,17 @@ private:
             m.end=End::cancelled;
             return m;
         }
-        const auto ret=lab->run(*proposed,{wa::LabConsent::currentHeadphonesCaptureAndSoftwareMonitor,
-            true,true,job.selected.rate,job.selected.period,job.selected.channel-1,6000});
+        unsigned duration=6000;
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+        if(job.backing) duration=10000; // still within the native lab's hard cap
+#endif
+        const wa::LabRequest request{wa::LabConsent::currentHeadphonesCaptureAndSoftwareMonitor,
+            true,true,job.selected.rate,job.selected.period,job.selected.channel-1,duration};
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+        const auto ret=job.backing?lab->run(*proposed,request,job.backing->lane):lab->run(*proposed,request);
+#else
+        const auto ret=lab->run(*proposed,request);
+#endif
         {
             const std::lock_guard lock(mutex_);
             active_.reset(); // stop worker's local shared_ptr remains valid

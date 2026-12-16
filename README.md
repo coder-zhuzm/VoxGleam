@@ -14,7 +14,7 @@
 2. **盲听**：选自然、清晰或温暖；生成与原声对齐的匿名版本。先选偏好（或无偏好），再揭晓处理。
 3. **交回 DAW**：重新渲染所选 WAV，导出适用预设。也可保存本地工程，下次恢复原选区，不自动播放。
 
-「机架」已可导入最长 5 分钟的单声道或立体声 WAV、AIFF 并预览波形（FLAC 为可选构建）。无效替换或取消不会清掉已有伴奏。场景配置与录音输出页已接入；录音、推流在路由未准备时锁定。**机架还不能用麦克风或播放伴奏**。分析页可审阅本地建议、手动生成同选区的等响 A/B 文件，不改变已有盲听或导出，也不自动播放。VoxGleam 不做换声、修音或人声分离。
+「机架」已可导入最长 5 分钟的单声道或立体声 WAV、AIFF 并预览波形（FLAC 为可选构建；Mac 可选 AAC-LC 的 M4A/ADTS 波形预览，不是播放）。无效替换或取消不会清掉已有伴奏。场景配置与录音输出页已接入；录音、推流在路由未准备时锁定。**机架还不能用麦克风或播放伴奏**。分析页可审阅本地建议、手动生成同选区的等响 A/B 文件，不改变已有盲听或导出，也不自动播放。VoxGleam 不做换声、修音或人声分离。
 
 ## 快速开始
 
@@ -35,9 +35,9 @@ python3 examples/make_demo.py run-demo
 
 | 入口 | 已验证 | 尚未验证 |
 | --- | --- | --- |
-| 原生桌面 | [Windows x64 37/37、macOS 27 arm64 38/38](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49796808634)：原生构建、中文工程重开、机架页往返及保持静音；Linux 40/40 | Windows/Mac 真实声卡、系统文件选择器 |
+| 原生桌面 | [Windows x64 41/41](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49801168635)、[macOS 27 arm64 42/42](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49800124073)：原生构建、中文工程重开、机架页往返及保持静音；Linux 42/42 | Windows/Mac 真实声卡、系统文件选择器 |
 | 实验设备页 | Mac 与 Windows 可选只读页已通过原生构建，默认关闭；Windows 耳返实验目标只编译、未启动 | 实际耳返、断线静音与释放重开，见[声卡验收清单](docs/acceptance/audio-lab-handoff.md) |
-| 机架伴奏 | Linux 实际选择器验过 WAV；AIFF 读取通过 Windows、Mac 和 Linux 回归，可选 FLAC 通过 Linux 回归；[验收记录](docs/acceptance/D4-backing-intake.md) | 机架实际播放、话筒输入、录音和推流 |
+| 机架伴奏 | Linux 实际选择器验过 WAV；AIFF 读取通过 Windows、Mac 和 Linux 回归，可选 FLAC 通过 Linux 回归，Mac 可选 M4A/ADTS 通过原生合成样本；[验收记录](docs/acceptance/D4-backing-intake.md) | 机架实际播放、话筒输入、录音和推流 |
 | 机架内核 | 设备安全检查、场景状态、24-bit 分轨、双母线及本地参数审阅完成合成回归；Linux 验过自家 VST3 的离线对齐；Mac VST3/AUv2 仅构建和读取元数据；[运行范围](docs/acceptance/rack-foundations.md) | 连接声卡、托管第三方插件或在工作台用这些功能 |
 | 离线处理 | 合成 WAV、44.1/48 kHz、等响与真峰值 | 真人录音的听感与偏好 |
 | 可选 VST3 | Linux 与 Windows x64：原生编译和隔离宿主 | Windows 插件原生窗口、Mac VST3/AU、Studio One 6、Routist R2 |
