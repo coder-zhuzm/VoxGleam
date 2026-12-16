@@ -36,3 +36,8 @@
 - 同一工作台内重新打开相同工程，保留选区、A/B 和当前位置。切换前有未保存保护，取消或保存副本失败不会切走。Linux 的 Workbench 合成夹具实跑；[Windows x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49845857497/job/153591530593)、[macOS 27 arm64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49854180780/job/153621336248) 实跑原生工程保存／重开及 11 个拒绝场景，不等于系统对话框点击或跨进程单实例验收。
 - `scripts/recording/recover_take.py guided` 为明确选定且已停止的检查点目录展示可恢复时长和音轨，只有人工确认才写部分副本，不覆盖原件。Linux 与 macOS 各 11/11；Windows 定向项内 6 项通过、其余 5 项因平台条件跳过。不是桌面恢复功能，也不保证断电、真声卡或正在写入的录音。
 - Mac 的正式复测等待测试程序输出完整状态行，避免把半行当成工程失败；不改变产品行为。双端覆盖来自分别的定向运行，不是旧全量复跑。
+
+## 2026-12-17 · 单实例启动守卫（默认关闭）
+
+- 固定平台身份，只允许主实例打开工作台；第二次启动只尝试系统级激活已验证的同一应用，不转发文件、命令行参数或 URL，身份未知失败即止。默认构建不启用。
+- [Windows x64 原生编译](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49855797088/job/153627026111)和[macOS 27 Apple Silicon 原生编译](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49857184661/job/153647302105)通过。两端各运行了 2 个纯启动策略测试；macOS 另过 23 项纯身份判断。没有实际打开工作台，不是操作系统窗口唤醒、最小化还原、跨登录边界或快速双开实测；这些必须在隔离真机验证后才能考虑默认启用。
