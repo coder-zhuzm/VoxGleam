@@ -8,3 +8,7 @@ Verified source: [162dc74](https://github.com/coder-zhuzm/VoxGleam/actions/runs/
 - **Local suggestions:** strict JSON allowlist, preview, explicit apply and undo; no remote models or integration with the production workbench.
 
 Separate work in progress is not on this release path. No install package, Studio One 6, Routist R2 or OBS validation.
+
+## Second validation batch
+
+[Native Windows 27/27 and macOS 27 arm64 28/28](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49774796870); Linux 28/28. Native desktop builds, Chinese-path project reopen and disarmed Rack round trip passed. Synthetic scanner process faults/timeouts, separate monitor/stream buses, and the injectable HAL duplex contract passed. Linux only: the helper enumerated the project's own VST3 factory; the local suggestion panel passed native keyboard, clipboard and compact-layout tests in its separate fixture. This is not a security sandbox or a claim about third-party hosting. The real scanner worker is opt-in, currently Linux/Windows only, not loaded into the main UI. No actual audio device or model was used.

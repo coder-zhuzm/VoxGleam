@@ -35,9 +35,9 @@ python3 examples/make_demo.py run-demo
 
 | 入口 | 已验证 | 尚未验证 |
 | --- | --- | --- |
-| 原生桌面 | [Windows x64 24/24、macOS 27 arm64 25/25](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49770602159)：原生构建、中文工程重开、机架页往返及保持静音；Linux 实际窗口和盲听导出 | Windows/Mac 真实声卡、系统文件选择器 |
+| 原生桌面 | [Windows x64 27/27、macOS 27 arm64 28/28](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49774796870)：原生构建、中文工程重开、机架页往返及保持静音；Linux 实际窗口和盲听导出 | Windows/Mac 真实声卡、系统文件选择器 |
 | 机架伴奏 | Linux 实际选择器：WAV 导入、左右波形、错误或取消保留上一份；[验收记录](docs/acceptance/D4-backing-intake.md) | 机架实际播放、话筒输入、录音和推流 |
-| 机架内核 | 设备识别与安全检查、插件场景状态、同步 24-bit 分轨、本地参数审阅通过合成测试；[运行范围](docs/acceptance/rack-foundations.md) | 连接声卡、托管第三方插件或在工作台用这些功能 |
+| 机架内核 | 设备安全检查、场景状态、24-bit 分轨、双母线及本地参数审阅完成合成回归；Linux 隔离扫描验过自家 VST3；[运行范围](docs/acceptance/rack-foundations.md) | 连接声卡、托管第三方插件或在工作台用这些功能 |
 | 离线处理 | 合成 WAV、44.1/48 kHz、等响与真峰值 | 真人录音的听感与偏好 |
 | 可选 VST3 | Linux 与 Windows x64：原生编译和隔离宿主 | Windows 插件原生窗口、Mac VST3/AU、Studio One 6、Routist R2 |
 

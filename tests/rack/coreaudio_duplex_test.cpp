@@ -1,0 +1,279 @@
+#include "core/rack/coreaudio_duplex.hpp"
+#include <array>
+#include <cstdio>
+#include <stdexcept>
+#include <thread>
+
+namespace {
+using namespace voxgleam::rack;
+using namespace voxgleam::rack::core_audio;
+using Time = DuplexMonitor::Time;
+constexpr auto reviewed=Monitoring::reviewedSoftwareOnly;
+void check(bool b,const char* why) { if (!b) throw std::runtime_error(why); }
+CallbackControls armed() { CallbackControls c; c.mix.armed=true; return c; }
+
+struct FakeHal final : DuplexHal {
+    explicit FakeHal(unsigned rate=48000,unsigned frames=128,Layout layout=Layout::planarFloat32) {
+        spec.catalog.summary.status=InventoryStatus::ok;
+        spec.catalog.duplex.push_back({"Synthetic duplex",17,rate,frames});
+        spec.device={spec.catalog.duplex[0],PhysicalTransport::physical,
+                     {rate,frames,2,layout,true},{rate,frames,2,layout,true},
+                     true,true,false,true,true};
+    }
+    Snapshot read(const DuplexCandidate&) noexcept override { ++reads; return spec; }
+    Acquisition watch(std::uint32_t device,std::shared_ptr<CycleReceiver> next) noexcept override {
+        ++watches;
+        if (device!=spec.device.binding.objectId) return Acquisition::rejected;
+        if (receiver) return Acquisition::busy;
+        receiver=std::move(next); // partial registration is possible on an error
+        if (driftOnWatch) spec.device.output.rate=96000;
+        if (lostOnWatch) receiver->fault(RouteFault::disconnected);
+        return watchResult;
+    }
+    Acquisition start(std::uint32_t device,const CycleReceiver& owner) noexcept override {
+        if (device!=spec.device.binding.objectId || receiver.get()!=&owner) return Acquisition::rejected;
+        ++starts;
+        return startResult;
+    }
+    CloseReceipt close(std::uint32_t device,const CycleReceiver& owner) noexcept override {
+        if (receiver.get()!=&owner) return CloseReceipt::closedAndDrained;
+        if (device!=spec.device.binding.objectId) return CloseReceipt::unknown;
+        ++stops;
+        if (closeResult==CloseReceipt::closedAndDrained) receiver.reset();
+        return closeResult;
+    }
+    Snapshot spec;
+    std::shared_ptr<CycleReceiver> receiver;
+    Acquisition watchResult{Acquisition::ok},startResult{Acquisition::ok};
+    CloseReceipt closeResult{CloseReceipt::closedAndDrained};
+    bool driftOnWatch{},lostOnWatch{};
+    unsigned reads{},watches{},starts{},stops{};
+};
+
+struct Block {
+    explicit Block(DuplexCandidate d,Layout layout)
+        : device(d.objectId),n(d.frames),interleaved(layout==Layout::interleavedFloat32) {
+        input0.fill(.82f); input1.fill(.27f);
+        for (unsigned i=0;i<2*n;i+=2) { mixed[i]=.82f; mixed[i+1]=.27f; }
+    }
+    Disposition send(CycleReceiver& to,int delta=0,bool timeValid=true,bool aliased=false) {
+        out0.fill(.99f); out1.fill(.99f); outLR.fill(.99f);
+        tick+=n+delta;
+        std::array<InputBuffer,2> in{{{std::span(input0).first(n)},{std::span(input1).first(n)}}};
+        std::array<OutputBuffer,2> out{{{std::span(out0).first(n)},{std::span(out1).first(n)}}};
+        if (interleaved) {
+            in[0].samples=std::span(mixed).first(n*2);
+            out[0].samples=std::span(outLR).first(n*2);
+        }
+        if (aliased) out[0].samples=interleaved?std::span(mixed).first(2*n):std::span(input0).first(n);
+        return to.cycle({device,std::span(in).first(interleaved?1:2),std::span(out).first(interleaved?1:2),
+                         tick,tick+628.25,timeValid});
+    }
+    void silent(CycleReceiver& to) {
+        check(send(to)==Disposition::silence,"expected silence");
+        if (interleaved) {
+            for (unsigned i=0;i<n*2;++i) check(outLR[i]==0,"interleaved zero");
+        } else {
+            for (unsigned i=0;i<n;++i) check(out0[i]==0 && out1[i]==0,"planar zero");
+        }
+    }
+    void audible(CycleReceiver& to) {
+        check(send(to)==Disposition::written && send(to)==Disposition::written,"software monitoring");
+        const auto l=interleaved?outLR[2*n-2]:out0[n-1];
+        const auto r=interleaved?outLR[2*n-1]:out1[n-1];
+        check(std::abs(l-.27f)<.0001f && l==r,"physical second input, no downmix, centered stereo");
+    }
+    std::uint32_t device;
+    unsigned n;
+    bool interleaved;
+    double tick{};
+    std::array<float,512> input0{},input1{},mixed{},out0{},out1{},outLR{};
+};
+
+void consent() {
+    FakeHal hal;
+    DuplexMonitor owner(hal);
+    const auto choice=hal.spec.device.binding;
+    check(owner.state()==StreamState::idle && !hal.reads,"construction does no HAL work");
+    check(!owner.connect(choice,1,false,reviewed,{}) &&
+          !owner.connect(choice,1,true,Monitoring::unknown,{}) &&
+          !owner.connect(choice,1,true,Monitoring::hardwareDirect,{}) && !hal.reads,"explicit monitoring review required");
+    const auto original=hal.spec;
+    const auto reject=[&](auto modify) {
+        hal.spec=original;
+        modify(hal.spec);
+        check(!owner.connect(choice,1,true,reviewed,{}) && !hal.watches && !hal.starts,"invalid facts cannot acquire");
+    };
+    reject([](auto& s){s.device.hasExistingMicPermission=false;});
+    reject([](auto& s){s.device.alive=false;});
+    reject([](auto& s){s.device.busy=true;});
+    reject([](auto& s){s.device.singleDuplexPath=false;});
+    reject([](auto& s){s.device.fixedPeriod=false;});
+    reject([](auto& s){s.device.transport=PhysicalTransport::aggregate;});
+    reject([](auto& s){s.device.transport=PhysicalTransport::virtualDevice;});
+    reject([](auto& s){s.device.output.exactNativeFloat32=false;});
+    reject([](auto& s){s.device.output.frames=256;});
+    reject([](auto& s){s.device.input.channels=1;});
+    reject([](auto& s){s.device.output.channels=3;});
+    reject([](auto& s){s.device.output.layout=Layout::interleavedFloat32;});
+    reject([](auto& s){s.catalog.duplex.push_back(s.catalog.duplex.front());});
+    reject([](auto& s){s.catalog.duplex[0].uid="Different UID, same runtime ID";});
+    reject([](auto& s){s.catalog.duplex[0].objectId=98;});
+    reject([](auto& s){s.device.binding.uid="Fresh catalog mismatch";});
+    hal.spec=original;
+    hal.driftOnWatch=true;
+    check(!owner.connect(choice,1,true,reviewed,{}) && hal.watches==1 && !hal.starts &&
+          hal.stops==1 && !hal.receiver,"format drift during listener registration never opens");
+    hal.spec=original; hal.driftOnWatch=false; hal.lostOnWatch=true;
+    check(!owner.connect(choice,1,true,reviewed,{}) && !hal.starts && hal.stops==2 &&
+          !hal.receiver,"listener reports disconnect before start");
+    hal.lostOnWatch=false; hal.watchResult=Acquisition::rejected;
+    check(!owner.connect(choice,1,true,reviewed,{}) && !hal.starts && hal.stops==3 &&
+          !hal.receiver,"partial registration gets closed");
+    hal.watchResult=Acquisition::ok; hal.startResult=Acquisition::busy;
+    check(!owner.connect(choice,1,true,reviewed,{}) && hal.starts==1 && hal.stops==4 &&
+          !hal.receiver,"busy start closes only its own receiver");
+}
+
+void matrix(unsigned rate,unsigned frames,Layout layout) {
+    FakeHal hal(rate,frames,layout);
+    DuplexMonitor owner(hal);
+    const auto choice=hal.spec.device.binding;
+    const auto start=Time{};
+    const auto id=owner.connect(choice,1,true,reviewed,start);
+    check(id && hal.starts==1 && owner.state()==StreamState::opening,"opened but not yet proven");
+    check(!owner.publish(id,armed()),"cannot arm before proof");
+    auto first=hal.receiver;
+    Block samples(choice,layout);
+    samples.silent(*first);
+    check(owner.service(start)==StreamState::opening,"one cycle insufficient");
+    samples.silent(*first);
+    check(owner.service(start)==StreamState::live,"two observed periods, exact facts");
+    samples.silent(*first);
+    check(owner.publish(id,armed()),"independent explicit arm");
+    samples.audible(*first);
+    first->fault(RouteFault::disconnected);
+    hal.closeResult=CloseReceipt::failed;
+    check(owner.service(start)==StreamState::disconnected &&
+          !owner.connect(choice,1,true,reviewed,start) && !owner.publish(id,armed()) &&
+          hal.watches==1,"failed close retains quarantined route");
+    samples.silent(*first);
+    DuplexMonitor other(hal);
+    check(!other.connect(choice,1,true,reviewed,start) && hal.receiver==first && hal.starts==1 &&
+          hal.stops==1,"registration collision cannot close another owner");
+    hal.closeResult=CloseReceipt::closedAndDrained;
+    check(owner.service(start)==StreamState::disconnected && owner.state()==StreamState::idle,"positive drain");
+    const auto id2=owner.connect(choice,1,true,reviewed,start);
+    check(id2 && id2!=id && !owner.publish(id,armed()),"replacement cannot be armed with stale lease");
+    auto second=hal.receiver;
+    samples.silent(*second); samples.silent(*second);
+    check(owner.service(start)==StreamState::live && owner.publish(id2,armed()),"new proof and arm");
+    first->fault(RouteFault::changed);
+    Block stale(choice,layout);
+    stale.silent(*first);
+    samples.audible(*second);
+    hal.spec.device.hasExistingMicPermission=false;
+    check(owner.service(start)==StreamState::changed && owner.state()==StreamState::idle,"permission loss stops");
+    samples.silent(*second);
+}
+
+void faults() {
+    FakeHal hal;
+    DuplexMonitor owner(hal);
+    const auto d=hal.spec.device.binding;
+    const auto fresh=[&] {
+        check(owner.connect(d,1,true,reviewed,{}),"open");
+        return hal.receiver;
+    };
+    auto r=fresh();
+    check(owner.service(Time{}+DuplexMonitor::proofTimeout)==StreamState::changed && !hal.receiver,
+          "no callbacks -> timeout and drain");
+    r=fresh();
+    Block block(d,Layout::planarFloat32);
+    block.device=99;
+    check(block.send(*r)==Disposition::discard && block.out0[0]==.99f,"wrong device buffer untouched");
+    check(owner.service({})==StreamState::changed,"wrong callback revokes");
+    block.device=d.objectId;
+    r=fresh(); block.silent(*r);
+    check(block.send(*r,1)==Disposition::silence && owner.service({})==StreamState::changed,
+          "clock discontinuity closes");
+    r=fresh();
+    check(block.send(*r,0,false)==Disposition::silence && owner.service({})==StreamState::changed,
+          "no timing evidence stays silent");
+    r=fresh();
+    check(block.send(*r,0,true,true)==Disposition::discard && block.input0[0]==.82f &&
+          owner.service({})==StreamState::changed,"aliased native buffer dropped");
+    r=fresh(); --block.n;
+    check(block.send(*r)==Disposition::discard && block.out0[0]==.99f &&
+          owner.service({})==StreamState::changed,"wrong buffer size not touched");
+    ++block.n; r=fresh();
+    block.silent(*r); block.silent(*r);
+    check(owner.service({})==StreamState::live && owner.service(Time{}+DuplexMonitor::proofTimeout)==StreamState::changed,
+          "watchdog closes established stream with stalled callbacks");
+    r=fresh(); block.silent(*r); block.silent(*r);
+    hal.spec.catalog.duplex[0].uid="Replaced";
+    check(owner.service({})==StreamState::changed && !hal.receiver,"stale proof after UID change rejected");
+}
+
+void concurrentRevocation() {
+    FakeHal hal;
+    DuplexMonitor owner(hal);
+    const auto choice=hal.spec.device.binding;
+    const auto id=owner.connect(choice,1,true,reviewed,{});
+    check(id!=0,"explicit concurrent-test open");
+    auto receiver=hal.receiver;
+    Block block(choice,Layout::planarFloat32);
+    block.silent(*receiver); block.silent(*receiver);
+    check(owner.service({})==StreamState::live && owner.publish(id,armed()),"proof and arm");
+    hal.closeResult=CloseReceipt::failed;
+    std::atomic<bool> entered{false},revoked{false},clean{true};
+    std::jthread io([&] {
+        while (!revoked.load(std::memory_order_acquire)) {
+            (void)block.send(*receiver);
+            entered.store(true,std::memory_order_release);
+        }
+        for (unsigned i=0;i<64;++i)
+            if (block.send(*receiver)!=Disposition::silence || block.out0[0]!=0 || block.out1[127]!=0)
+                clean.store(false,std::memory_order_relaxed);
+    });
+    while (!entered.load(std::memory_order_acquire)) std::this_thread::yield();
+    receiver->fault(RouteFault::disconnected);
+    const bool quarantined=owner.service({})==StreamState::disconnected && !owner.publish(id,armed());
+    revoked.store(true,std::memory_order_release);
+    io.join();
+    check(quarantined && clean.load(),"concurrent revoke mutes all 64 trailing blocks");
+    hal.closeResult=CloseReceipt::closedAndDrained;
+    check(owner.service({})==StreamState::disconnected && !hal.receiver,"joined driver drains");
+}
+
+void destructionWhileUndrained() {
+    FakeHal hal;
+    const auto choice=hal.spec.device.binding;
+    {
+        DuplexMonitor owner(hal);
+        check(owner.connect(choice,1,true,reviewed,{}),"explicit connect");
+        hal.closeResult=CloseReceipt::unknown;
+    }
+    check(bool(hal.receiver),"quarantined callback survives owner");
+    Block block(choice,Layout::planarFloat32);
+    block.silent(*hal.receiver);
+    const auto r=hal.receiver;
+    hal.closeResult=CloseReceipt::closedAndDrained;
+    check(hal.close(choice.objectId,*r)==CloseReceipt::closedAndDrained,"late explicit drain");
+    block.silent(*r);
+}
+}
+
+int main() try {
+    consent();
+    for (unsigned hz:{44100U,48000U}) for (unsigned n:{128U,256U})
+        for (Layout shape:{Layout::planarFloat32,Layout::interleavedFloat32}) matrix(hz,n,shape);
+    faults();
+    concurrentRevocation();
+    destructionWhileUndrained();
+    std::puts("PASS injected duplex HAL: eight matrices, exact consent/format, callback proof/timing, quarantine + 64 late blocks; no Core Audio streams");
+    return 0;
+} catch (const std::exception& e) {
+    std::fprintf(stderr,"%s\n",e.what());
+    return 1;
+}
