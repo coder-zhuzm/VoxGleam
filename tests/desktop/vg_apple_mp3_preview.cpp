@@ -41,8 +41,11 @@ constexpr unsigned maxPacketBytes=1045;
 constexpr unsigned outputBlock=4096;
 // Exact class only. Do not list components, choose a best match, use the
 // default converter, or fall back to an AudioFile/AVFoundation URL reader.
+// Apple's AudioFormat.h names this FourCC 'appl' for its software codec
+// manufacturer on iOS; the symbolic name is not exposed on the macOS SDK.
+constexpr OSType appleSoftwareManufacturer=0x6170706cU;
 constexpr AudioClassDescription appleSoftware{
-    kAudioDecoderComponentType,kAudioFormatMPEGLayer3,kAppleSoftwareAudioCodecManufacturer
+    kAudioDecoderComponentType,kAudioFormatMPEGLayer3,appleSoftwareManufacturer
 };
 
 struct Seal {
