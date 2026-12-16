@@ -1,15 +1,22 @@
 #include "core/rack/vst3_scan.hpp"
+#include "core/rack/processor_alignment.hpp"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_cryptography/juce_cryptography.h>
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <numbers>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #if !JUCE_PLUGINHOST_VST3 || !defined(VG_OWN_VST3_BUILD_RECEIPT)
 #error "Developer fixture only: enable JUCE VST3 hosting and supply a fixed build receipt"
@@ -132,6 +139,9 @@ public:
         Saved(const Saved&)=default;
         Saved(Saved&&) noexcept=default;
         std::size_t bytes() const noexcept { return state_.getSize(); }
+        [[nodiscard]] std::span<const std::uint8_t> opaque() const noexcept {
+            return {static_cast<const std::uint8_t*>(state_.getData()),state_.getSize()};
+        }
     };
     Slot(std::unique_ptr<juce::AudioPluginInstance> instance,Key key)
         :plugin_(std::move(instance)),key_(std::move(key)) {}
@@ -334,6 +344,423 @@ void exercise(Host& host,const Approval& a,unsigned rate,int block) {
              <<" stereo; EQ L "<<audible[0]<<" dB / R "<<audible[1]
              <<" dB; state "<<activeState->bytes()<<" bytes; plugin latency 0 samples\n";
 }
+namespace proc=voxgleam::rack::processors;
+namespace scene=voxgleam::rack::scene;
+using voxgleam::rack::CloseReceipt;
+using voxgleam::rack::Id;
+
+scene::PluginKey exactSceneKey(const Key& approved) {
+    const auto nibble=[](char c) {
+        if (c>='0' && c<='9') return int(c-'0');
+        if (c>='a' && c<='f') return int(c-'a'+10);
+        return -1;
+    };
+    scene::PluginKey result{approved.uid,{}};
+    expect(approved.binarySha256.size()==2*result.sha256.size(),"receipt digest length");
+    for (std::size_t i=0;i<result.sha256.size();++i) {
+        const auto hi=nibble(approved.binarySha256[2*i]),lo=nibble(approved.binarySha256[2*i+1]);
+        expect(hi>=0 && lo>=0,"receipt digest encoding");
+        result.sha256[i]=static_cast<std::uint8_t>(hi*16+lo);
+    }
+    return result;
+}
+
+// Only this standalone lab can construct this adapter. It uses the existing
+// verified native Slot, on the owning stopped thread, with no device callback.
+// The Chain calls a prepared block function, but this is NOT a JUCE/vendor
+// hard-real-time claim and must not be promoted to a production audio graph.
+class StoppedJuceInsert final : public proc::Processor {
+public:
+    StoppedJuceInsert(std::unique_ptr<Slot> slot,scene::PluginKey exact,Slot::Saved state)
+        :slot_(std::move(slot)),exact_(exact),saved_(std::move(state)),
+         owner_(std::this_thread::get_id()) {}
+
+    scene::PluginKey identity() const noexcept override {return exact_;}
+    bool restore(std::span<const std::uint8_t> opaque) override {
+        const auto source=saved_.opaque();
+        return onOwner() && opaque.size()==source.size() &&
+            std::equal(opaque.begin(),opaque.end(),source.begin()) && slot_->restore(saved_);
+    }
+    std::optional<proc::PreparedLayout> prepare(proc::Format format) override {
+        if (!onOwner() || !format.valid()) return {};
+        const auto frames=static_cast<int>(format.frames);
+        block_.setSize(2,frames); // owner only
+        if (!slot_->prepare(format.rate,frames)) return {};
+        const auto latency=slot_->latency();
+        if (!latency) return {};
+        frameCount_=format.frames;
+        return proc::PreparedLayout{format,2,2,static_cast<unsigned>(*latency),true};
+    }
+    bool capture(scene::Bytes& out) override {
+        if (!onOwner()) return false;
+        const auto fresh=slot_->capture();
+        if (!fresh) return false;
+        const auto view=fresh->opaque();
+        out.assign(view.begin(),view.end());
+        return true;
+    }
+    proc::BlockReport render(std::span<float> left,std::span<float> right) noexcept override {
+        if (!onOwner() || left.size()!=frameCount_ || right.size()!=frameCount_ || !frameCount_) return {};
+        try {
+            std::copy(left.begin(),left.end(),block_.getWritePointer(0));
+            std::copy(right.begin(),right.end(),block_.getWritePointer(1));
+            if (slot_->render(block_,false)!=Render::processed) return {};
+            // The only approved plug-in is the existing own-lab module;
+            // query its cached JUCE latency on the same stopped owner.
+            const auto delay=slot_->latency();
+            if (!delay) return {};
+            std::copy_n(block_.getReadPointer(0),frameCount_,left.begin());
+            std::copy_n(block_.getReadPointer(1),frameCount_,right.begin());
+            return {true,static_cast<unsigned>(*delay)};
+        } catch (...) {
+            return {};
+        }
+    }
+private:
+    bool onOwner() const noexcept {return std::this_thread::get_id()==owner_;}
+    std::unique_ptr<Slot> slot_;
+    scene::PluginKey exact_;
+    Slot::Saved saved_;
+    std::thread::id owner_;
+    juce::AudioBuffer<float> block_;
+    unsigned frameCount_{};
+};
+
+constexpr unsigned probeDelay=383;
+constexpr scene::PluginKey probeIdentity() {
+    // Statically identified synthetic stage; NOT a real module fingerprint.
+    // It never reaches Host/SDK or any loader.
+    scene::PluginKey id;
+    id.uid[15]=0xD5;
+    id.sha256[31]=0xA1;
+    return id;
+}
+class SyntheticDelay final : public proc::Processor {
+public:
+    explicit SyntheticDelay(std::optional<unsigned> changeAt):changeAt_(changeAt) {}
+    scene::PluginKey identity() const noexcept override {return probeIdentity();}
+    bool restore(std::span<const std::uint8_t>) override {return false;}
+    std::optional<proc::PreparedLayout> prepare(proc::Format spec) override {
+        if (!spec.valid()) return {};
+        frames_=spec.frames;
+        cursor_=primed_=calls_=0;
+        return proc::PreparedLayout{spec,2,2,probeDelay,true};
+    }
+    bool capture(scene::Bytes& state) override {state.clear(); return true;}
+    proc::BlockReport render(std::span<float> left,std::span<float> right) noexcept override {
+        if (!frames_ || left.size()!=frames_ || right.size()!=frames_) return {};
+        for (unsigned i=0;i<frames_;++i) {
+            const auto preL=left[i],preR=right[i];
+            const bool valid=primed_==probeDelay;
+            left[i]=valid?history_[0][cursor_]:0.f;
+            right[i]=valid?history_[1][cursor_]:0.f;
+            if (!valid) ++primed_;
+            history_[0][cursor_]=preL;
+            history_[1][cursor_]=preR;
+            if (++cursor_==probeDelay) cursor_=0;
+        }
+        // Physically delay by the original number but inject a mismatched
+        // published report at a deterministic block to exercise quarantine.
+        const auto changed=changeAt_ && calls_>=*changeAt_;
+        ++calls_;
+        return {true,probeDelay+(changed?1u:0u)};
+    }
+private:
+    std::array<std::array<float,probeDelay>,2> history_{};
+    std::optional<unsigned> changeAt_;
+    unsigned cursor_{},primed_{},calls_{},frames_{};
+};
+
+class StoppedFactory final : public proc::ExactFactory {
+public:
+    StoppedFactory(Host& host,const Approval& own,proc::Format spec,Slot::Saved saved,
+                   std::optional<unsigned> changeAt={})
+        :host_(host),own_(own),format_(spec),saved_(std::move(saved)),key_(exactSceneKey(own.key)),
+         changeAt_(changeAt) {}
+    bool approvesState(const proc::ExactLoad& request,std::span<const std::uint8_t> opaque) override {
+        const auto bytes=saved_.opaque();
+        return request.identity()==key_ && opaque.size()==bytes.size() &&
+            std::equal(opaque.begin(),opaque.end(),bytes.begin());
+    }
+    std::unique_ptr<proc::Processor> create(const proc::ExactLoad& request) override {
+        ++factoryCalls;
+        if (request.identity()==probeIdentity()) return std::make_unique<SyntheticDelay>(changeAt_);
+        if (request.identity()!=key_) return {};
+        auto instance=host_.add(own_.bundle,own_.key,format_.rate,static_cast<int>(format_.frames));
+        if (!instance) return {};
+        return std::make_unique<StoppedJuceInsert>(std::move(instance),key_,saved_);
+    }
+    unsigned factoryCalls{};
+private:
+    Host& host_;
+    const Approval& own_;
+    proc::Format format_;
+    Slot::Saved saved_;
+    scene::PluginKey key_;
+    std::optional<unsigned> changeAt_;
+};
+
+struct LocalBuffers {
+    std::array<std::array<float,256>,2> source{},dry{},wet{};
+    proc::StereoIn input(unsigned frames) const {
+        return {std::span(source[0]).first(frames),std::span(source[1]).first(frames)};
+    }
+    proc::Alignment::Output output(unsigned frames) {
+        return {{std::span(dry[0]).first(frames),std::span(dry[1]).first(frames)},
+                {std::span(wet[0]).first(frames),std::span(wet[1]).first(frames)}};
+    }
+    void markOutputs() noexcept {
+        for (auto* pair:{&dry,&wet})
+            for (auto& lane:*pair) lane.fill(.25f);
+    }
+    bool quiet(unsigned frames) const {
+        for (unsigned i=0;i<frames;++i)
+            if (dry[0][i]!=0 || dry[1][i]!=0 || wet[0][i]!=0 || wet[1][i]!=0) return false;
+        return true;
+    }
+};
+
+class StoppedGraph final {
+public:
+    using Align=proc::Alignment;
+    explicit StoppedGraph(proc::Format spec):spec_(spec),align_(chain_) {}
+    ~StoppedGraph() { (void)stop(); }
+    StoppedGraph(const StoppedGraph&)=delete;
+    StoppedGraph& operator=(const StoppedGraph&)=delete;
+
+    proc::BuildStatus start(const scene::Scene& wanted,scene::Inventory inventory,StoppedFactory& factory,
+                            bool confirmed=true) {
+        expect(!chainEpoch_ && !ticket_.alignment,"graph must close before staging");
+        const auto revision=++serial_;
+        activeRevision_={session_,revision,revision,revision};
+        const auto view=owner(inventory);
+        proc::Grant grant{revision,activeRevision_,spec_,wanted.slots,
+            confirmed?proc::Consent::confirmedExactConfiguration:proc::Consent::unspecified};
+        auto staged=chain_.prepare(wanted,view,grant,factory);
+        if (!staged.status()) return staged.status();
+        const auto review=staged.latency();
+        expect(review.has_value(),"missing prepared delay");
+        chainEpoch_=chain_.publish(staged,wanted,view);
+        expect(chainEpoch_!=0,"failed approved graph publication");
+        const auto armed=align_.prepare({revision,chainEpoch_,spec_,0,proc::Alignment::maxDryFrames,
+            *review,CloseReceipt::closedAndDrained,scene::Activity::idle,scene::Activity::idle});
+        expect(bool(armed),"cannot link approved graph to the offline pair");
+        ticket_=armed.ticket;
+        return {};
+    }
+    [[nodiscard]] bool stop() noexcept {
+        if (ticket_.alignment) {
+            if (!align_.revoke(ticket_.alignment) ||
+                !align_.retire(ticket_,CloseReceipt::closedAndDrained)) return false;
+            ticket_={};
+        }
+        if (chainEpoch_) {
+            if (!chain_.revoke(chainEpoch_) ||
+                !chain_.retire({session_,chainEpoch_,CloseReceipt::closedAndDrained})) return false;
+            chainEpoch_=0;
+        }
+        return true;
+    }
+    Align::Block render(std::uint64_t first,LocalBuffers& b) {
+        return render(ticket_,first,b);
+    }
+    Align::Block render(Align::Ticket ticket,std::uint64_t first,LocalBuffers& b) {
+        return align_.process(ticket,first,b.input(spec_.frames),b.output(spec_.frames));
+    }
+    Align::Ticket ticket() const noexcept {return ticket_;}
+    std::optional<Align::Report> report(Align::Ticket ticket) const noexcept {return align_.internalReport(ticket);}
+    std::optional<scene::Scene> capture(const scene::Scene& original,scene::Inventory inventory) {
+        if (!ticket_.alignment || !chainEpoch_) return {};
+        align_.revoke(ticket_.alignment);
+        chain_.revoke(chainEpoch_);
+        return chain_.captureClosed({session_,chainEpoch_,CloseReceipt::closedAndDrained},
+                                    original,owner(inventory));
+    }
+private:
+    proc::OwnerView owner(scene::Inventory inventory) const noexcept {
+        // A lab receipt is valid only because the only renderer is the current
+        // stopped thread, synchronously. No device/listener can outlive a block.
+        return {activeRevision_,inventory,scene::Activity::idle,scene::Activity::idle,CloseReceipt::closedAndDrained};
+    }
+    static constexpr Id session_=1;
+    proc::Format spec_;
+    proc::Chain chain_{proc::Enablement::isolatedExplicitSession};
+    Align align_;
+    proc::Revision activeRevision_{};
+    Align::Ticket ticket_{};
+    Id serial_{},chainEpoch_{};
+};
+
+float impulse(unsigned channel,std::uint64_t frame) {
+    if (!channel) return frame==3?.21f:frame==278?-.13f:0.f;
+    return frame==17?-.19f:frame==519?.08f:0.f;
+}
+void inputFor(LocalBuffers& b,proc::Format format,std::uint64_t frame) {
+    for (unsigned ch=0;ch<2;++ch)
+        for (unsigned i=0;i<format.frames;++i) b.source[ch][i]=impulse(ch,frame+i);
+}
+using Golden=std::vector<std::array<float,2>>;
+Golden ownReference(Host& host,const Approval& approved,const Slot::Saved& state,
+                    proc::Format format,unsigned count) {
+    auto slot=host.add(approved.bundle,approved.key,format.rate,static_cast<int>(format.frames));
+    expect(slot && slot->restore(state) && slot->prepare(format.rate,static_cast<int>(format.frames)),
+           "fresh actual VST3 reference");
+    juce::AudioBuffer<float> block(2,static_cast<int>(format.frames));
+    Golden result;
+    bool nativeChanged=false;
+    for (unsigned n=0;n<count;++n) {
+        for (unsigned i=0;i<format.frames;++i)
+            for (unsigned ch=0;ch<2;++ch)
+                block.setSample(static_cast<int>(ch),static_cast<int>(i),impulse(ch,n*format.frames+i));
+        expect(slot->render(block,false)==Render::processed,"standalone own reference render");
+        for (unsigned i=0;i<format.frames;++i) {
+            std::array<float,2> row{};
+            for (unsigned ch=0;ch<2;++ch) {
+                row[ch]=block.getSample(static_cast<int>(ch),static_cast<int>(i));
+                nativeChanged|=std::abs(row[ch]-impulse(ch,n*format.frames+i))>1e-4f;
+            }
+            result.push_back(row);
+        }
+    }
+    expect(nativeChanged && slot->latency()==0,"this approved EQ must actually process and report zero");
+    return result;
+}
+
+void graphRegression(Host& host,const Approval& approved,unsigned rate,unsigned frames) {
+    constexpr unsigned blocks=8,reportChangeAt=5;
+    const proc::Format spec{rate,frames};
+    auto seed=host.add(approved.bundle,approved.key,rate,static_cast<int>(frames));
+    expect(seed && seed->prepare(rate,static_cast<int>(frames)) && seed->setTestEq(true),"native owner seed");
+    juce::AudioBuffer<float> zeros(2,static_cast<int>(frames));
+    zeros.clear();
+    expect(seed->render(zeros,false)==Render::processed,"flush actual EQ parameter before capture");
+    const auto released=seed->capture();
+    expect(released.has_value(),"local native provenance snapshot");
+    seed.reset();
+
+    const auto key=exactSceneKey(approved.key);
+    const std::array<scene::Candidate,2> inventory{{{key,true},{probeIdentity(),true}}};
+    const auto witness=released->opaque();
+    scene::Scene withWet;
+    withWet.slots[0]=scene::Insert{key,false,scene::Bytes(witness.begin(),witness.end())};
+    withWet.slots[1]=scene::Insert{probeIdentity(),false,{}};
+    StoppedFactory factory(host,approved,spec,*released);
+    const auto reference=ownReference(host,approved,*released,spec,blocks);
+    auto graph=std::make_unique<StoppedGraph>(spec);
+
+    // The scene can represent bytes but cannot authorize their delivery to the
+    // native parser. Failure must happen before ANY instance factory runs.
+    expect(graph->start(withWet,inventory,factory,false).error==proc::BuildError::notConfirmed,
+           "unconfirmed scene loaded");
+    auto tampered=withWet;
+    tampered.slots[0]->state.front()^=0x01;
+    expect(graph->start(tampered,inventory,factory).error==proc::BuildError::stateNotApproved &&
+           factory.factoryCalls==0,"unproven state made a factory call");
+
+    LocalBuffers b;
+    auto verify=[&](unsigned delay,bool native) {
+        for (unsigned n=0;n<blocks;++n) {
+            const unsigned first=n*frames;
+            inputFor(b,spec,first);
+            const auto r=graph->render(first,b);
+            const unsigned warm=first<delay?std::min(frames,delay-first):0;
+            expect(r.outputWritable && r.leadingUnpairedFrames==warm &&
+                   r.result==(warm?proc::Alignment::Result::priming:proc::Alignment::Result::aligned),
+                   "alignment startup status/frames");
+            for (unsigned i=0;i<frames;++i) {
+                const auto t=first+i;
+                for (unsigned ch=0;ch<2;++ch) {
+                    const float dry=t<delay?0.f:impulse(ch,t-delay);
+                    const float wet=t<delay?0.f:native?reference[t-delay][ch]:dry;
+                    expect(b.source[ch][i]==impulse(ch,t),"raw synthetic source mutated");
+                    expect(b.dry[ch][i]==dry,"dry reference not aligned to exact sample");
+                    if (native) expect(std::abs(b.wet[ch][i]-wet)<2e-6f,"wet differs from delayed actual EQ reference");
+                    else expect(b.wet[ch][i]==wet,"explicit bypass did not preserve dry exactly");
+                }
+            }
+        }
+    };
+    const auto ready=graph->start(withWet,inventory,factory);
+    expect(bool(ready),"start actual stopped VST3 plus independent synthetic latency");
+    const auto old=graph->ticket();
+    const auto real=graph->report(old);
+    expect(real && real->addedToDryFrames==probeDelay && real->reportedByChain.slot[0].reported==0 &&
+           real->reportedByChain.slot[1].reported==probeDelay,"own and synthetic latency provenance");
+    verify(probeDelay,true);
+    const auto saved=graph->capture(withWet,inventory);
+    expect(saved && saved->slots[0] && !saved->slots[0]->state.empty(),"owner-only graph state capture");
+    expect(!graph->report(old),"revoked graph still reports latency");
+    expect(graph->stop(),"stopped graph must revoke and retire exact owners");
+
+    auto bypassEq=withWet;
+    bypassEq.slots[0]->bypass=true; // same sum nevertheless requires fresh epochs
+    expect(bool(graph->start(bypassEq,inventory,factory)),"prepare slot bypass under fresh graph");
+    const auto next=graph->ticket();
+    expect(next.alignment!=old.alignment && next.route!=old.route && next.chain!=old.chain,
+           "bypass reused native/chain identity");
+    inputFor(b,spec,0);
+    b.markOutputs();
+    const auto stale=graph->render(old,0,b);
+    expect(stale.result==proc::Alignment::Result::stale && b.quiet(frames) &&
+           !graph->report(old),"previous graph returned audible data or latency");
+    verify(probeDelay,false);
+    expect(graph->stop(),"stopped graph must revoke and retire exact owners");
+
+    auto noProbe=withWet;
+    noProbe.slots[1]->bypass=true;
+    expect(bool(graph->start(noProbe,inventory,factory)),"prepare actual zero-delay JUCE graph");
+    const auto zero=graph->report(graph->ticket());
+    expect(zero && zero->addedToDryFrames==0 &&
+           zero->reportedByChain.slot[1].reported==probeDelay &&
+           zero->reportedByChain.slot[1].contribution==0,"bypassed synthetic delay leaked into total");
+    verify(0,true);
+    expect(graph->stop(),"stopped graph must revoke and retire exact owners");
+
+    auto allDry=noProbe;
+    allDry.slots[0]->bypass=true;
+    expect(bool(graph->start(allDry,inventory,factory)),"all-bypassed graph");
+    verify(0,false);
+    expect(graph->stop(),"stopped graph must revoke and retire exact owners");
+
+    StoppedFactory changes(host,approved,spec,*released,reportChangeAt);
+    expect(bool(graph->start(withWet,inventory,changes)),"prepare changing synthetic latency witness");
+    const auto faulting=graph->ticket();
+    // Guarantee a new nonzero impulse would reach the wet stage in the
+    // rejected block at either block size; do not test a naturally silent tail.
+    const auto beforeFailure=reportChangeAt*frames-probeDelay+7;
+    for (unsigned n=0;n<reportChangeAt;++n) {
+        const auto first=n*frames;
+        inputFor(b,spec,first);
+        if (first<=beforeFailure && beforeFailure<first+frames)
+            b.source[0][beforeFailure-first]=.2f;
+        const auto r=graph->render(first,b);
+        expect(r.result==proc::Alignment::Result::priming || r.result==proc::Alignment::Result::aligned,
+               "stable latency block failed before report change");
+    }
+    inputFor(b,spec,reportChangeAt*frames);
+    b.markOutputs();
+    const auto rejected=graph->render(reportChangeAt*frames,b);
+    expect(rejected.result==proc::Alignment::Result::latencyChanged && rejected.rejectedSlot==1 &&
+           b.quiet(frames) && !graph->report(faulting),"changed slot latency leaked a stale pair/report");
+    inputFor(b,spec,(reportChangeAt+1)*frames);
+    b.markOutputs();
+    expect(graph->render((reportChangeAt+1)*frames,b).result==proc::Alignment::Result::revoked &&
+           b.quiet(frames),"faulted graph silently accepted a later block");
+    expect(!graph->capture(withWet,inventory),"captured state from a faulted graph");
+    expect(graph->stop(),"stopped graph must revoke and retire exact owners");
+
+    expect(bool(graph->start(withWet,inventory,factory)),"explicit new graph after report fault");
+    verify(probeDelay,true);
+    inputFor(b,spec,(blocks+1)*frames); // one whole missing source block
+    b.markOutputs();
+    expect(graph->render((blocks+1)*frames,b).result==proc::Alignment::Result::discontinuity &&
+           b.quiet(frames),"discontinuous frame replayed old alignment history");
+    expect(graph->stop(),"stopped graph must revoke and retire exact owners");
+    std::cout<<"PASS stopped own VST3 -> serial graph / dry-wet alignment "<<rate<<" Hz / "<<frames
+             <<": native reported 0, synthetic delay "<<probeDelay
+             <<"; bypass generations, exact dry reference, latency-change silence, local state proof\n";
+}
+
 }
 
 int main(int argc,char**) try {
@@ -358,7 +785,10 @@ int main(int argc,char**) try {
            "unexpected module path was approved");
     Host host(receipt);
     expect(!host.add(receipt.bundle,alternate,48000,128),"host instantiated mismatched fingerprint");
-    for (auto rate:{44100u,48000u}) for (auto block:{128,256}) exercise(host,receipt,rate,block);
+    for (auto rate:{44100u,48000u}) for (auto block:{128u,256u}) {
+        exercise(host,receipt,rate,static_cast<int>(block));
+        graphRegression(host,receipt,rate,block);
+    }
     std::cout<<"PASS exact approved local fixture -> isolated full UID -> JUCE VST3 -> dry/processed/muted + state restore\n";
     return 0;
 } catch(const std::exception& error) {

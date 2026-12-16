@@ -2,6 +2,7 @@
 #ifdef __APPLE__
 #include "core/rack/coreaudio_native.hpp"
 #include "core/rack/mac_device_owner.hpp"
+#include "apps/desktop/mac_backing_strip.hpp"
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -116,8 +117,8 @@ public:
     // Host may inject only an approved, non-prompting microphone status
     // provider. Null or unknown never authorizes real capture.
     explicit MacRackDevicePanel(ReadAccess authorization=nullptr) {
-        for (juce::Component* c : std::array<juce::Component*,9>{
-            &refresh_,&devices_,&inputs_,&directOff_,&connect_,&monitorSwitch_,&stop_,&state_,&format_})
+        for (juce::Component* c : std::array<juce::Component*,10>{
+            &refresh_,&devices_,&inputs_,&directOff_,&connect_,&monitorSwitch_,&stop_,&state_,&format_,&backing_})
             addAndMakeVisible(c);
         refresh_.setButtonText(t("刷新设备"));
         refresh_.setTitle(t("只读取设备，不打开音频流"));
@@ -153,6 +154,9 @@ public:
             send(review?Action::arm:Action::reviewMonitor,review);
         };
         stop_.onClick=[this] { requestStop(); };
+        backing_.onIntent=[this](MacBackingStrip::Intent a,std::size_t frame,bool enabled) {
+            send(Action::backing,0,a,frame,enabled);
+        };
         drawState();
         worker_=std::jthread([this,safe=juce::Component::SafePointer<MacRackDevicePanel>(this),
                               authorization](std::stop_token stop) {
@@ -163,6 +167,13 @@ public:
         worker_.request_stop();
         wake_.notify_one();
         if (worker_.joinable()) worker_.join();
+    }
+    void offerBackingPreview(std::shared_ptr<const voxgleam::rack::BackingPreview> wave) {
+        // Only accepted preview data from the classic page; never an open,
+        // decode, arm or play command. Exclusive workspace forbids offering
+        // another source while this device page is still active.
+        backing_.selection(std::move(wave));
+        drawState();
     }
     void leave() { leaving_=true; requestStop(); }
     [[nodiscard]] bool mayLeave() const noexcept { return leaving_ && !pending_ && !view_.mayStop; }
@@ -190,15 +201,21 @@ public:
         monitorSwitch_.setBounds(actions.removeFromRight(112));
         actions.removeFromRight(6);
         connect_.setBounds(actions.removeFromRight(112));
+        r.removeFromTop(5);
+        backing_.setBounds(r.removeFromTop(64));
     }
 private:
-    enum class Action { refresh, select, reviewConnect, connect, reviewMonitor, arm, stop };
+    enum class Action { refresh, select, reviewConnect, connect, reviewMonitor, arm, stop, backing };
     struct Command {
         Action action{};
         Id serial{},revision{},review{};
         std::size_t device{};
         unsigned mic{};
         bool directOff{};
+        MacBackingStrip::Intent backingIntent{};
+        std::size_t frame{};
+        bool enabled{};
+        std::shared_ptr<const voxgleam::rack::BackingPreview> wav;
     };
     struct Row { juce::String label; bool selectable{}; };
     struct Update {
@@ -206,6 +223,7 @@ private:
         Id completed{},revision{},connectReview{},monitorReview{};
         Gate gate{Gate::unknown};
         bool replaceRows{},readFailed{};
+        MacBackingStrip::Workflow::View backing;
         std::vector<Row> rows;
     };
 
@@ -215,18 +233,23 @@ private:
         directOff_.setToggleState(false,juce::dontSendNotification);
         send(Action::stop);
     }
-    void send(Action action,Id review=0) {
-        if (action!=Action::stop && (pending_ || leaving_)) return;
+    void send(Action action,Id review=0,MacBackingStrip::Intent backingIntent={},std::size_t frame=0,bool enabled=false) {
+        const bool stopBacking=action==Action::backing && backingIntent==MacBackingStrip::Intent::stop;
+        if (action!=Action::stop && (leaving_ || (!stopBacking && pending_))) return;
         {
             const std::lock_guard lock(mutex_);
-            if ((queued_ || nextSerial_==std::numeric_limits<Id>::max()) && action!=Action::stop) return;
+            if (queued_ && queued_->action==Action::stop && action!=Action::stop) return;
+            if ((queued_ || nextSerial_==std::numeric_limits<Id>::max()) && action!=Action::stop && !stopBacking) return;
             if (nextSerial_!=std::numeric_limits<Id>::max()) ++nextSerial_;
             if (action==Action::stop) postedStop_.store(nextSerial_,std::memory_order_release);
+            if (stopBacking) postedBackingStop_.store(nextSerial_,std::memory_order_release);
             // Stop displaces a command still waiting to dispatch and disables
             // the controls immediately. It never depends on an old modal.
             queued_=Command{action,nextSerial_,revision_,review,
                 static_cast<std::size_t>(devices_.getSelectedId()),
-                static_cast<unsigned>(inputs_.getSelectedId()),directOff_.getToggleState()};
+                static_cast<unsigned>(inputs_.getSelectedId()),directOff_.getToggleState(),
+                backingIntent,frame,enabled,
+                action==Action::backing && backingIntent==MacBackingStrip::Intent::prepare?backing_.selected():nullptr};
         }
         pending_=true; drawState(); wake_.notify_one();
     }
@@ -237,6 +260,8 @@ private:
         if (authorization) native=voxgleam::rack::core_audio::makeMacDuplexMonitor();
 #endif
         Owner owner(native.get());
+        MacBackingStrip::Workflow media;
+        auto* const port=native?&native->backingPort():nullptr;
         Catalog catalog;
         std::vector<juce::String> names;
         Update report;
@@ -303,11 +328,35 @@ private:
                             else (void)owner.confirmMonitor(c.review,true,now);
                             break;
                         }
-                        case Action::stop: owner.disconnect(); break;
+                        case Action::stop: media.cancel(); owner.disconnect(); break;
+                        case Action::backing: {
+                            using I=MacBackingStrip::Intent;
+                            using A=voxgleam::rack::core_audio::BackingAction;
+                            if (!port || owner.view().phase!=Phase::monitorRequested ||
+                                c.serial<=postedStop_.load(std::memory_order_acquire)) break;
+                            const auto current=port->backingState();
+                            if (!current.key) break;
+                            if (c.backingIntent==I::stop) {
+                                (void)port->controlBacking(current.key,{A::stop});
+                                break;
+                            }
+                            if (c.serial<=postedBackingStop_.load(std::memory_order_acquire)) break;
+                            switch (c.backingIntent) {
+                                case I::prepare: (void)media.prepare(*port,c.wav); break;
+                                case I::play: (void)port->controlBacking(current.key,{A::play}); break;
+                                case I::seek: (void)port->controlBacking(current.key,{A::seek,c.frame}); break;
+                                case I::loop: (void)port->controlBacking(current.key,{A::loop,0,c.enabled}); break;
+                                default: break;
+                            }
+                            if (c.serial<=postedBackingStop_.load(std::memory_order_acquire))
+                                (void)port->controlBacking(current.key,{A::stop});
+                            break;
+                        }
                     }
                 } else if (owner.view().mayStop) owner.service(now);
                 else continue;
             } catch (...) {
+                media.cancel();
                 owner.disconnect();
                 report.connectReview=0; report.monitorReview=0;
                 report.gate=Gate::unknown; report.readFailed=true;
@@ -316,20 +365,24 @@ private:
             // session before this command can report success to the shell.
             if (command && command->action!=Action::stop &&
                 command->serial<=postedStop_.load(std::memory_order_acquire)) {
+                media.cancel();
                 owner.disconnect();
                 report.connectReview=0;
                 report.monitorReview=0;
             }
             report.view=owner.view();
+            media.service(report.view.phase==Phase::monitorRequested?port:nullptr);
+            report.backing=media.view();
             juce::MessageManager::callAsync([safe,event=report] { if (safe) safe->receive(event); });
             report.replaceRows=false; report.rows.clear();
             report.connectReview=0; report.monitorReview=0;
         }
+        media.cancel();
         owner.disconnect();
     }
     void receive(const Update& update) {
         if (update.completed!=nextSerial_) return;
-        view_=update.view; gate_=update.gate; readFailed_=update.readFailed;
+        view_=update.view; gate_=update.gate; readFailed_=update.readFailed; backingView_=update.backing;
         if (update.replaceRows) {
             revision_=update.revision;
             devices_.clear(juce::dontSendNotification);
@@ -391,16 +444,19 @@ private:
         monitorSwitch_.setEnabled(!pending_ && !leaving_ && view_.mayReviewMonitor && gate_==Gate::usable &&
                                   matching && directOff_.getToggleState());
         stop_.setEnabled(view_.mayStop || pending_);
+        backing_.show(backingView_,!leaving_ && view_.phase==Phase::monitorRequested,pending_);
     }
 
     juce::TextButton refresh_,connect_,monitorSwitch_,stop_;
     juce::ComboBox devices_,inputs_;
     juce::ToggleButton directOff_;
     juce::Label state_,format_;
+    MacBackingStrip backing_;
+    MacBackingStrip::Workflow::View backingView_;
     std::mutex mutex_;
     std::condition_variable_any wake_;
     std::optional<Command> queued_;
-    std::atomic<Id> postedStop_{};
+    std::atomic<Id> postedStop_{},postedBackingStop_{};
     View view_{};
     Id nextSerial_{},revision_{},connectReview_{},monitorReview_{};
     Gate gate_{Gate::unknown};

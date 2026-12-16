@@ -1,7 +1,7 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "core/rack/endpoint_inventory.hpp"
-#include "core/rack/backing_preview.hpp"
+#include "backing_codec_preview.hpp"
 #include "session.hpp"
 #if VOXGLEAM_DESKTOP_SMOKE
 #include <iostream>
@@ -21,7 +21,7 @@ public:
         addAndMakeVisible(state_);
         addAndMakeVisible(detail_);
         addAndMakeVisible(backingPick_);
-        backingPick_.setButtonText(t("导入 WAV"));
+        backingPick_.setButtonText(t("导入伴奏"));
         backingPick_.setTitle(t("导入本地伴奏预览，不开启播放"));
         backingPick_.onClick=[this] {
             if (backingInFlight_) {
@@ -65,6 +65,9 @@ public:
     void showOccupied() { guard_.occupiedByOwner(); update(); }
     [[nodiscard]] voxgleam::rack::PanelState state() const { return guard_.state(); }
     [[nodiscard]] bool armEnabled() const { return notArmed_.isEnabled(); }
+    // Read-only handoff of the exact accepted import, never a playback command.
+    [[nodiscard]] auto selectedBackingPreview() const noexcept { return backing_; }
+    [[nodiscard]] bool selectingBackingPreview() const noexcept { return backingInFlight_ || bool(backingChooser_); }
 
     void paint(juce::Graphics& g) override {
         using namespace juce;
@@ -113,7 +116,7 @@ public:
             label(g,meta,fileAndTime.reduced(4,0),subdued,11.5f,Justification::centredRight);
         } else {
             label(g,t("未加载伴奏"),b,subdued,14.f,Justification::centred);
-            label(g,t("单声道／立体声 WAV · 44.1 / 48 kHz · 最长 5 分钟"),fileAndTime.reduced(4,0),subdued,11.f);
+            label(g,t("单声道或立体声 · 44.1 / 48 kHz · 最长 5 分钟"),fileAndTime.reduced(4,0),subdued,11.f);
         }
         auto stateText=backingNote_.isEmpty()?t("仅预览，播放未开启"):backingNote_;
         label(g,stateText,status.reduced(4,0),subdued,11.f);
@@ -185,7 +188,7 @@ private:
         label(g,channel,r.removeFromTop(15).reduced(2,0),paper,10.f);
     }
     void refreshBacking() {
-        backingPick_.setButtonText(backingInFlight_?t("取消导入"):t("导入 WAV"));
+        backingPick_.setButtonText(backingInFlight_?t("取消导入"):t("导入伴奏"));
         backingPick_.setEnabled(!backingChooser_ && (!backingInFlight_ || !backingWorker_.get_stop_token().stop_requested()));
         repaint();
     }
@@ -193,7 +196,7 @@ private:
         if(backingChooser_ || backingInFlight_) return;
         const auto initial=backing_?asFile(backing_->source).getParentDirectory():juce::File{};
         const auto epoch=++backingEpoch_;
-        backingChooser_=std::make_unique<juce::FileChooser>(t("选择伴奏 WAV"),initial,"*.wav");
+        backingChooser_=std::make_unique<juce::FileChooser>(t("选择伴奏文件"),initial,voxgleam::desktop::backingPickerPattern());
         backingChooser_->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,
            [safe=juce::Component::SafePointer<RackPanel>(this),epoch](const juce::FileChooser& chooser) {
                if(!safe) return;
@@ -224,12 +227,12 @@ private:
             std::shared_ptr<voxgleam::rack::BackingPreview> preview;
             juce::String note;
             try {
-                auto value=voxgleam::rack::readBackingPreview(nativePath(picked),stop);
+                auto value=voxgleam::desktop::readDesktopBackingPreview(nativePath(picked),stop);
                 preview=std::make_shared<voxgleam::rack::BackingPreview>(std::move(value));
             } catch(const voxgleam::app::detail::Cancelled&) {
                 note=t("已取消导入");
             } catch(const std::exception&) {
-                note=t("未导入。请选择有效的 44.1 / 48 kHz WAV（最多 5 分钟）。");
+                note=t("未导入。请检查文件格式、声道和采样率（最长 5 分钟）。");
             }
             const bool stopped=stop.stop_requested();
             juce::MessageManager::callAsync([safe,epoch,preview,note,stopped] {

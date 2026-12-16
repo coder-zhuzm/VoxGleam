@@ -206,6 +206,8 @@ public:
         // labels or the user's paste. Replace this with actual synchronized
         // transport observations before introducing live capture/streaming.
         if (context()) draft_.updateTransport(Transport::stopped,Transport::stopped);
+        panel_.bindReviewGuards([this] { return manualReviewContext(); },
+                                [this] { return sourceStillCurrent(); });
         panel_.refreshTarget();
         updateButtons();
         setSize(764,466);
@@ -223,7 +225,7 @@ public:
         draft_.cancelAudition();
         draft_.updateTransport(Transport::unknown,Transport::unknown);
         chooser_.reset();
-        revokeTrial();
+        revokeOfflineReview();
         panel_.clearPaste();
 #if VOXGLEAM_DESKTOP_SMOKE
         if (smoke_) std::cerr<<"DRAFT_DISABLED"<<std::endl;
@@ -231,6 +233,10 @@ public:
     }
     void revokeTrial() {
         if (trialPanel_) trialPanel_->invalidateSelection(true);
+    }
+    void revokeOfflineReview() {
+        revokeTrial();
+        panel_.revokeReviewContext();
     }
     void focusPage() {
         if (trialVisible_ && trialPanel_) {
@@ -262,6 +268,22 @@ public:
     }
 private:
     bool context() const { return active_ && current_ && current_(); }
+    bool manualReviewContext() const { return context() && !trialVisible_ && !busy_ && !chooser_; }
+    bool sourceStillCurrent() const noexcept {
+        // Read only inspected file metadata on explicit Validate/Apply;
+        // never fetch a pathname from the pasted suggestion or clipboard.
+        try {
+            const auto now=api::detail::metadata(trialSelection_.source);
+            return now.fileBytes==trialSelection_.revision.fileBytes &&
+                   now.lastWrite==trialSelection_.revision.lastWrite;
+        } catch(...) { return false; }
+    }
+    void noteTrialCopy(std::uint64_t epoch) {
+        // An event for this owner window only. It says nothing about how
+        // any externally authored reply was made or which model made it.
+        const auto current=currentTrial();
+        if (current && current->ownerEpoch==epoch) panel_.setFeatureCopyObserved(true);
+    }
 
     // Same inspected WAV/range/channel as the draft, never a pathname from
     // pasted data. The owner callback must still warrant the offline view.
@@ -276,7 +298,8 @@ private:
         trialVisible_=next;
         if (next && !trialPanel_) {
             trialPanel_=std::make_unique<TrialFeaturePanel>(
-                [this] { return currentTrial(); }, [this] { return trialAim_; });
+                [this] { return currentTrial(); }, [this] { return trialAim_; },
+                [this](std::uint64_t epoch) { noteTrialCopy(epoch); });
             addChildComponent(*trialPanel_);
         }
         pasteTab_.setToggleState(!next,dontSendNotification);
@@ -294,7 +317,7 @@ private:
     }
     void timerCallback() override {
         if (!context()) {
-            revokeTrial();
+            revokeOfflineReview();
             worker_.request_stop();
             draft_.cancelAudition();
             draft_.updateTransport(Transport::unknown,Transport::unknown);
@@ -314,6 +337,7 @@ private:
                            editor.params!=voxgleam::dsp::Params{});
         reveal_.setEnabled(allowed && stopped && !busy_ && receipt_ &&
                            receipt_->revision()==editor.revision);
+        panel_.refreshActions();
     }
     void chooseFolder() {
         if (!render_.isEnabled() || busy_ || chooser_ || !context()) return;
@@ -453,7 +477,7 @@ public:
         toFront(true);
         static_cast<Pane*>(getContentComponent())->focusPage();
     }
-    void revokeTrial() { static_cast<Pane*>(getContentComponent())->revokeTrial(); }
+    void revokeOfflineReview() { static_cast<Pane*>(getContentComponent())->revokeOfflineReview(); }
     void closeButtonPressed() override {
         static_cast<Pane*>(getContentComponent())->retire();
         setVisible(false);
@@ -1001,7 +1025,7 @@ void Workbench::update() {
     const bool ready = clipsReady != nullptr;
     const auto draftAllowed=draftContext();
     suggestionButton.setEnabled(draftAllowed);
-    if (!draftAllowed && draftWindow_) draftWindow_->revokeTrial();
+    if (!draftAllowed && draftWindow_) draftWindow_->revokeOfflineReview();
     open.setEnabled(!busy); openRoom.setEnabled(!busy); clearRoom.setEnabled(!busy && room != File());
     pickOutput.setEnabled(!busy); goal.setEnabled(!busy); cancel.setEnabled(busy);
     const bool stereo = hasSource && source->info.channels == 2;
@@ -1365,9 +1389,29 @@ public:
     const String getApplicationName() override { return "VoxGleam"; }
     const String getApplicationVersion() override { return "0.1.0"; }
     void initialise(const String&) override {
-        window = std::make_unique<MainWindow>();
         const auto args = getCommandLineParameterArray();
         const auto cwd = File::getCurrentWorkingDirectory();
+#if VOXGLEAM_DESKTOP_SMOKE
+        // Decode an explicitly supplied fixture without constructing the
+        // Workbench, selecting an endpoint or touching audio output.
+        if (args.size()==2 && args[0]=="--backing-codec-preview-smoke") {
+            try {
+                const auto result=voxgleam::desktop::readDesktopBackingPreview(nativePath(cwd.getChildFile(args[1])));
+                const auto left=std::max_element(result.left.begin(),result.left.end(),
+                    [](auto a,auto b) {return a.high<b.high;})->high;
+                const auto right=std::min_element(result.right.begin(),result.right.end(),
+                    [](auto a,auto b) {return a.low<b.low;})->low;
+                std::cerr<<"BACKING_CODEC "<<result.info.sampleRate<<" "<<result.info.channels<<" "
+                         <<result.info.totalFrames<<" "<<left<<" "<<right<<std::endl;
+            } catch (const std::exception&) {
+                std::cerr<<"BACKING_CODEC_REJECTED"<<std::endl;
+                setApplicationReturnValue(1);
+            }
+            quit();
+            return;
+        }
+#endif
+        window = std::make_unique<MainWindow>();
 #if VOXGLEAM_DESKTOP_SMOKE
         if (args.size() == 2 && (args[0]=="--rack-roundtrip-smoke" || args[0]=="--rack-occupied-roundtrip-smoke")) {
             window->workbench().smokeRack(cwd.getChildFile(args[1]),args[0]=="--rack-occupied-roundtrip-smoke",true);

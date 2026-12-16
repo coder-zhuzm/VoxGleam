@@ -29,6 +29,9 @@ public:
         deviceTab_.setToggleable(true);
         deviceTab_.onClick=[this] {
             if (pending_!=Departure::none || !analysisReleased_ || nativeFront_) return;
+            if constexpr (requires { Traits::offerBacking(device_,classic_); }) {
+                if (!Traits::offerBacking(device_,classic_)) return; // accepted import or no import, never partial
+            }
             device_.entered(); // reset UI only; never connect or select here
             nativeFront_=true;
             updateFront();

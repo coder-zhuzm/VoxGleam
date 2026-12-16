@@ -12,7 +12,12 @@ struct MacRackWorkspaceTraits final {
     using Page=MacRackDevicePanel;
     static constexpr const char* title="Mac 设备";
     static juce::Rectangle<int> bounds(juce::Rectangle<int> area) noexcept {
-        return area.withHeight(juce::jmin(182,area.getHeight()));
+        return area.withHeight(juce::jmin(246,area.getHeight()));
+    }
+    static bool offerBacking(Page& page,const RackWithScenes& classic) {
+        if (classic.selectingBackingPreview()) return false;
+        page.offerBackingPreview(classic.selectedBackingPreview());
+        return true;
     }
     static void stop(Page& page) { page.leave(); }
     static Page::ReadAccess access() noexcept { return &establishedAccess; }
