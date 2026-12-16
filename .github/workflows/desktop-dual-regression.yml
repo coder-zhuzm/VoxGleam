@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   mac:
-    if: ${{ toJSON(github.event.repository.private) == 'false' }}
+    if: ${{ toJSON(github.event.repository.private) == 'false' && !contains(github.event.head_commit.message, '[windows-repair-only]') }}
     runs-on: xcode-27
     timeout-minutes: 24
     env:
