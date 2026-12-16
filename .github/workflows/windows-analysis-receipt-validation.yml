@@ -1,0 +1,36 @@
+name: Windows Analysis receipt isolation check
+on:
+  push:
+    branches: [windows-analysis-receipt-validation]
+permissions:
+  contents: read
+jobs:
+  windows:
+    if: ${{ github.repository == 'coder-zhuzm/VoxGleam' && toJSON(github.event.repository.private) == 'false' }}
+    runs-on: windows-2022
+    timeout-minutes: 19
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile opt-in desktop and run synthetic receipt fixtures only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $j = Join-Path $env:RUNNER_TEMP 'vox-juce'
+          $b = Join-Path $env:RUNNER_TEMP 'vox-build'
+          git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git $j
+          if ((git -C $j rev-parse HEAD) -ne 'd6181bde38d858c283c3b7bf699ce6340c050b5d') { throw 'JUCE pin mismatch' }
+          @'
+          target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_ENABLE_WINDOWS_ANALYSIS_QUIESCENCE_RECEIPT=1)
+          add_executable(vg_win_analysis_quiescence_fixture tests/desktop/analysis_output_quiescence_fixture.cpp)
+          target_compile_features(vg_win_analysis_quiescence_fixture PRIVATE cxx_std_20)
+          target_include_directories(vg_win_analysis_quiescence_fixture PRIVATE "${PROJECT_SOURCE_DIR}")
+          target_compile_options(vg_win_analysis_quiescence_fixture PRIVATE /utf-8)
+          add_test(NAME vg_win_analysis_quiescence_fixture COMMAND vg_win_analysis_quiescence_fixture)
+          set_tests_properties(vg_win_analysis_quiescence_fixture PROPERTIES TIMEOUT 15)
+          '@ | Add-Content CMakeLists.txt
+          cmake -S . -B $b -A x64 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_VST3=OFF -DVOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE=OFF "-DVOXGLEAM_JUCE_SOURCE_DIR=$j"
+          cmake --build $b --config Release --parallel 2 --target VoxGleamDesktop vg_win_analysis_quiescence_fixture vg_device_timing vg_suggestion_snapshot
+          ctest --test-dir $b -C Release -R '^vg_(win_analysis_quiescence_fixture|device_timing|suggestion_snapshot)$' --no-tests=error --output-on-failure
