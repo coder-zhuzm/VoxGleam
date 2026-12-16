@@ -1,0 +1,43 @@
+name: Native Mac standalone worker lifecycle
+on:
+  push:
+    branches: [mac-mp3-worker-lifecycle-check]
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: ${{ github.repository == 'coder-zhuzm/VoxGleam' && toJSON(github.event.repository.private) == 'false' }}
+    runs-on: xcode-27
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run fixed-child lifecycle cases on Mac Apple Silicon
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 && "$(sw_vers -productVersion)" == 27.* ]]
+          d=$(mktemp -d /private/tmp/vg-mac-worker-proof.XXXXXX)
+          chmod 700 "$d"
+          exe="$d/vg_mac_mp3_worker_lifecycle_proof"
+          xcrun --sdk macosx clang++ -arch arm64 -mmacosx-version-min=27.0 -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror tests/desktop/vg_mac_mp3_worker_lifecycle_proof.cpp -o "$exe"
+          chmod 700 "$exe"
+          python3 -B - "$exe" <<'PY'
+          import subprocess, sys
+          exe = sys.argv[1]
+          settings = dict(timeout=20, env={'LANG':'C'}, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+          def execute(args, expected_status, passes):
+              p = subprocess.run(args, **settings)
+              print(p.stdout, end='')
+              print(p.stderr, end='', file=sys.stderr)
+              assert p.returncode == expected_status, (p.returncode, expected_status)
+              assert sum(x.startswith('PASS ') for x in p.stdout.splitlines()) == passes
+              return p.stdout
+          execute([exe], 0, 14)
+          inherited = execute(['/usr/bin/python3', '-B', '-c',
+              "import os,signal,sys;signal.signal(signal.SIGCHLD,signal.SIG_IGN);os.execve(sys.argv[1],['bogus-argv-zero'],{'LANG':'C'})", exe], 0, 15)
+          assert 'PASS inherited SIGCHLD auto-reap disabled before spawn' in inherited
+          execute([exe, '--synthetic-mac-worker-proof-v1'], 31, 0)
+          print('PASS direct fixed-child invocation without its exact FDs rejected')
+          PY
