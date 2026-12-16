@@ -59,6 +59,17 @@ if(VOXGLEAM_BUILD_SUGGESTION_FIXTURE)
     target_compile_options(VGSuggestionFixture PRIVATE /utf-8)
   endif()
   target_link_libraries(VGSuggestionFixture PRIVATE juce::juce_gui_basics)
+
+  # Build/link coverage only; CTest must not start a GUI on headless runners.
+  juce_add_gui_app(VGSuggestionSaveFixture PRODUCT_NAME "VoxGleam suggestion save fixture")
+  target_sources(VGSuggestionSaveFixture PRIVATE "${PROJECT_SOURCE_DIR}/tests/desktop/suggestion_save_native.cpp")
+  target_include_directories(VGSuggestionSaveFixture PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+  target_compile_features(VGSuggestionSaveFixture PRIVATE cxx_std_20)
+  target_compile_definitions(VGSuggestionSaveFixture PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+  if(MSVC)
+    target_compile_options(VGSuggestionSaveFixture PRIVATE /utf-8)
+  endif()
+  target_link_libraries(VGSuggestionSaveFixture PRIVATE juce::juce_gui_basics)
 endif()
 
 option(VOXGLEAM_BUILD_SCENE_RACK_FIXTURE "Build synthetic scene rack test window" OFF)

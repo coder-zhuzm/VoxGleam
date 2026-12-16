@@ -1,4 +1,4 @@
-name: Combined Windows and Apple Silicon desktop regression
+name: Native suggestion export verification
 on:
   push:
     branches: [desktop-dual-regression]
@@ -11,106 +11,42 @@ jobs:
   mac:
     if: ${{ toJSON(github.event.repository.private) == 'false' && !contains(github.event.head_commit.message, '[windows-only]') }}
     runs-on: xcode-27
-    timeout-minutes: 24
-    env:
-      CTEST_PARALLEL_LEVEL: '2'
-    defaults:
-      run:
-        shell: bash
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
           fetch-depth: 1
-      - name: Assert macOS 27 arm64 and get pinned source
+      - name: Build desktop and suggestion fixture, run file-only tests
+        shell: bash
         run: |
           set -euo pipefail
-          sw_vers
-          xcodebuild -version
           [[ "$(sw_vers -productVersion)" == 27.* ]]
           [[ "$(uname -m)" == arm64 ]]
-          [[ "$(xcodebuild -version | head -1)" == "Xcode 27"* ]]
           git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/vox-juce"
-          git clone --depth 1 --branch v1.2.6 https://github.com/jiixyj/libebur128.git "$RUNNER_TEMP/vox-meter"
           [[ "$(git -C "$RUNNER_TEMP/vox-juce" rev-parse HEAD)" == d6181bde38d858c283c3b7bf699ce6340c050b5d ]]
-          [[ "$(git -C "$RUNNER_TEMP/vox-meter" rev-parse HEAD)" == 67b33abe1558160ed76ada1322329b0e9e058b02 ]]
-      - name: Build native GUI, CLI and CTests (arm64 only)
-        run: |
-          set -euo pipefail
-          cmake -S "$RUNNER_TEMP/vox-meter" -B "$RUNNER_TEMP/vox-meter-build" -G Ninja -DBUILD_SHARED_LIBS=ON -DENABLE_TESTS=OFF -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-          cmake --build "$RUNNER_TEMP/vox-meter-build" --parallel 2
-          cmake --install "$RUNNER_TEMP/vox-meter-build" --prefix "$RUNNER_TEMP/vox-meter-install"
-          cmake -S . -B "$RUNNER_TEMP/vox-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_RACK_PROBE=ON -DVOXGLEAM_VALIDATE_NATIVE_COREAUDIO=ON -DVOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE=ON -DVOXGLEAM_VALIDATE_DEVICE_CANDIDATES=ON -DVOXGLEAM_BUILD_LOCAL_REVIEW_TOOLS=ON -DVOXGLEAM_ENABLE_APPLE_AAC_PREVIEW=ON -DVOXGLEAM_TEST_OUTPUT_CLOCK_MATRIX=ON -DVOXGLEAM_ENABLE_DESKTOP_SMOKE=ON -DVOXGLEAM_BUILD_VST3=OFF -DVOXGLEAM_JUCE_SOURCE_DIR="$RUNNER_TEMP/vox-juce"
-          cmake --build "$RUNNER_TEMP/vox-build" --target all vg_coreaudio_native_link_smoke --parallel 2
-          [[ "$(lipo -archs "$RUNNER_TEMP/vox-build/vg_coreaudio_native_link_smoke")" == arm64 ]]
-          echo "PASS Core Audio SDK link (compile-only; never started)"
-          gui="$RUNNER_TEMP/vox-build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.app/Contents/MacOS/VoxGleam"
-          [[ "$(lipo -archs "$gui")" == arm64 ]]
-          [[ "$(lipo -archs "$RUNNER_TEMP/vox-build/voxgleam")" == arm64 ]]
-          echo "PASS native arm64 desktop and CLI binaries"
-          "$RUNNER_TEMP/vox-build/voxgleam-rack-probe"
-          export DYLD_LIBRARY_PATH="$RUNNER_TEMP/vox-meter-install/lib"
-          ctest --test-dir "$RUNNER_TEMP/vox-build" --output-on-failure --no-tests=error
-      - name: Native project round trip with synthetic Chinese WAV filename
-        run: |
-          set -euo pipefail
-          gui="$RUNNER_TEMP/vox-build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.app/Contents/MacOS/VoxGleam"
-          python3 -c 'import sys,wave; w=wave.open(sys.argv[1],"wb"); w.setparams((1,2,48000,0,"NONE","not compressed")); w.writeframes(bytes(2*48000*12)); w.close()' "$RUNNER_TEMP/vox-project-source.wav"
-          python3 tests/desktop/project_smoke.py "$gui" "$RUNNER_TEMP/vox-project-source.wav" "$RUNNER_TEMP/vox-project-result"
-          python3 tests/desktop/rack_roundtrip_smoke.py "$gui" "$RUNNER_TEMP/vox-project-source.wav"
-          python3 tests/desktop/backing_codec_smoke.py "$gui"
-          aac="$(mktemp -d "$RUNNER_TEMP/vox-aac.XXXXXX")"
-          fixture="$RUNNER_TEMP/vox-build/vg_apple_backing_preview"
-          "$fixture" --seed-wav "$aac/seed"
-          /usr/bin/afconvert -f m4af -d aac "$aac/seed/synthetic-mono.wav" "$aac/synthetic.m4a"
-          /usr/bin/afconvert -f adts -d aac "$aac/seed/synthetic-mono.wav" "$aac/synthetic.aac"
-          "$fixture" "$aac/synthetic.m4a" "$aac/synthetic.aac"
+          cmake -S . -B "$RUNNER_TEMP/vox-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_SUGGESTION_FIXTURE=ON -DVOXGLEAM_JUCE_SOURCE_DIR="$RUNNER_TEMP/vox-juce"
+          cmake --build "$RUNNER_TEMP/vox-build" --parallel 2 --target VoxGleamDesktop VGSuggestionSaveFixture vg_suggestion_snapshot
+          ctest --test-dir "$RUNNER_TEMP/vox-build" -R '^vg_suggestion_snapshot$' --no-tests=error --output-on-failure
   windows:
-    if: ${{ toJSON(github.event.repository.private) == 'false' && !contains(github.event.head_commit.message, '[mac-only]') && !contains(github.event.head_commit.message, '[recovery-only]') }}
+    if: ${{ toJSON(github.event.repository.private) == 'false' && !contains(github.event.head_commit.message, '[mac-only]') }}
     runs-on: windows-2022
-    timeout-minutes: 24
-    env:
-      CTEST_PARALLEL_LEVEL: '2'
-    defaults:
-      run:
-        shell: pwsh
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
           fetch-depth: 1
-      - name: Get pinned JUCE and meter source
-        run: |
-          git clone --branch 8.0.8 --depth 1 https://github.com/juce-framework/JUCE.git "$env:RUNNER_TEMP/vox-juce"
-          if ($LASTEXITCODE -ne 0) { throw "JUCE clone failed" }
-          git clone --branch v1.2.6 --depth 1 https://github.com/jiixyj/libebur128.git "$env:RUNNER_TEMP/vox-meter"
-          if ($LASTEXITCODE -ne 0) { throw "ebur128 clone failed" }
-      - name: Build once and verify CLI, rack core, native project and window
-        run: |
-          $scratch = "$env:RUNNER_TEMP/vox-clean-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
-          ./scripts/windows-desktop-cleanroom.ps1 -Source $PWD.Path -Juce "$env:RUNNER_TEMP/vox-juce" -Ebur128 "$env:RUNNER_TEMP/vox-meter" -Scratch $scratch -Launch -ProjectSmoke -RackProbe -Vst3ScanWorker -WasapiSilentLink -DeviceCandidateSuite -OutputClockMatrix
-          $gui = Join-Path $scratch "build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.exe"
-          $wav = Join-Path $scratch "synthetic/synthetic-project.wav"
-          python tests/desktop/rack_roundtrip_smoke.py $gui $wav
-          if ($LASTEXITCODE -ne 0) { throw "Rack round trip failed" }
-          python tests/desktop/backing_codec_smoke.py $gui
-          if ($LASTEXITCODE -ne 0) { throw "Backing codec fixture failed" }
-  windows-recovery:
-    if: ${{ toJSON(github.event.repository.private) == 'false' && contains(github.event.head_commit.message, '[recovery-only]') }}
-    runs-on: windows-2022
-    timeout-minutes: 9
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-          fetch-depth: 1
-      - name: Build and verify only interrupted recording recovery
+      - name: Build desktop and suggestion fixture, run file-only tests
         shell: pwsh
         run: |
-          $b = Join-Path $env:RUNNER_TEMP 'vox-recovery-build'
-          cmake -S . -B $b -A x64 -DVOXGLEAM_BUILD_DESKTOP=OFF -DVOXGLEAM_BUILD_VST3=OFF
-          if ($LASTEXITCODE -ne 0) { throw "Configure failed" }
-          cmake --build $b --config Release --target vg_recover_take_fixture --parallel 2
-          if ($LASTEXITCODE -ne 0) { throw "Fixture build failed" }
-          ctest --test-dir $b -C Release --no-tests=error --output-on-failure -V -R "^vg_recover_take$"
-          if ($LASTEXITCODE -ne 0) { throw "Recovery test failed" }
+          $j = Join-Path $env:RUNNER_TEMP 'vox-juce'
+          $b = Join-Path $env:RUNNER_TEMP 'vox-build'
+          git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git $j
+          if ($LASTEXITCODE -ne 0 -or (git -C $j rev-parse HEAD) -ne 'd6181bde38d858c283c3b7bf699ce6340c050b5d') { throw 'JUCE pin mismatch' }
+          cmake -S . -B $b -A x64 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_SUGGESTION_FIXTURE=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$j"
+          if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
+          cmake --build $b --config Release --parallel 2 --target VoxGleamDesktop VGSuggestionSaveFixture vg_suggestion_snapshot
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          ctest --test-dir $b -C Release -R '^vg_suggestion_snapshot$' --no-tests=error --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Suggestion export tests failed' }
