@@ -21,7 +21,7 @@ inline String token(const api::SourceRevision& r) {
     // Same platform/clock ABI, preserve WAV modification times on copy.
     std::ostringstream s;
     s.imbue(std::locale::classic());
-    s << "r1:" << r.fileBytes << ':' << r.lastWrite.time_since_epoch().count() << ':'
+    s << "r1:" << r.fileBytes << ':' << api::detail::fileTimeTick(r.lastWrite) << ':'
       << r.sampleRate << ':' << r.bits << ':' << r.format << ':' << r.channels
       << ':' << r.audioOffset << ':' << r.totalFrames;
     return String(s.str());

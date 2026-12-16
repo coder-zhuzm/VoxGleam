@@ -5,12 +5,20 @@
 #include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <thread>
 
 int main(int argc,char** argv) {
     using namespace voxgleam::app;
     using namespace std::chrono_literals;
     if(argc!=5) return 100;
+    if (detail::decimalTick(0)!="0" || detail::decimalTick(std::numeric_limits<int64_t>::min())!="-9223372036854775808") return 106;
+#if defined(__SIZEOF_INT128__)
+    __extension__ using Wide=__int128;
+    const Wide wide=(static_cast<Wide>(1)<<100)+7;
+    if (detail::decimalTick(wide)!="1267650600228229401496703205383" ||
+        detail::decimalTick(-wide)!="-1267650600228229401496703205383") return 107;
+#endif
     Request req;
     req.input=argv[1]; req.output=argv[4];
     req.mode=Mode::audition; req.seed=99; req.goal="natural";

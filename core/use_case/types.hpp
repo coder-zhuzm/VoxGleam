@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -42,6 +43,24 @@ struct Outcome {
 };
 
 namespace detail {
+// file_clock::duration::rep is wider than 64 bits on some libc++ builds.
+// Preserve every digit, including negative ticks, without narrowing or
+// negating the most-negative value. Result remains canonical across releases.
+template<class Integer> std::string decimalTick(Integer ticks) {
+    const bool negative=ticks<0;
+    std::string digits;
+    do {
+        const int digit=static_cast<int>(ticks%10);
+        digits.push_back(static_cast<char>('0'+(digit<0 ? -digit : digit)));
+        ticks/=10;
+    } while (ticks!=0);
+    if (negative) digits.push_back('-');
+    std::reverse(digits.begin(),digits.end());
+    return digits;
+}
+inline std::string fileTimeTick(std::filesystem::file_time_type time) {
+    return decimalTick(time.time_since_epoch().count());
+}
 struct Invalid : std::runtime_error { using std::runtime_error::runtime_error; };
 struct Cancelled {};
 inline void checkpoint(std::stop_token stop) {
