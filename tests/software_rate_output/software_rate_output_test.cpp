@@ -25,7 +25,7 @@ constexpr std::uint64_t srcOrigin=(1ull<<36)+37,convertedOrigin=(1ull<<37)+823,
 constexpr rack::Id primary=55,topology=61;
 constexpr std::int32_t unit=1<<20;
 void expect(bool value,const char* message) {if(!value) throw std::runtime_error(message);}
-bool near(float x,float y) noexcept {return std::abs(x-y)<.00002f;}
+bool approximatelySame(float x,float y) noexcept {return std::abs(x-y)<.00002f;}
 bool zero(std::span<const float> x) noexcept {
     return std::ranges::all_of(x,[](float v){return v==0.f;});
 }
@@ -186,8 +186,8 @@ struct Rig {
             expect(take.canSubmit(sourceEpoch) && !id && !stampGap,"invalid local callback accepted");
             if(!local.monitor.enabled) expect(zero(el)&&zero(er),"local did not start muted");
             else if(!local.monitorVoice)
-                expect(near(el.back(),.125f) && near(er.back(),-.125f),"secondary changed local backing");
-            else expect(near(el.back(),.4375f) && near(er.back(),.25f),"secondary changed local voice");
+                expect(approximatelySame(el.back(),.125f) && approximatelySame(er.back(),-.125f),"secondary changed local backing");
+            else expect(approximatelySame(el.back(),.4375f) && approximatelySame(er.back(),.25f),"secondary changed local voice");
             ++block;
             if(take.phase()==rt::TakePhase::capturing)
                 expect(!take.service(),"partial take was published early");
@@ -206,8 +206,8 @@ struct Rig {
             const auto safe=[](float v){return std::abs(v)<=rack::Mixer::ceiling;};
             expect(std::ranges::all_of(l,safe) && std::ranges::all_of(r,safe),"external peak exceeded bound");
             if(played>4)
-                expect(std::ranges::all_of(l,[](float v){return near(v,.21875f);}) &&
-                       std::ranges::all_of(r,[](float v){return near(v,.125f);}),
+                expect(std::ranges::all_of(l,[](float v){return approximatelySame(v,.21875f);}) &&
+                       std::ranges::all_of(r,[](float v){return approximatelySame(v,.125f);}),
                        "converted external voice/FX not independent from local monitor or gain");
             correction=std::max(correction,std::abs(branch.view().sink.queue.correctionPpm));
         } else expect(got.use==x::Disposition::silence && zero(l) && zero(r),"stale target data replayed");
