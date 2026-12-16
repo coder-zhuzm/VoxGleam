@@ -7,6 +7,7 @@
 
 #if defined(VOXGLEAM_ENABLE_WASAPI_MONITOR_LAB) && defined(VOXGLEAM_ENABLE_WASAPI_RENDER_SHADOW)
 #include "wasapi_monitor_lab.hpp"
+#include "wasapi_backing_lane.hpp"
 #include "wasapi_render_owner_windows.hpp"
 #define VOXGLEAM_WASAPI_LAB_COMPILED 1
 
@@ -228,15 +229,20 @@ struct Runtime {
 struct LabContext;
 #ifdef VOXGLEAM_WASAPI_LAB_COMPILED
 namespace labwin=candidate::windows;
+// Serialized by the existing probe admission (Entry) and written only when
+// that admission is about to seal. Preserve the failed-close lane to exit.
+std::shared_ptr<backing::Lane> quarantinedBacking;
 struct LabContext {
     candidate::Owner owner;
     labwin::PairRead current;
     labwin::Authorizations review;
     std::mutex& submit;
     candidate::Report witness{};
+    std::shared_ptr<backing::Lane> backingLane;
+    bool backingBound{};
     std::uint64_t framesCommittedWithoutSilence{};
-    LabContext(labwin::Authorizations approval,std::mutex& gate) noexcept
-        :review(approval),submit(gate) {}
+    LabContext(labwin::Authorizations approval,std::mutex& gate,std::shared_ptr<backing::Lane> source) noexcept
+        :review(approval),submit(gate),backingLane(std::move(source)) {}
 };
 #endif
 
@@ -369,11 +375,25 @@ struct LabContext {
         ready=decision==candidate::Verdict::shadowCandidate &&
               stillBound(bound,stop) && currentQpc(time.qpc,req.period,req.rate);
     }
+    backing::Stamp bed{};
+    const backing::Witness bedWitness{epoch,ticket.block,current.capture.exact,current.playback.exact,
+                                      req.rate,req.period};
+    if(ready && lab.backingBound) {
+        const auto bytes=static_cast<std::size_t>(req.period)*2*sizeof(float);
+        bed=lab.backingLane->mix(bedWitness,{reinterpret_cast<std::byte*>(packet),bytes});
+        // A late stop/revocation after mixing silences the entire current
+        // packet; no background samples can escape in the mic-only output.
+        const bool commit=lab.backingLane->finalCheck(bedWitness,bed);
+        ready=commit && stillBound(bound,stop) && currentQpc(time.qpc,req.period,req.rate) &&
+              lab.backingLane->readyToRelease(bedWitness,bed);
+    }
     if(!ready && packet) SecureZeroMemory(packet,static_cast<std::size_t>(req.period)*2*sizeof(float));
     // The only non-silent branch in the lab: exact packet, one ticket,
     // bounded candidate and fresh proof. No fallback. Off by default.
     hr=play.render->ReleaseBuffer(req.period,ready?0:AUDCLNT_BUFFERFLAGS_SILENT);
     if(hr==S_OK) play.packetOutstanding=false;
+    if(lab.backingBound && (bed.block || hr!=S_OK))
+        lab.backingLane->finished(bedWitness,bed,hr==S_OK,ready);
     lab.owner.nativeReleaseAck(ticket,hr==S_OK);
     if(hr!=S_OK) return native(hr);
     rt.submitted+=req.period;
@@ -398,6 +418,10 @@ struct LabContext {
     const candidate::Policy policy{lab.review.approval,{req.rate,req.rate,cap.size,req.period,768,1536,250}};
     if(!lab.owner.attachQuiescent(epoch,bound,policy,inspected,lab.current.observe(),stop))
         return {ProbeEnd::inspectionRejected};
+    if(lab.backingLane) {
+        if(!lab.backingLane->bind(epoch,bound,req.rate,req.period)) return {ProbeEnd::invalidRequest};
+        lab.backingBound=true;
+    }
     {
         const std::lock_guard gate(lab.submit);
         if(!stillBound(bound,stop))
@@ -624,6 +648,7 @@ struct LabContext {
         lab->witness=lab->owner.report();
         report.bridge=lab->witness.fifo;
         report.silentFramesSubmitted-=lab->framesCommittedWithoutSilence;
+        if(lab->backingBound) lab->backingLane->revoke(epoch);
         lab->owner.nativeFault(epoch,candidate::Verdict::stopped);
     }
 #endif
@@ -640,9 +665,21 @@ struct LabContext {
         (void)rt.bridge.closeQuiescent(epoch,ac::CloseAck::closedAndDrained);
     }
 #ifdef VOXGLEAM_WASAPI_LAB_COMPILED
-    if(lab) (void)lab->owner.closedAndDrained(epoch,
-        report.close==ProbeClose::closedAndDrained?candidate::CloseReceipt::closedAndDrained:
-        report.close==ProbeClose::unconfirmed?candidate::CloseReceipt::failed:candidate::CloseReceipt::unknown);
+    if(lab) {
+        (void)lab->owner.closedAndDrained(epoch,
+            report.close==ProbeClose::closedAndDrained?candidate::CloseReceipt::closedAndDrained:
+            report.close==ProbeClose::unconfirmed?candidate::CloseReceipt::failed:candidate::CloseReceipt::unknown);
+        if(lab->backingBound) {
+            const auto receipt=report.close==ProbeClose::closedAndDrained?CloseReceipt::closedAndDrained:
+                               report.close==ProbeClose::unconfirmed?CloseReceipt::failed:CloseReceipt::unknown;
+            if(!lab->backingLane->closed(epoch,receipt)) {
+                quarantinedBacking=lab->backingLane;
+                guard.safe=false;
+                report.close=ProbeClose::unconfirmed;
+                if(!report.closeCode) report.closeCode=static_cast<std::uint32_t>(E_UNEXPECTED);
+            }
+        }
+    }
 #endif
     return report;
 }
@@ -667,12 +704,16 @@ void MonitorLab::requestStop() noexcept {
 }
 
 LabReport MonitorLab::run(const PairChoice& selected,LabRequest req) noexcept {
+    return run(selected,req,{});
+}
+
+LabReport MonitorLab::run(const PairChoice& selected,LabRequest req,std::shared_ptr<backing::Lane> source) noexcept {
     if(req.consent!=LabConsent::currentHeadphonesCaptureAndSoftwareMonitor ||
        !req.windowsCaptureAllowed || !req.hardwareDirectMonitoringOff) return {};
     if(req.durationMs<2500 || req.durationMs>10000 || used_.exchange(true,std::memory_order_acq_rel)) {
         LabReport refused; refused.native.end=ProbeEnd::invalidRequest; return refused;
     }
-    LabContext lab({candidate::Approval::visibleHeadphonesSoftwareMonitorOnly,true,true},submit_);
+    LabContext lab({candidate::Approval::visibleHeadphonesSoftwareMonitorOnly,true,true},submit_,std::move(source));
     const auto report=runProbe(selected,scope_,
         {ProbeConsent::visibleCaptureAndSilentRender,req.rate,req.period,req.captureChannel,req.durationMs},
         stop_.get_token(),&lab);

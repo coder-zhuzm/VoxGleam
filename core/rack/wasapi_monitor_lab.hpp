@@ -7,6 +7,7 @@
 #include <mutex>
 
 namespace voxgleam::rack::wasapi {
+namespace backing { class Lane; }
 enum class LabConsent { absent, currentHeadphonesCaptureAndSoftwareMonitor };
 struct LabRequest {
     LabConsent consent{LabConsent::absent};
@@ -34,6 +35,10 @@ public:
     MonitorLab& operator=(const MonitorLab&)=delete;
     [[nodiscard]] CatalogRead candidates() noexcept;
     [[nodiscard]] LabReport run(const PairChoice&,LabRequest) noexcept;
+    // Optional explicitly selected WAV prepared off the native worker. This
+    // overload does not Play; the controller must acquire and consume a
+    // separate review from the bound lane after the first qualified block.
+    [[nodiscard]] LabReport run(const PairChoice&,LabRequest,std::shared_ptr<backing::Lane>) noexcept;
     // Caller posts on a control worker; may wait for the one in-flight
     // native ReleaseBuffer. Not a drain receipt. Only run() reports that.
     void requestStop() noexcept;

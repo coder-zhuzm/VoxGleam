@@ -40,8 +40,8 @@ jobs:
           cmake -S "$RUNNER_TEMP/vox-meter" -B "$RUNNER_TEMP/vox-meter-build" -G Ninja -DBUILD_SHARED_LIBS=ON -DENABLE_TESTS=OFF -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DCMAKE_POLICY_VERSION_MINIMUM=3.5
           cmake --build "$RUNNER_TEMP/vox-meter-build" --parallel 2
           cmake --install "$RUNNER_TEMP/vox-meter-build" --prefix "$RUNNER_TEMP/vox-meter-install"
-          cmake -S . -B "$RUNNER_TEMP/vox-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_RACK_PROBE=ON -DVOXGLEAM_VALIDATE_NATIVE_COREAUDIO=ON -DVOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE=ON -DVOXGLEAM_VALIDATE_DEVICE_CANDIDATES=ON -DVOXGLEAM_BUILD_LOCAL_REVIEW_TOOLS=ON -DVOXGLEAM_BUILD_MAC_PLUGIN_FIXTURES=ON -DVOXGLEAM_ENABLE_DESKTOP_SMOKE=ON -DVOXGLEAM_BUILD_VST3=OFF -DVOXGLEAM_JUCE_SOURCE_DIR="$RUNNER_TEMP/vox-juce"
-          cmake --build "$RUNNER_TEMP/vox-build" --target all vg_coreaudio_native_link_smoke vg_mac_fixture_metadata --parallel 2
+          cmake -S . -B "$RUNNER_TEMP/vox-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_RACK_PROBE=ON -DVOXGLEAM_VALIDATE_NATIVE_COREAUDIO=ON -DVOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE=ON -DVOXGLEAM_VALIDATE_DEVICE_CANDIDATES=ON -DVOXGLEAM_BUILD_LOCAL_REVIEW_TOOLS=ON -DVOXGLEAM_ENABLE_APPLE_AAC_PREVIEW=ON -DVOXGLEAM_ENABLE_DESKTOP_SMOKE=ON -DVOXGLEAM_BUILD_VST3=OFF -DVOXGLEAM_JUCE_SOURCE_DIR="$RUNNER_TEMP/vox-juce"
+          cmake --build "$RUNNER_TEMP/vox-build" --target all vg_coreaudio_native_link_smoke --parallel 2
           [[ "$(lipo -archs "$RUNNER_TEMP/vox-build/vg_coreaudio_native_link_smoke")" == arm64 ]]
           echo "PASS Core Audio SDK link (compile-only; never started)"
           gui="$RUNNER_TEMP/vox-build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.app/Contents/MacOS/VoxGleam"
@@ -59,6 +59,12 @@ jobs:
           python3 tests/desktop/project_smoke.py "$gui" "$RUNNER_TEMP/vox-project-source.wav" "$RUNNER_TEMP/vox-project-result"
           python3 tests/desktop/rack_roundtrip_smoke.py "$gui" "$RUNNER_TEMP/vox-project-source.wav"
           python3 tests/desktop/backing_codec_smoke.py "$gui"
+          aac="$(mktemp -d "$RUNNER_TEMP/vox-aac.XXXXXX")"
+          fixture="$RUNNER_TEMP/vox-build/vg_apple_backing_preview"
+          "$fixture" --seed-wav "$aac/seed"
+          /usr/bin/afconvert -f m4af -d aac "$aac/seed/synthetic-mono.wav" "$aac/synthetic.m4a"
+          /usr/bin/afconvert -f adts -d aac "$aac/seed/synthetic-mono.wav" "$aac/synthetic.aac"
+          "$fixture" "$aac/synthetic.m4a" "$aac/synthetic.aac"
   windows:
     if: ${{ toJSON(github.event.repository.private) == 'false' && !contains(github.event.head_commit.message, '[mac-only]') }}
     runs-on: windows-2022

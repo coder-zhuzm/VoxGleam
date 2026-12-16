@@ -1,5 +1,6 @@
 #pragma once
 #include "core/rack/backing_preview.hpp"
+#include "apple_backing_preview.hpp"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <limits>
 #include <memory>
@@ -10,9 +11,9 @@ namespace voxgleam::desktop {
 // in the workbench. It never grants the separate WAV-only playback lease.
 inline juce::String backingPickerPattern() {
 #if JUCE_USE_FLAC
-    return "*.wav;*.aif;*.aiff;*.flac";
+    return appleAacPreviewAvailable ? "*.wav;*.aif;*.aiff;*.flac;*.m4a;*.aac" : "*.wav;*.aif;*.aiff;*.flac";
 #else
-    return "*.wav;*.aif;*.aiff";
+    return appleAacPreviewAvailable ? "*.wav;*.aif;*.aiff;*.m4a;*.aac" : "*.wav;*.aif;*.aiff";
 #endif
 }
 
@@ -24,6 +25,7 @@ inline rack::BackingPreview readDesktopBackingPreview(const std::filesystem::pat
     auto ext=path.extension().string();
     for (auto& c:ext) if (c>='A'&&c<='Z') c=static_cast<char>(c+('a'-'A'));
     if (ext==".wav") return rack::readBackingPreview(path,stop);
+    if (isAppleAacPreviewPath(path)) return readAppleAacPreview(path,stop);
     const bool aiff=ext==".aiff" || ext==".aif";
 #if JUCE_USE_FLAC
     const bool flac=ext==".flac";
