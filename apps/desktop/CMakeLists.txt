@@ -1,5 +1,6 @@
-juce_add_gui_app(VoxGleamDesktop PRODUCT_NAME "VoxGleam" COMPANY_NAME "VoxGleam"
-  BUNDLE_ID "app.voxgleam.desktop")
+voxgleam_mac_lab_app_args(_vg_rack_desktop_identity)
+juce_add_gui_app(VoxGleamDesktop COMPANY_NAME "VoxGleam" ${_vg_rack_desktop_identity})
+unset(_vg_rack_desktop_identity)
 target_sources(VoxGleamDesktop PRIVATE main.cpp)
 target_compile_features(VoxGleamDesktop PRIVATE cxx_std_20)
 target_include_directories(VoxGleamDesktop PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
@@ -29,7 +30,9 @@ if(WIN32)
 endif()
 
 if(APPLE)
-  target_sources(VoxGleamDesktop PRIVATE "${PROJECT_SOURCE_DIR}/core/rack/endpoint_inventory_macos.cpp")
+  if(NOT VOXGLEAM_BUILD_MAC_LIVE_LAB)
+    target_sources(VoxGleamDesktop PRIVATE "${PROJECT_SOURCE_DIR}/core/rack/endpoint_inventory_macos.cpp")
+  endif()
   find_library(VOX_DESKTOP_CORE_AUDIO CoreAudio REQUIRED)
   find_library(VOX_DESKTOP_CORE_FOUNDATION CoreFoundation REQUIRED)
   target_link_libraries(VoxGleamDesktop PRIVATE ${VOX_DESKTOP_CORE_AUDIO} ${VOX_DESKTOP_CORE_FOUNDATION})
@@ -74,4 +77,29 @@ if(VOXGLEAM_BUILD_TAKE_PANEL_FIXTURE)
     message(FATAL_ERROR "The take/output fixture is test-only; enable BUILD_TESTING")
   endif()
   add_subdirectory("${PROJECT_SOURCE_DIR}/tests/take_panel" "${CMAKE_CURRENT_BINARY_DIR}/take_panel_fixture")
+endif()
+
+if(APPLE AND VOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE)
+  target_sources(VoxGleamDesktop PRIVATE mac_microphone_status.mm)
+  target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE=1)
+  set_target_properties(VoxGleamDesktop PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED YES)
+  set_property(SOURCE mac_microphone_status.mm APPEND PROPERTY COMPILE_OPTIONS -fobjc-arc)
+  find_library(VOX_DESKTOP_AV_FOUNDATION AVFoundation REQUIRED)
+  find_library(VOX_DESKTOP_FOUNDATION Foundation REQUIRED)
+  target_link_libraries(VoxGleamDesktop PRIVATE ${VOX_DESKTOP_AV_FOUNDATION} ${VOX_DESKTOP_FOUNDATION})
+endif()
+
+voxgleam_mac_lab_bind(VoxGleamDesktop)
+
+option(VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE "Windows read-only audio device workspace" OFF)
+if(WIN32 AND VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE)
+  target_sources(VoxGleamDesktop PRIVATE "${PROJECT_SOURCE_DIR}/core/rack/wasapi_preflight_windows.cpp")
+  target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE=1 NOMINMAX _WIN32_WINNT=0x0A00)
+  # SDK inventory/ole32/uuid are already linked by the default Windows target.
+  # No audible, capture, or automatic endpoint selection macro is defined.
+endif()
+
+if(VOXGLEAM_VALIDATE_DEVICE_CANDIDATES)
+  # Parses the callback wiring contract but does not install an adapter.
+  target_sources(VoxGleamDesktop PRIVATE "${PROJECT_SOURCE_DIR}/tests/desktop/rack_wiring_build.cpp")
 endif()

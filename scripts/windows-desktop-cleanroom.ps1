@@ -8,7 +8,8 @@ param(
   [switch]$ProjectSmoke,
   [switch]$RackProbe,
   [switch]$Vst3ScanWorker,
-  [switch]$WasapiSilentLink
+  [switch]$WasapiSilentLink,
+  [switch]$DeviceCandidateSuite
 )
 $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Native Windows required; no emulation.' }
@@ -33,15 +34,25 @@ $Build = Join-Path $Scratch 'build'
 $MeterBuild = Join-Path $Scratch 'meter-build'
 $MeterInstall = Join-Path $Scratch 'meter-install'
 $Generator = @('-G', 'Visual Studio 17 2022', '-A', 'x64')
+if ($DeviceCandidateSuite -and !$WasapiSilentLink) {
+  throw 'DeviceCandidateSuite requires the compile-only WASAPI target group.'
+}
 Run-Checked cmake (@('-S',$Ebur128,'-B',$MeterBuild, '-DBUILD_SHARED_LIBS=ON', '-DENABLE_TESTS=OFF') + $Generator)
 Run-Checked cmake @('--build',$MeterBuild,'--config','Release','--target','ebur128','--parallel','2')
 Run-Checked cmake @('--install',$MeterBuild,'--config','Release','--prefix',$MeterInstall)
 $MeterDll = Join-Path $MeterInstall 'bin/ebur128.dll'
 if (!(Test-Path -LiteralPath $MeterDll -PathType Leaf)) { throw 'Missing native ebur128.dll' }
 Run-Checked cmake (@('-S',$Source,'-B',$Build,'-DBUILD_TESTING=ON','-DVOXGLEAM_TEST_OFFLINE=ON',
-  '-DVOXGLEAM_BUILD_DESKTOP=ON','-DVOXGLEAM_BUILD_VST3=OFF',"-DVOXGLEAM_JUCE_SOURCE_DIR=$Juce", "-DVOXGLEAM_ENABLE_DESKTOP_SMOKE=$($ProjectSmoke.IsPresent)", "-DVOXGLEAM_BUILD_RACK_PROBE=$($RackProbe.IsPresent)", "-DVOXGLEAM_BUILD_VST3_SCAN_WORKER=$($Vst3ScanWorker.IsPresent)", "-DVOXGLEAM_VALIDATE_WASAPI_SILENT=$($WasapiSilentLink.IsPresent)") + $Generator)
+  '-DVOXGLEAM_BUILD_DESKTOP=ON','-DVOXGLEAM_BUILD_VST3=OFF',"-DVOXGLEAM_JUCE_SOURCE_DIR=$Juce", "-DVOXGLEAM_ENABLE_DESKTOP_SMOKE=$($ProjectSmoke.IsPresent)", "-DVOXGLEAM_BUILD_RACK_PROBE=$($RackProbe.IsPresent)", "-DVOXGLEAM_BUILD_VST3_SCAN_WORKER=$($Vst3ScanWorker.IsPresent)", "-DVOXGLEAM_VALIDATE_WASAPI_SILENT=$($WasapiSilentLink.IsPresent)",
+  "-DVOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE=$($DeviceCandidateSuite.IsPresent)",
+  "-DVOXGLEAM_VALIDATE_DEVICE_CANDIDATES=$($DeviceCandidateSuite.IsPresent)",
+  "-DVOXGLEAM_BUILD_LOCAL_REVIEW_TOOLS=$($DeviceCandidateSuite.IsPresent)",
+  "-DVOXGLEAM_VALIDATE_WASAPI_MONITOR_LAB=$($DeviceCandidateSuite.IsPresent)") + $Generator)
 if ($WasapiSilentLink) {
-  Run-Checked cmake @('--build',$Build,'--config','Release','--target','ALL_BUILD','vg_wasapi_silent_link_smoke','--parallel','2')
+  $Targets = @('ALL_BUILD','vg_wasapi_silent_link_smoke')
+  if ($DeviceCandidateSuite) { $Targets += 'vg_wasapi_monitor_link_smoke' }
+  Run-Checked cmake (@('--build',$Build,'--config','Release','--parallel','2','--target') + $Targets)
+  if ($DeviceCandidateSuite) { Write-Host 'PASS WASAPI monitor lab SDK link (compile-only; never started)' }
   Write-Host 'PASS WASAPI silent probe SDK link (compile-only; never started)'
 } else {
   Run-Checked cmake @('--build',$Build,'--config','Release','--parallel','2')

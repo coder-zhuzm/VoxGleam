@@ -5,6 +5,36 @@
 #include <objbase.h>
 #include <new>
 
+#if defined(VOXGLEAM_ENABLE_WASAPI_MONITOR_LAB) && defined(VOXGLEAM_ENABLE_WASAPI_RENDER_SHADOW)
+#include "wasapi_monitor_lab.hpp"
+#include "wasapi_render_owner_windows.hpp"
+#define VOXGLEAM_WASAPI_LAB_COMPILED 1
+
+namespace voxgleam::rack::wasapi::candidate {
+// Only exists beside the exact native client acquisition. Never returns or
+// borrows PCM; copies to this worker's current native render packet once.
+class NativeLabTransfer final {
+public:
+    static Verdict copy(Owner& owner,Ticket ticket,const Observation& current,
+                        BYTE* packet,unsigned frames) noexcept {
+        const auto decision=owner.takeForFinal(ticket,current);
+        if(decision==Verdict::shadowCandidate) {
+            if(!packet || frames!=owner.policy_.fifo.renderFrames) {
+                owner.nativeFault(ticket.epoch,Verdict::driverFault);
+                return Verdict::driverFault;
+            }
+            for(std::size_t i=0;i<frames;++i) {
+                const float stereo[]{owner.left_[i],owner.right_[i]};
+                std::memcpy(packet+i*sizeof(stereo),stereo,sizeof(stereo));
+            }
+        }
+        if(decision!=Verdict::stale) owner.discardCandidate();
+        return decision;
+    }
+};
+} // namespace voxgleam::rack::wasapi::candidate
+#endif
+
 namespace voxgleam::rack::wasapi {
 namespace {
 namespace ac=async_clock;
@@ -195,11 +225,30 @@ struct Runtime {
     }
 };
 
+struct LabContext;
+#ifdef VOXGLEAM_WASAPI_LAB_COMPILED
+namespace labwin=candidate::windows;
+struct LabContext {
+    candidate::Owner owner;
+    labwin::PairRead current;
+    labwin::Authorizations review;
+    std::mutex& submit;
+    candidate::Report witness{};
+    std::uint64_t framesCommittedWithoutSilence{};
+    LabContext(labwin::Authorizations approval,std::mutex& gate) noexcept
+        :review(approval),submit(gate) {}
+};
+#endif
+
 // Only call while the worker remains sole owner. The capture packet position
 // is in stream frames; actual timestamps from the packet are mandatory.
 // Balance each successful GetBuffer with ReleaseBuffer before returning.
 [[nodiscard]] Result collect(WindowsLeg& capture,const EngineSnapshot& f,
-    unsigned channel,Runtime& rt,const MetadataBinding& bound,const std::stop_token& stop) noexcept {
+    unsigned channel,Runtime& rt,const MetadataBinding& bound,const std::stop_token& stop,
+    LabContext* lab=nullptr) noexcept {
+#ifndef VOXGLEAM_WASAPI_LAB_COMPILED
+    (void)lab;
+#endif
     for(unsigned packets=0;packets<16;++packets) {
         if(stop.stop_requested()) return {ProbeEnd::cancelled};
         if(bound.captureIdForNativeBinding().empty() || bound.playbackIdForNativeBinding().empty())
@@ -240,6 +289,13 @@ struct Runtime {
             return {ProbeEnd::staleSelection};
         rt.lastCaptureQpc=qpc;
         const auto mono=std::span(rt.cap).first(frames);
+#ifdef VOXGLEAM_WASAPI_LAB_COMPILED
+        if(lab) {
+            if(!lab->owner.append(epoch,lab->current.observe(),{device,qpc,true,false},mono))
+                return {ProbeEnd::fifoFault};
+            continue;
+        }
+#endif
         const auto read=rt.bridge.push(epoch,{device,true,false},{mono,mono});
         if(read!=ac::Code::accepted)
             return read==ac::Code::invalidClock?clockFail():Result{ProbeEnd::fifoFault};
@@ -261,6 +317,132 @@ struct Runtime {
     if(hr==S_OK) play.packetOutstanding=false;
     return hr==S_OK&&!packet?E_UNEXPECTED:hr;
 }
+
+#ifdef VOXGLEAM_WASAPI_LAB_COMPILED
+[[nodiscard]] bool stillBound(const MetadataBinding& bound,const std::stop_token& stop) noexcept {
+    return !stop.stop_requested() && !bound.captureIdForNativeBinding().empty() &&
+           !bound.playbackIdForNativeBinding().empty();
+}
+
+[[nodiscard]] bool currentQpc(candidate::Qpc stamp,unsigned period,unsigned rate) noexcept {
+    LARGE_INTEGER clock{}, frequency{};
+    if(!stamp || !QueryPerformanceCounter(&clock) || !QueryPerformanceFrequency(&frequency) ||
+        clock.QuadPart<0 || frequency.QuadPart<=0) return false;
+    const double now=static_cast<double>(clock.QuadPart)*10'000'000./frequency.QuadPart;
+    const auto age=now-static_cast<double>(stamp);
+    // Final send only with a recent OS position witness. A callback count or
+    // nominal periodicity is insufficient. Reject future/stale observations.
+    return age>=0 && age<=2.*period*10'000'000./rate;
+}
+
+[[nodiscard]] Result fillLab(WindowsLeg& cap,WindowsLeg& play,Runtime& rt,
+    const Inspection& inspected,const MetadataBinding& bound,const ProbeRequest& req,
+    const std::stop_token& stop,LabContext& lab) {
+    UINT32 padding{};
+    auto hr=play.client->GetCurrentPadding(&padding);
+    if(hr!=S_OK || padding>play.size) return native(hr==S_OK?E_UNEXPECTED:hr);
+    if(play.size-padding<req.period) return {};
+    // Private lease and stop share this transaction. Refresh exact devices,
+    // access and mix format before the packet, rather than holding the packet
+    // across metadata calls. Previously submitted audio cannot be retracted.
+    const std::lock_guard gate(lab.submit);
+    if(!stillBound(bound,stop))
+        return {stop.stop_requested()?ProbeEnd::cancelled:ProbeEnd::staleSelection};
+    const auto current=labwin::readCurrent({*cap.endpoint,*cap.client},
+        {*play.endpoint,*play.client},inspected,lab.review);
+    const auto time=labwin::readPlayClock(*play.client,*play.clock,inspected.pair->playback,rt.submitted);
+    if(!time.trustedPositionAndPadding || !currentQpc(time.qpc,req.period,req.rate)) return clockFail();
+    const auto ticket=lab.owner.stage(epoch,current.observe(),time);
+    if(!ticket.epoch) return {ProbeEnd::fifoFault};
+    if(!stillBound(bound,stop))
+        return {stop.stop_requested()?ProbeEnd::cancelled:ProbeEnd::staleSelection};
+    if(!currentQpc(time.qpc,req.period,req.rate)) return clockFail();
+
+    BYTE* packet{};
+    hr=play.render->GetBuffer(req.period,&packet);
+    if(hr!=S_OK) return native(hr);
+    play.packetOutstanding=true;
+    bool ready=false;
+    candidate::Verdict decision=candidate::Verdict::stopped;
+    if(packet && stillBound(bound,stop) && currentQpc(time.qpc,req.period,req.rate)) {
+        decision=candidate::NativeLabTransfer::copy(lab.owner,ticket,current.observe(),packet,req.period);
+        ready=decision==candidate::Verdict::shadowCandidate &&
+              stillBound(bound,stop) && currentQpc(time.qpc,req.period,req.rate);
+    }
+    if(!ready && packet) SecureZeroMemory(packet,static_cast<std::size_t>(req.period)*2*sizeof(float));
+    // The only non-silent branch in the lab: exact packet, one ticket,
+    // bounded candidate and fresh proof. No fallback. Off by default.
+    hr=play.render->ReleaseBuffer(req.period,ready?0:AUDCLNT_BUFFERFLAGS_SILENT);
+    if(hr==S_OK) play.packetOutstanding=false;
+    lab.owner.nativeReleaseAck(ticket,hr==S_OK);
+    if(hr!=S_OK) return native(hr);
+    rt.submitted+=req.period;
+    if(ready) lab.framesCommittedWithoutSilence+=req.period;
+    if(stop.stop_requested()) return {ProbeEnd::cancelled};
+    if(!packet) return {ProbeEnd::invalidPacket};
+    if(decision==candidate::Verdict::priming ||
+       (decision==candidate::Verdict::shadowCandidate && ready)) return {};
+    return decision==candidate::Verdict::stopped?clockFail():Result{ProbeEnd::fifoFault};
+}
+
+[[nodiscard]] Result driveLab(WindowsLeg& cap,WindowsLeg& play,Runtime& rt,
+    const Inspection& inspected,const MetadataBinding& bound,const ProbeRequest& req,
+    std::stop_token stop,LabContext& lab) {
+    const auto readPair=[&] {
+        return labwin::readCurrent({*cap.endpoint,*cap.client},{*play.endpoint,*play.client},inspected,lab.review);
+    };
+    if(!stillBound(bound,stop))
+        return {stop.stop_requested()?ProbeEnd::cancelled:ProbeEnd::staleSelection};
+    if(play.size<req.period || play.size>512) return {ProbeEnd::invalidRequest};
+    lab.current=readPair();
+    const candidate::Policy policy{lab.review.approval,{req.rate,req.rate,cap.size,req.period,768,1536,250}};
+    if(!lab.owner.attachQuiescent(epoch,bound,policy,inspected,lab.current.observe(),stop))
+        return {ProbeEnd::inspectionRejected};
+    {
+        const std::lock_guard gate(lab.submit);
+        if(!stillBound(bound,stop))
+            return {stop.stop_requested()?ProbeEnd::cancelled:ProbeEnd::staleSelection};
+        auto hr=submitSilence(play,play.size);
+        if(hr!=S_OK) return native(hr);
+        rt.submitted=play.size;
+        if(!stillBound(bound,stop))
+            return {stop.stop_requested()?ProbeEnd::cancelled:ProbeEnd::staleSelection};
+        hr=play.client->Start();
+        if(hr!=S_OK) return native(hr);
+        if(!stillBound(bound,stop))
+            return {stop.stop_requested()?ProbeEnd::cancelled:ProbeEnd::staleSelection};
+        hr=cap.client->Start();
+        if(hr!=S_OK) return native(hr);
+    }
+    const auto began=GetTickCount64();
+    auto lastReleaseTick=began;
+    const HANDLE events[]{play.event.get(),cap.event.get()};
+    while(stillBound(bound,stop)) {
+        const auto now=GetTickCount64();
+        if(now-began>=req.durationMs)
+            return {lab.framesCommittedWithoutSilence?ProbeEnd::elapsed:ProbeEnd::noBridgedBlocks};
+        if(now-lastReleaseTick>100) return clockFail();
+        const auto next=WaitForMultipleObjects(2,events,FALSE,10);
+        if(next==WAIT_TIMEOUT) continue;
+        if(next==WAIT_FAILED) return native(lastError());
+        if(next!=WAIT_OBJECT_0 && next!=WAIT_OBJECT_0+1) return native(E_UNEXPECTED);
+        if(!stillBound(bound,stop)) break;
+        // Debug owner only: snapshots can allocate. No COM discovery or GUI
+        // callbacks inside the GetBuffer-to-ReleaseBuffer transaction.
+        lab.current=readPair();
+        const auto capHealth=lab.current.capture.health,playHealth=lab.current.playback.health;
+        if(capHealth!=candidate::NativeHealth::present || playHealth!=candidate::NativeHealth::present)
+            return {ProbeEnd::inspectionRejected};
+        if(auto c=collect(cap,inspected.pair->capture,req.captureChannel,rt,bound,stop,&lab);!c.ok()) return c;
+        if(next==WAIT_OBJECT_0) {
+            const auto before=rt.submitted;
+            if(auto f=fillLab(cap,play,rt,inspected,bound,req,stop,lab);!f.ok()) return f;
+            if(rt.submitted!=before) lastReleaseTick=GetTickCount64();
+        }
+    }
+    return {stop.stop_requested()?ProbeEnd::cancelled:ProbeEnd::staleSelection};
+}
+#endif
 
 [[nodiscard]] Result fill(WindowsLeg& play,const ProbeRequest& req,Runtime& rt,
     const MetadataBinding& bound,const std::stop_token& stop) noexcept {
@@ -374,13 +556,11 @@ struct Runtime {
     }
     return {ProbeEnd::cancelled};
 }
-} // namespace
-
-ProbeReport runAuthorizedSilentProbe(const PairChoice& selected,const CatalogSession& scope,
-    ProbeRequest request,std::stop_token stop) noexcept {
+[[nodiscard]] ProbeReport runProbe(const PairChoice& selected,const CatalogSession& scope,
+    ProbeRequest request,std::stop_token stop,LabContext* lab) noexcept {
     ProbeReport report;
     if(request.consent!=ProbeConsent::visibleCaptureAndSilentRender) return report;
-    if(!stop.stop_possible() || request.durationMs<100 || request.durationMs>5000) {
+    if(!stop.stop_possible() || request.durationMs<100 || request.durationMs>(lab?10000u:5000u)) {
         report.end=ProbeEnd::invalidRequest; return report;
     }
     if(stop.stop_requested()) {report.end=ProbeEnd::cancelled;return report;}
@@ -426,6 +606,9 @@ ProbeReport runAuthorizedSilentProbe(const PairChoice& selected,const CatalogSes
         const auto in=bound->captureIdForNativeBinding(),out=bound->playbackIdForNativeBinding();
         if(!fresh || in.empty() || out.empty() || fresh->captureIdForNativeBinding()!=in ||
             fresh->playbackIdForNativeBinding()!=out) return {ProbeEnd::staleSelection};
+#ifdef VOXGLEAM_WASAPI_LAB_COMPILED
+        if(lab) return driveLab(capture,play,rt,observed,*fresh,request,stop,*lab);
+#endif
         return drive(capture,play,rt,*observed.pair,*fresh,request,stop);
     };
     Result result;
@@ -436,6 +619,14 @@ ProbeReport runAuthorizedSilentProbe(const PairChoice& selected,const CatalogSes
     report.failureCode=static_cast<std::uint32_t>(result.hr);
     report.bridge=rt.bridge.metrics();
     report.silentFramesSubmitted=rt.submitted;
+#ifdef VOXGLEAM_WASAPI_LAB_COMPILED
+    if(lab) {
+        lab->witness=lab->owner.report();
+        report.bridge=lab->witness.fifo;
+        report.silentFramesSubmitted-=lab->framesCommittedWithoutSilence;
+        lab->owner.nativeFault(epoch,candidate::Verdict::stopped);
+    }
+#endif
     (void)rt.bridge.reportStop(epoch);
     const bool acquired=capture.initialized||play.initialized;
     // Stop playback first; both legs are closed even when the first fails.
@@ -448,7 +639,45 @@ ProbeReport runAuthorizedSilentProbe(const PairChoice& selected,const CatalogSes
         report.close=ProbeClose::closedAndDrained;
         (void)rt.bridge.closeQuiescent(epoch,ac::CloseAck::closedAndDrained);
     }
+#ifdef VOXGLEAM_WASAPI_LAB_COMPILED
+    if(lab) (void)lab->owner.closedAndDrained(epoch,
+        report.close==ProbeClose::closedAndDrained?candidate::CloseReceipt::closedAndDrained:
+        report.close==ProbeClose::unconfirmed?candidate::CloseReceipt::failed:candidate::CloseReceipt::unknown);
+#endif
     return report;
 }
+} // namespace
+
+ProbeReport runAuthorizedSilentProbe(const PairChoice& selected,const CatalogSession& scope,
+    ProbeRequest request,std::stop_token stop) noexcept {
+    return runProbe(selected,scope,request,stop,nullptr);
+}
+
+#ifdef VOXGLEAM_WASAPI_LAB_COMPILED
+CatalogRead MonitorLab::candidates() noexcept {
+    if(used_.load(std::memory_order_acquire) || stop_.stop_requested())
+        return {{InventoryStatus::cancelled},{}};
+    return readEndpointCatalog(scope_.lease(),stop_.get_token());
+}
+
+void MonitorLab::requestStop() noexcept {
+    stop_.request_stop(); // signal even if one SDK ReleaseBuffer hasn't returned
+    const std::lock_guard gate(submit_);
+    scope_.revoke();
+}
+
+LabReport MonitorLab::run(const PairChoice& selected,LabRequest req) noexcept {
+    if(req.consent!=LabConsent::currentHeadphonesCaptureAndSoftwareMonitor ||
+       !req.windowsCaptureAllowed || !req.hardwareDirectMonitoringOff) return {};
+    if(req.durationMs<2500 || req.durationMs>10000 || used_.exchange(true,std::memory_order_acq_rel)) {
+        LabReport refused; refused.native.end=ProbeEnd::invalidRequest; return refused;
+    }
+    LabContext lab({candidate::Approval::visibleHeadphonesSoftwareMonitorOnly,true,true},submit_);
+    const auto report=runProbe(selected,scope_,
+        {ProbeConsent::visibleCaptureAndSilentRender,req.rate,req.period,req.captureChannel,req.durationMs},
+        stop_.get_token(),&lab);
+    return {report,lab.witness,lab.framesCommittedWithoutSilence};
+}
+#endif
 } // namespace voxgleam::rack::wasapi
 #endif
