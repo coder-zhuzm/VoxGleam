@@ -1,9 +1,10 @@
 # Opt-in from the CMake project root. No runtime test or host access.
-option(VOXGLEAM_VALIDATE_NATIVE_COREAUDIO "Build standalone native HAL SDK link check" OFF)
 if(NOT APPLE OR NOT VOXGLEAM_VALIDATE_NATIVE_COREAUDIO)
     return()
 endif()
-enable_language(OBJCXX)
+if(NOT CMAKE_OBJCXX_COMPILER_LOADED)
+    message(FATAL_ERROR "Core Audio SDK validation requires the top-level OBJCXX project language")
+endif()
 set(_vg_ca_root "${CMAKE_CURRENT_LIST_DIR}/..")
 find_library(_vg_ca_coreaudio CoreAudio REQUIRED)
 find_library(_vg_ca_corefoundation CoreFoundation REQUIRED)

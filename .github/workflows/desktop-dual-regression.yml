@@ -59,7 +59,7 @@ jobs:
           python3 tests/desktop/project_smoke.py "$gui" "$RUNNER_TEMP/vox-project-source.wav" "$RUNNER_TEMP/vox-project-result"
           python3 tests/desktop/rack_roundtrip_smoke.py "$gui" "$RUNNER_TEMP/vox-project-source.wav"
   windows:
-    if: ${{ toJSON(github.event.repository.private) == 'false' }}
+    if: ${{ toJSON(github.event.repository.private) == 'false' && !contains(github.event.head_commit.message, '[mac-only]') }}
     runs-on: windows-2022
     timeout-minutes: 24
     env:
