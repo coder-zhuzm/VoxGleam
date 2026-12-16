@@ -1,12 +1,18 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "core/rack/endpoint_inventory.hpp"
+#include "core/rack/backing_preview.hpp"
+#include "session.hpp"
+#if VOXGLEAM_DESKTOP_SMOKE
+#include <iostream>
+#endif
 #include <thread>
 #include <functional>
 
 namespace desktop {
 class RackPanel final : public juce::Component {
     using PanelState = voxgleam::rack::PanelState;
+    using Rect = juce::Rectangle<int>;
 public:
     RackPanel() {
         using namespace juce;
@@ -14,6 +20,16 @@ public:
         addAndMakeVisible(notArmed_);
         addAndMakeVisible(state_);
         addAndMakeVisible(detail_);
+        addAndMakeVisible(backingPick_);
+        backingPick_.setButtonText(t("导入 WAV"));
+        backingPick_.setTitle(t("导入本地伴奏预览，不开启播放"));
+        backingPick_.onClick=[this] {
+            if (backingInFlight_) {
+                backingWorker_.request_stop();
+                backingNote_=t("正在取消…");
+                refreshBacking();
+            } else chooseBacking();
+        };
         check_.setButtonText(t("刷新设备"));
         check_.setTitle(t("只读取 Windows 音频端点，不打开设备"));
         check_.onClick = [this] { scan(); };
@@ -25,11 +41,22 @@ public:
         detail_.setMinimumHorizontalScale(.8f);
         update();
     }
-    ~RackPanel() override { worker_.request_stop(); }
+    ~RackPanel() override {
+        worker_.request_stop();
+        backingWorker_.request_stop();
+        backingChooser_.reset();
+    }
 
     void leave() {
         ++generation_;
         worker_.request_stop();
+        ++backingEpoch_;
+        if (backingInFlight_) {
+            backingWorker_.request_stop();
+            backingNote_=t("已取消导入");
+        }
+        backingChooser_.reset();
+        refreshBacking();
         guard_.reset();
         update();
     }
@@ -69,11 +96,27 @@ public:
         meter(g,a.reduced(a.getWidth()/5,0));
 
         auto b=body(g,r,t("伴奏"),{});
-        const auto bFooter=b.removeFromBottom(28);
+        auto status=b.removeFromBottom(22);
+        auto fileAndTime=b.removeFromBottom(20);
         mesh(g,b,12,8);
-        label(g,t("未加载伴奏"),b,subdued,14.f,Justification::centred);
-        label(g,"00:00.000",bFooter.reduced(5,0),subdued,12.f);
-        label(g,t("未播放"),bFooter.reduced(5,0),subdued,11.f,Justification::centredRight);
+        if (backing_) {
+            if(backing_->info.channels==2) {
+                auto mid=b;
+                drawPeaks(g,mid.removeFromTop(mid.getHeight()/2),backing_->left,"L");
+                drawPeaks(g,mid,backing_->right,"R");
+            } else drawPeaks(g,b,backing_->left,{});
+            const auto duration=timeAt(static_cast<double>(backing_->info.totalFrames)/backing_->info.sampleRate);
+            const auto meta=duration+"  /  "+juce::String(backing_->info.sampleRate/1000.0,1)+" kHz  /  "+
+                            (backing_->info.channels==1?t("单声道"):t("立体声"));
+            label(g,asFile(backing_->source).getFileName(),fileAndTime.removeFromLeft(fileAndTime.getWidth()*5/11).reduced(4,0),
+                  paper,11.5f);
+            label(g,meta,fileAndTime.reduced(4,0),subdued,11.5f,Justification::centredRight);
+        } else {
+            label(g,t("未加载伴奏"),b,subdued,14.f,Justification::centred);
+            label(g,t("单声道／立体声 WAV · 44.1 / 48 kHz · 最长 5 分钟"),fileAndTime.reduced(4,0),subdued,11.f);
+        }
+        auto stateText=backingNote_.isEmpty()?t("仅预览，播放未开启"):backingNote_;
+        label(g,stateText,status.reduced(4,0),subdued,11.f);
 
         auto c=body(g,sends,t("发送"),{});
         dial(g,c.removeFromTop(c.getHeight()/2),t("混响"));
@@ -108,8 +151,115 @@ public:
         check_.setBounds(r.removeFromRight(96));
         state_.setBounds(r.removeFromLeft(140));
         detail_.setBounds(r.reduced(4,0));
+        auto b=getLocalBounds().reduced(9,7);
+        b.removeFromTop(65);
+        b.removeFromLeft(juce::jlimit(140,205,getWidth()/5)+6);
+        b.removeFromRight(juce::jlimit(162,248,getWidth()/4)+6);
+        b.removeFromRight(juce::jlimit(107,143,getWidth()/8+12)+6);
+        backingPick_.setBounds(b.removeFromTop(29).removeFromRight(96).reduced(4,3));
     }
 private:
+    static void drawPeaks(juce::Graphics& g,Rect area,const std::array<voxgleam::rack::Envelope,
+                          voxgleam::rack::backingPreviewBins>& points,const juce::String& channel) {
+        auto r=area.reduced(5,4);
+        if(r.getWidth()<=0||r.getHeight()<=0) return;
+        const auto middle=static_cast<float>(r.getCentreY());
+        const auto scale=r.getHeight()*.46f;
+        g.setColour(rail.withAlpha(.75f));
+        g.drawHorizontalLine(r.getCentreY(),static_cast<float>(r.getX()),static_cast<float>(r.getRight()));
+        g.setColour(juce::Colour::fromRGB(177,246,161).withAlpha(.91f));
+        for(int x=0;x<r.getWidth();++x) {
+            const auto width=static_cast<std::size_t>(r.getWidth());
+            const auto from=static_cast<std::size_t>(x)*points.size()/width;
+            const auto to=std::max(from+1,static_cast<std::size_t>(x+1)*points.size()/width);
+            auto group=points[from];
+            for(auto i=from+1;i<to;++i) {
+                group.low=std::min(group.low,points[i].low);
+                group.high=std::max(group.high,points[i].high);
+            }
+            const auto low=juce::jlimit(-1.f,1.f,group.low);
+            const auto high=juce::jlimit(-1.f,1.f,group.high);
+            if(high>low)
+                g.drawVerticalLine(r.getX()+x,middle-high*scale,middle-low*scale+.5f);
+        }
+        label(g,channel,r.removeFromTop(15).reduced(2,0),paper,10.f);
+    }
+    void refreshBacking() {
+        backingPick_.setButtonText(backingInFlight_?t("取消导入"):t("导入 WAV"));
+        backingPick_.setEnabled(!backingChooser_ && (!backingInFlight_ || !backingWorker_.get_stop_token().stop_requested()));
+        repaint();
+    }
+    void chooseBacking() {
+        if(backingChooser_ || backingInFlight_) return;
+        const auto initial=backing_?asFile(backing_->source).getParentDirectory():juce::File{};
+        const auto epoch=++backingEpoch_;
+        backingChooser_=std::make_unique<juce::FileChooser>(t("选择伴奏 WAV"),initial,"*.wav");
+        backingChooser_->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,
+           [safe=juce::Component::SafePointer<RackPanel>(this),epoch](const juce::FileChooser& chooser) {
+               if(!safe) return;
+               const auto f=chooser.getResult();
+               juce::MessageManager::callAsync([safe,f,epoch] {
+                   if(!safe||safe->backingEpoch_!=epoch) return;
+                   safe->backingChooser_.reset();
+                   if(f==juce::File()) {
+                       safe->backingNote_=t("已取消选择");
+                       safe->refreshBacking();
+#if VOXGLEAM_DESKTOP_SMOKE
+                       safe->backingReceipt("CHOOSER_CANCELLED");
+#endif
+                       return;
+                   }
+                   safe->beginBacking(f);
+               });
+           });
+        refreshBacking();
+    }
+    void beginBacking(const juce::File& picked) {
+        if(backingInFlight_) return;
+        if(backingWorker_.joinable()) backingWorker_.join();
+        const auto epoch=++backingEpoch_;
+        backingInFlight_=true;
+        backingNote_=t("正在读取伴奏…");
+        backingWorker_=std::jthread([safe=juce::Component::SafePointer<RackPanel>(this),epoch,picked](std::stop_token stop) {
+            std::shared_ptr<voxgleam::rack::BackingPreview> preview;
+            juce::String note;
+            try {
+                auto value=voxgleam::rack::readBackingPreview(nativePath(picked),stop);
+                preview=std::make_shared<voxgleam::rack::BackingPreview>(std::move(value));
+            } catch(const voxgleam::app::detail::Cancelled&) {
+                note=t("已取消导入");
+            } catch(const std::exception&) {
+                note=t("未导入。请选择有效的 44.1 / 48 kHz WAV（最多 5 分钟）。");
+            }
+            const bool stopped=stop.stop_requested();
+            juce::MessageManager::callAsync([safe,epoch,preview,note,stopped] {
+                if(!safe) return;
+                const bool cancelled=stopped || safe->backingWorker_.get_stop_token().stop_requested();
+                safe->backingInFlight_=false;
+                if(safe->backingEpoch_==epoch) {
+                    if(preview && !cancelled) {
+                        safe->backing_=preview;
+                        safe->backingNote_=t("伴奏已导入 · 仅预览");
+                    } else safe->backingNote_=cancelled?t("已取消导入"):note;
+#if VOXGLEAM_DESKTOP_SMOKE
+                    safe->backingReceipt(cancelled?"CANCELLED":preview?"IMPORTED":"REJECTED");
+#endif
+                }
+                safe->refreshBacking();
+            });
+        });
+        refreshBacking();
+    }
+#if VOXGLEAM_DESKTOP_SMOKE
+    void backingReceipt(const char* state) const {
+        if(juce::SystemStats::getEnvironmentVariable("VOX_BACKING_SMOKE","")!="1") return;
+        std::cerr<<"BACKING "<<state<<" armed="<<armEnabled();
+        if(backing_)
+            std::cerr<<" channels="<<backing_->info.channels<<" rate="<<backing_->info.sampleRate
+                     <<" frames="<<backing_->info.totalFrames;
+        std::cerr<<std::endl;
+    }
+#endif
     static juce::String t(const char* text) { return juce::String::fromUTF8(text); }
     inline static const auto dark = juce::Colour::fromRGB(15,25,28);
     inline static const auto face = juce::Colour::fromRGB(20,32,35);
@@ -118,7 +268,6 @@ private:
     inline static const auto paper = juce::Colour::fromRGB(225,236,231);
     inline static const auto subdued = juce::Colour::fromRGB(156,175,174);
     inline static const auto caution = juce::Colour::fromRGB(247,199,116);
-    using Rect = juce::Rectangle<int>;
     static void label(juce::Graphics& g,const juce::String& s,Rect r,juce::Colour colour,float size,
                       juce::Justification j=juce::Justification::centredLeft) {
         g.setColour(colour);
@@ -235,11 +384,17 @@ private:
         if (onStateChanged) onStateChanged(state);
     }
     voxgleam::rack::PanelGuard guard_;
-    juce::TextButton check_,notArmed_;
+    juce::TextButton check_,notArmed_,backingPick_;
     juce::Label state_,detail_;
     uint64_t generation_{};
     bool inFlight_{};
     std::jthread worker_;
+    std::shared_ptr<const voxgleam::rack::BackingPreview> backing_;
+    std::unique_ptr<juce::FileChooser> backingChooser_;
+    juce::String backingNote_;
+    uint64_t backingEpoch_{};
+    bool backingInFlight_{};
+    std::jthread backingWorker_;
 public:
     std::function<void(PanelState)> onStateChanged;
 };

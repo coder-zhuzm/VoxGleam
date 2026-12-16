@@ -39,3 +39,13 @@ target_compile_features(vg_rack_callback PRIVATE cxx_std_20)
 target_include_directories(vg_rack_callback PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
 target_link_libraries(vg_rack_callback PRIVATE Threads::Threads)
 add_test(NAME vg_rack_callback COMMAND vg_rack_callback)
+
+add_executable(vg_backing_preview backing_preview_test.cpp)
+target_compile_features(vg_backing_preview PRIVATE cxx_std_20)
+target_include_directories(vg_backing_preview PRIVATE "${PROJECT_SOURCE_DIR}")
+add_test(NAME vg_backing_preview COMMAND vg_backing_preview)
+
+add_executable(vg_rack_device_block device_block_test.cpp)
+target_compile_features(vg_rack_device_block PRIVATE cxx_std_20)
+target_include_directories(vg_rack_device_block PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+add_test(NAME vg_rack_device_block COMMAND vg_rack_device_block)
