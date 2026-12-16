@@ -34,9 +34,9 @@ constexpr rec::Tracks offlineTracks{true,true,false,false};
 void check(bool truth,const char* message) {
     if(!truth) throw std::runtime_error(message);
 }
-bool near(float a,float b) noexcept {return std::abs(a-b)<.0001f;}
+bool approxPeak(float a,float b) noexcept {return std::abs(a-b)<.0001f;}
 bool level(const p::View& v,float expect) noexcept {
-    return v.monitor.active && near(v.monitor.peak,expect);
+    return v.monitor.active && approxPeak(v.monitor.peak,expect);
 }
 void tick(lab::Simulation& sim,unsigned steps=1) {
     for(unsigned i=0;i<steps;++i) sim.step();
@@ -202,7 +202,7 @@ void run(const fs::path& root) {
         tick(sim); // 5 primary and 5 external callbacks, ready after FIFO prime
         v=ctrl.view();
         check(level(v,.625f) && v.external==p::OutputHealth::rendering &&
-              v.stream.active && near(v.stream.peak,.3125f) &&
+              v.stream.active && approxPeak(v.stream.peak,.3125f) &&
               v.controls.monitor.enabled && v.controls.stream.enabled,
               "separate bus gain, pre-monitor tap or priming was not real");
 
@@ -217,7 +217,7 @@ void run(const fs::path& root) {
         check(ctrl.mix(v,c),"explicit ear-return change");
         tick(sim); // source [50,55), external unaffected
         v=ctrl.view();
-        check(level(v,.25f) && v.stream.active && near(v.stream.peak,.3125f) &&
+        check(level(v,.25f) && v.stream.active && approxPeak(v.stream.peak,.3125f) &&
               v.seen.take.frames==10*block && v.raw==p::RawState::pinned,
               "ear-return contaminated the external stream or raw take");
 
