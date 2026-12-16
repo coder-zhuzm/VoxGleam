@@ -29,17 +29,23 @@ def run(args, filename, expected, screenshot=False):
         p = subprocess.Popen([app, *args], stdout=log, stderr=log)
         try:
             deadline = time.monotonic() + 15
-            while time.monotonic() < deadline and p.poll() is None:
+            while time.monotonic() < deadline:
+                exited = p.poll() is not None
                 body = Path(log.name).read_text(encoding="utf-8", errors="replace")
-                if expected in body:
+                # The child writes a status record in multiple writes. Do not
+                # treat a concurrently visible, unterminated prefix as a result.
+                completed = body[:body.rfind("\n") + 1]
+                if expected in completed.splitlines():
                     if screenshot and sys.platform.startswith("linux"):
                         tree = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
                         wid = re.search(r'^\s*(0x[0-9a-f]+) "VoxGleam":', tree, re.M)[1]
                         time.sleep(.25)
                         subprocess.check_call(["import", "-window", wid, str(root / (filename + ".png"))])
                     return
-                if re.search(r"^PROJECT_(?:SAVE_REFUSED|OPEN_REFUSED|SAVED|OPENED)\b", body, re.M):
-                    raise AssertionError(f"unexpected project result for {filename}: {body.strip()}")
+                if re.search(r"^PROJECT_(?:SAVE_REFUSED|OPEN_REFUSED|SAVED|OPENED)\b", completed, re.M):
+                    raise AssertionError(f"unexpected project result for {filename}: {completed.strip()}")
+                if exited:
+                    break
                 time.sleep(.08)
             raise AssertionError(f"expected {expected} for {filename} but got {Path(log.name).read_text(encoding="utf-8", errors="replace")} exit={p.poll()}")
         finally:
