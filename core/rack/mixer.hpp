@@ -18,6 +18,7 @@ struct Controls {
 struct Inputs {
     std::span<const float> mic; // Selected physical mono channel only.
     std::span<const float> left, right; // Require a stereo pair, or neither.
+    std::span<const float> wetLeft{}, wetRight{}; // Optional effect returns; never routed through backing fader.
 };
 struct Output { std::span<float> left, right; };
 struct Levels { float mic{}, backing{}, mix{}; bool limited{}; };
@@ -66,8 +67,8 @@ public:
             const float r = backingGain_ * sample(in.right, i);
             result.mic = std::max(result.mic, std::abs(mic));
             result.backing = std::max(result.backing, std::max(std::abs(l), std::abs(r)));
-            const float mixedL = mainGain_ * (mic + l);
-            const float mixedR = mainGain_ * (mic + r);
+            const float mixedL = mainGain_ * (mic + l + sample(in.wetLeft,i));
+            const float mixedR = mainGain_ * (mic + r + sample(in.wetRight,i));
             const float peak = std::max(std::abs(mixedL), std::abs(mixedR));
             const float scale = peak > ceiling ? ceiling / peak : 1.0f;
             result.limited = result.limited || peak > ceiling;
@@ -96,10 +97,13 @@ private:
         const auto n = out.left.size();
         const auto matches = [n](std::span<const float> lane) { return lane.empty() || lane.size() == n; };
         if (n == 0 || n > maxFrames || out.right.size() != n || !matches(in.mic) || !matches(in.left)
-            || !matches(in.right) || in.left.empty() != in.right.empty()) return false;
+            || !matches(in.right) || !matches(in.wetLeft) || !matches(in.wetRight) ||
+            in.left.empty() != in.right.empty() || in.wetLeft.empty() != in.wetRight.empty()) return false;
         return !overlaps(out.left, out.right) && !overlaps(out.left, in.mic)
             && !overlaps(out.left, in.left) && !overlaps(out.left, in.right)
-            && !overlaps(out.right, in.mic) && !overlaps(out.right, in.left) && !overlaps(out.right, in.right);
+            && !overlaps(out.right, in.mic) && !overlaps(out.right, in.left) && !overlaps(out.right, in.right)
+            && !overlaps(out.left, in.wetLeft) && !overlaps(out.left, in.wetRight)
+            && !overlaps(out.right, in.wetLeft) && !overlaps(out.right, in.wetRight);
     }
     unsigned rate_{};
     float micGain_{}, backingGain_{}, mainGain_{};

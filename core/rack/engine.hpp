@@ -2,14 +2,23 @@
 #include "core/rack/gate.hpp"
 #include "core/rack/mixer.hpp"
 #include "core/rack/route.hpp"
+#include "core/rack/sends.hpp"
 #include <voxgleam/chain.hpp>
 #include <array>
 
 namespace voxgleam::rack {
 // Core effect graph. Same serialized-owner contract as RouteGate. No OS
 // callbacks, allocation, device discovery, stream opening, or UI work here.
+struct SendAmounts { bool enabled{}; float delay{}, room{}; };
 class Engine final {
 public:
+    // The caller owns this preallocated storage until detaching it. Assignment
+    // is rejected while a route is opening/live; existing dry sessions work unchanged.
+    bool useSends(Sends* storage,SendSettings settings={}) noexcept {
+        if (route_.state()==RouteState::opening || route_.state()==RouteState::live) return false;
+        sends_=storage; sendConfig_=settings;
+        return true;
+    }
     bool select(DeviceRoute route) noexcept {
         reset();
         return route_.choose(route);
@@ -23,7 +32,8 @@ public:
         block_=observed.route.frames;
         if (!gate_.configure(rate_,gateSettings_) ||
             !extraEq_.prepare(rate_,extraEqSettings_) ||
-            !effects_.prepare(rate_,effectSettings_) || !mixer_.prepare(rate_)) {
+            !effects_.prepare(rate_,effectSettings_) || !mixer_.prepare(rate_) ||
+            (sends_ && !sends_->prepare(rate_,sendConfig_))) {
             route_.stop(); reset(); return false;
         }
         gate_.reset();
@@ -50,19 +60,20 @@ public:
         }
         return true;
     }
-    Result process(Id token, Inputs in, Output out, const Controls& controls) noexcept {
+    Result process(Id token, Inputs in, Output out, const Controls& controls, SendAmounts amounts={}) noexcept {
         const auto allowed=route_.gateControls(token,controls);
         if (!allowed.armed || allowed.mainMute) {
             Controls requested; requested.armed=true;
             if (audible_ && route_.gateControls(token,requested).armed) {
                 audible_=false; mixer_.reset(); gate_.reset(); extraEq_.reset(); effects_.reset();
+                if (sends_) sends_->stop();
             }
             // No block from a stale epoch may alter the state of a new route.
             // Clear only safe (non-aliasing) output; do not call the live mixer.
             Mixer silence;
             return silence.process(in,out,{});
         }
-        if (out.left.size()!=block_ || in.mic.size()!=block_ || !Mixer::buffersValid(in,out)) {
+        if (out.left.size()!=block_ || in.mic.size()!=block_ || !in.wetLeft.empty() || !in.wetRight.empty() || !Mixer::buffersValid(in,out)) {
             route_.deviceFault(token,RouteFault::changed);
             reset();
             Mixer silence;
@@ -78,10 +89,25 @@ public:
         gate_.process(work);
         extraEq_.process(work.data(),work.size());
         effects_.process(work.data(),work.size());
-        return mixer_.process({work,in.left,in.right},out,allowed);
+        if (!sends_) return mixer_.process({work,in.left,in.right},out,allowed);
+        auto delayL=std::span(wet_[0]).first(block_), delayR=std::span(wet_[1]).first(block_);
+        auto roomL=std::span(wet_[2]).first(block_), roomR=std::span(wet_[3]).first(block_);
+        SendLevels info;
+        // A muted/non-solo mic never feeds effects or leaves an old tail.
+        const bool sendOpen = amounts.enabled && !allowed.mic.mute &&
+                              (allowed.mic.solo || !allowed.backing.solo);
+        if (!sends_->process(work,delayL,delayR,roomL,roomR,sendOpen,amounts.delay,amounts.room,info)) {
+            route_.deviceFault(token,RouteFault::changed);
+            reset();
+            Mixer silence;
+            silence.process(in,out,{});
+            return {Status::invalidControls,{}};
+        }
+        for (std::size_t i=0;i<block_;++i) { delayL[i]+=roomL[i]; delayR[i]+=roomR[i]; }
+        return mixer_.process({work,in.left,in.right,delayL,delayR},out,allowed);
     }
 private:
-    void reset() noexcept { rate_=0; block_=0; audible_=false; mixer_.reset(); gate_.reset(); }
+    void reset() noexcept { rate_=0; block_=0; audible_=false; mixer_.reset(); gate_.reset(); if (sends_) sends_->stop(); }
     RouteGate route_;
     Mixer mixer_;
     NoiseGate gate_;
@@ -91,5 +117,8 @@ private:
     unsigned rate_{}, block_{};
     bool audible_{};
     std::array<float,Mixer::maxFrames> scratch_{};
+    std::array<std::array<float,Mixer::maxFrames>,4> wet_{};
+    Sends* sends_{};
+    SendSettings sendConfig_;
 };
 }

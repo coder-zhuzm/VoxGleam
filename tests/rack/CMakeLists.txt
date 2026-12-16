@@ -27,3 +27,8 @@ add_executable(vg_rack_backing backing_test.cpp)
 target_compile_features(vg_rack_backing PRIVATE cxx_std_20)
 target_include_directories(vg_rack_backing PRIVATE "${PROJECT_SOURCE_DIR}")
 add_test(NAME vg_rack_backing COMMAND vg_rack_backing)
+
+add_executable(vg_rack_sends sends_test.cpp)
+target_compile_features(vg_rack_sends PRIVATE cxx_std_20)
+target_include_directories(vg_rack_sends PRIVATE "${PROJECT_SOURCE_DIR}")
+add_test(NAME vg_rack_sends COMMAND vg_rack_sends)

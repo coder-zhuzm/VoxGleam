@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdio>
 #include <numbers>
+#include <memory>
 #include <stdexcept>
 
 namespace {
@@ -83,6 +84,26 @@ int main() try {
             expect(std::abs(10*std::log10(afterPower/beforePower)-3)<.06,"all four bands deliver selected gain");
         }
     }
-    std::puts("PASS rack engine: gate/effects on mic only, backing isolation, four measured EQ bands, disarmed/late/mute/lost silence and alias rejection");
+    auto sends=std::make_unique<Sends>();
+    Engine withFx;
+    expect(withFx.useSends(sends.get(),{20,.4f,.6f}),"attach preallocated wet pair");
+    expect(withFx.select(route),"select wet test route");
+    const auto rt=withFx.confirm(route,true);
+    expect(withFx.start(rt,check)&&!withFx.useSends(nullptr),"prepared sends topology cannot change live");
+    mic.fill(0); backL.fill(.02f); backR.fill(.03f);
+    const SendAmounts echo{true,1,0};
+    auto render=[&] { return withFx.process(rt,{mic,backL,backR},{left,right},controls,echo); };
+    for (int j=0;j<3;++j) render();
+    mic[0]=.4f; render(); mic[0]=0;
+    for (int j=1;j<7;j++) render();
+    render(); // the impulse lands at output frame 960: block 7, sample 64
+    expect(near(left[64],.22f)&&near(right[64],.23f),"centered wet delay goes to master without touching stereo backing");
+    mic[0]=.4f; render(); mic[0]=0;
+    controls.mic.mute=true;
+    for (int j=0;j<16;j++) { render(); expect(near(left[64],.02f)&&near(right[64],.03f),"muting mic cuts send tails but not backing"); }
+    controls.mic.mute=false;
+    render();
+    expect(near(left[64],.02f),"no stale tail after releasing mic mute");
+    std::puts("PASS rack engine: gate/effects on mic only, backing isolation, four measured EQ bands, separate wet returns, disarmed/late/mute/lost silence and alias rejection");
     return 0;
 } catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}
