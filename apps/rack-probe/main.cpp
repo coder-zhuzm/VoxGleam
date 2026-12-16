@@ -79,7 +79,7 @@ int main() {
     const Apartment apartment;
     if (FAILED(apartment.result)) return fail("COM",apartment.result);
     void* raw{};
-    auto status = CoCreateInstance(CLSID_MMDeviceEnumerator,nullptr,CLSCTX_INPROC_SERVER,IID_IMMDeviceEnumerator,&raw);
+    auto status = CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_INPROC_SERVER,__uuidof(IMMDeviceEnumerator),&raw);
     Com<IMMDeviceEnumerator> enumerator(static_cast<IMMDeviceEnumerator*>(raw));
     if (FAILED(status) || !enumerator) return fail("enumerator", FAILED(status) ? status : E_UNEXPECTED);
     std::vector<Entry> inputs, outputs;
