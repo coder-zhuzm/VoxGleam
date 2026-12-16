@@ -1,0 +1,44 @@
+# Branch-scoped Windows verification. Never schedules a job on a private repository.
+name: Windows native rack panel validation
+on:
+  push:
+    branches: [windows-rack-panel-validation]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: voxgleam-windows-rack-panel
+  cancel-in-progress: false
+jobs:
+  build:
+    if: ${{ toJSON(github.event.repository.private) == 'false' }}
+    runs-on: windows-2022
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Get pinned upstream source
+        run: |
+          git clone --branch 8.0.8 --depth 1 https://github.com/juce-framework/JUCE.git "$env:RUNNER_TEMP/vox-juce"
+          if ($LASTEXITCODE -ne 0) { throw "JUCE clone failed" }
+          git clone --branch v1.2.6 --depth 1 https://github.com/jiixyj/libebur128.git "$env:RUNNER_TEMP/vox-meter"
+          if ($LASTEXITCODE -ne 0) { throw "ebur128 clone failed" }
+      - name: Native compile and synthetic tests
+        env:
+          LAUNCH_WINDOW: 'true'
+        run: |
+          $Args = @{
+            Source = $PWD.Path
+            Juce = "$env:RUNNER_TEMP/vox-juce"
+            Ebur128 = "$env:RUNNER_TEMP/vox-meter"
+            Scratch = "$env:RUNNER_TEMP/vox-clean-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+            Launch = $env:LAUNCH_WINDOW -eq 'true'
+            ProjectSmoke = $true
+          }
+          .\scripts\windows-desktop-cleanroom.ps1 @Args
+# No cache, artifact upload, release, signing, service credentials, or repo write.
