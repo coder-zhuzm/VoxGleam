@@ -1,0 +1,46 @@
+name: Standalone Apple MP3 waveform candidate
+on:
+  push:
+    branches: [mac-mp3-waveform-candidate-check]
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: ${{ github.repository == 'coder-zhuzm/VoxGleam' && toJSON(github.event.repository.private) == 'false' }}
+    runs-on: xcode-27
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run candidate only against fixed synthetic local files
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 && "$(sw_vers -productVersion)" == 27.* ]]
+          python3 -B - <<'PY'
+          import os, pathlib, runpy, tempfile
+          src = pathlib.Path.cwd()
+          known = runpy.run_path('tests/desktop/vg_apple_mp3_preview_runner.py')
+          env = {key:value for key,value in os.environ.items() if not key.startswith(('DYLD_', 'LD_')) and key!='SDKROOT'}
+          with tempfile.TemporaryDirectory(prefix='vg-wave-candidate-', dir='/private/tmp') as name:
+              work = pathlib.Path(name)
+              env['TMPDIR'] = str(work)
+              inputs = work / 'input'
+              inputs.mkdir(mode=0o700)
+              fixtures = known['only_synthetic']()
+              known['stage'](inputs, fixtures)
+              (inputs / 'file-symlink.mp3').symlink_to(inputs / 'mono-cbr.mp3')
+              (inputs / 'directory-symlink').symlink_to(inputs, target_is_directory=True)
+              def run(cmd, duration, role):
+                  known['bounded_run'](cmd, duration, role, work, env)
+              base = ['/usr/bin/xcrun','--sdk','macosx','clang++','-arch','arm64','-std=c++20','-O2','-Wall','-Wextra','-Werror','-I',str(src),'-I',str(src/'core/dsp/include')]
+              pure, native = work / 'pure', work / 'native'
+              run(base+[str(src/'tests/desktop/vg_apple_mp3_waveform_candidate_test.cpp'),'-o',str(pure)],120,'compile portable')
+              run([str(pure)],15,'portable')
+              run(base+['-DVOXGLEAM_ENABLE_APPLE_MP3_WAVEFORM_CANDIDATE=1','-DVOXGLEAM_ENABLE_APPLE_AAC_PREVIEW=1',str(src/'tests/desktop/vg_apple_mp3_waveform_candidate_native.cpp'),'-framework','AudioToolbox','-o',str(native)],120,'compile standalone Apple')
+              run([str(native),str(inputs)],30,'native candidate')
+              for artifact, data in fixtures.items():
+                  assert (inputs / artifact).read_bytes() == data, artifact
+              print('PASS fixed synthetic MP3 source bytes unchanged')
+          PY
