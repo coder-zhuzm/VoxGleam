@@ -1,0 +1,397 @@
+#pragma once
+#include <juce_gui_basics/juce_gui_basics.h>
+#include "core/recommend/suggestion.hpp"
+#include <algorithm>
+#include <functional>
+#include <vector>
+
+namespace desktop {
+namespace localSuggestion = voxgleam::recommend::suggestion;
+
+// A workbench-owned Target, on the message thread, must outlive this panel.
+// Only construct for a real isolated offline draft. Do not derive "stopped"
+// from absence of telemetry, copy the live rack, or give this panel to an
+// audio callback. Every external target/transport edit must bump revision and
+// call refreshTarget(). The panel never starts audio or authorizes model calls.
+class SuggestionPanel final : public juce::Component, private juce::TableListBoxModel {
+    using Target = localSuggestion::Target;
+    using Ticket = localSuggestion::Ticket;
+    using Error = localSuggestion::Error;
+    using Transport = localSuggestion::Transport;
+    using Params = voxgleam::dsp::Params;
+    using String = juce::String;
+    using Colour = juce::Colour;
+    static String tx(const char* s) { return String::fromUTF8(s); }
+
+    // Reject a whole overlong insertion, never truncate it into valid JSON.
+    class PasteEditor final : public juce::TextEditor {
+    public:
+        std::function<void()> oversize;
+        void insertTextAtCaret(const String& text) override {
+            const auto kept = getTotalNumChars() - getHighlightedRegion().getLength();
+            if (text.length() > 4096 - kept) {
+                if (oversize) oversize();
+                return;
+            }
+            juce::TextEditor::insertTextAtCaret(text);
+        }
+    };
+    class ActionButton final : public juce::TextButton {
+    public:
+        using juce::TextButton::TextButton;
+        bool keyPressed(const juce::KeyPress& key) override {
+            if (isEnabled() && key.isKeyCode(juce::KeyPress::spaceKey)) {
+                triggerClick();
+                return true;
+            }
+            return juce::TextButton::keyPressed(key);
+        }
+        void paintOverChildren(juce::Graphics& g) override {
+            if (hasKeyboardFocus(false)) {
+                g.setColour(juce::Colour::fromRGB(247,199,116));
+                g.drawRoundedRectangle(getLocalBounds().reduced(2).toFloat(),4.f,1.5f);
+            }
+        }
+    };
+public:
+    explicit SuggestionPanel(Target& target) : target_(target), review_(target) {
+        setTitle(tx("离线参数建议"));
+        setFocusContainerType(FocusContainerType::focusContainer);
+        configureLabel(title_, tx("离线建议"), paper, 17.f);
+        configureLabel(mode_, tx("本地 · 不联网"), quiet);
+        mode_.setJustificationType(juce::Justification::centredRight);
+        configureLabel(inputLabel_, tx("建议 JSON"), quiet);
+        configureLabel(count_, {}, quiet);
+        count_.setJustificationType(juce::Justification::centredRight);
+        configureLabel(resultLabel_, tx("参数差异"), quiet);
+        configureLabel(status_, {}, quiet);
+        status_.setComponentID("suggest.status");
+        status_.setMinimumHorizontalScale(.76f);
+
+        addAndMakeVisible(input_);
+        input_.setTitle(tx("建议 JSON，粘贴后按校验"));
+        input_.setComponentID("suggest.input");
+        input_.setExplicitFocusOrder(1);
+        input_.setMultiLine(true,true);
+        input_.setReturnKeyStartsNewLine(true);
+        input_.setTabKeyUsedAsCharacter(false);
+        input_.setScrollbarsShown(true);
+        input_.setIndents(9,8);
+        input_.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(),14.f,juce::Font::plain)));
+        input_.setColour(juce::TextEditor::backgroundColourId, well);
+        input_.setColour(juce::TextEditor::outlineColourId, border);
+        input_.setColour(juce::TextEditor::focusedOutlineColourId, mint);
+        input_.setColour(juce::TextEditor::textColourId, paper);
+        input_.setColour(juce::CaretComponent::caretColourId, mint);
+        input_.setTextToShowWhenEmpty(tx("粘贴 JSON…"), quiet);
+        input_.onTextChange = [this] {
+            const auto bytes = input_.getText().getNumBytesAsUTF8();
+            count_.setText(String(static_cast<int>(bytes))+" / 4096 B", juce::dontSendNotification);
+            if (preview_ && input_.getText()!=reviewedText_) {
+                clearPreview();
+                notice(tx("内容已变更，请重新校验"));
+            }
+            updateButtons();
+        };
+        input_.oversize = [this] {
+            clearPreview();
+            rejectedInsertion_=true;
+            rejectedText_=input_.getText();
+            notice(tx("超过 4096 字节，未粘贴"),true);
+            updateButtons();
+        };
+        count_.setText("0 / 4096 B", juce::dontSendNotification);
+
+        addAndMakeVisible(table_);
+        table_.setTitle(tx("参数差异，显示修改前与建议值"));
+        table_.setComponentID("suggest.diff");
+        table_.setExplicitFocusOrder(3);
+        table_.setWantsKeyboardFocus(true);
+        table_.setColour(juce::ListBox::backgroundColourId, well);
+        table_.getHeader().setColour(juce::TableHeaderComponent::backgroundColourId, strip);
+        table_.getHeader().setColour(juce::TableHeaderComponent::textColourId, paper);
+        table_.getHeader().setColour(juce::TableHeaderComponent::outlineColourId, border);
+        table_.setRowHeight(24);
+        table_.setHeaderHeight(27);
+        table_.setOutlineThickness(1);
+        table_.setColour(juce::ListBox::outlineColourId,border);
+        constexpr auto flags=juce::TableHeaderComponent::visible;
+        table_.getHeader().addColumn(tx("参数"),1,150,80,500,flags);
+        table_.getHeader().addColumn(tx("当前"),2,82,60,300,flags);
+        table_.getHeader().addColumn(tx("建议"),3,82,60,300,flags);
+
+        configureButton(validate_,"suggest.validate",2,false);
+        configureButton(apply_,"suggest.apply",4,true);
+        configureButton(undo_,"suggest.undo",5,false);
+        validate_.onClick=[this]{ validate(); };
+        apply_.onClick=[this]{ apply(); };
+        undo_.onClick=[this]{ undo(); };
+        refreshTarget();
+        if (available()) notice(tx("粘贴后校验；应用前不会写入。"));
+    }
+    ~SuggestionPanel() override { table_.setModel(nullptr); }
+
+    // Called on the same control thread after authoritative changes. Do not
+    // infer original values or restore a snapshot over a later owner edit.
+    void refreshTarget() {
+        if (applied_ && (target_.revision!=applied_->revision+1 || target_.params!=applied_->after))
+            applied_.reset();
+        if (!available()) {
+            clearPreview();
+            notice(lockReason(),true);
+        } else if (preview_ && (target_.revision!=preview_->revision || target_.params!=preview_->before)) {
+            clearPreview();
+            notice(tx("草稿已变化，请重新校验"),true);
+        } else if (wasLocked_) {
+            notice(tx("已解锁，请重新校验"));
+        }
+        wasLocked_=!available();
+        showDiff();
+        updateButtons();
+    }
+
+    // Call when leaving this view to discard pending paste and preview. Undo
+    // is project-scoped; destroy the panel when the draft context is replaced.
+    void clearPaste() {
+        clearPreview();
+        rejectedInsertion_=false;
+        rejectedText_.clear();
+        input_.clear();
+        count_.setText("0 / 4096 B",juce::dontSendNotification);
+        notice(available() ? tx("粘贴后校验；应用前不会写入。") : lockReason(),!available());
+        updateButtons();
+    }
+    void focusPaste() { if (input_.isEnabled()) input_.grabKeyboardFocus(); }
+
+    void paint(juce::Graphics& g) override {
+        g.fillAll(canvas);
+        g.setColour(strip); g.fillRect(getLocalBounds().removeFromTop(48));
+        g.setColour(border);
+        g.drawHorizontalLine(47,0.f,static_cast<float>(getWidth()));
+        g.drawHorizontalLine(getHeight()-53,0.f,static_cast<float>(getWidth()));
+    }
+    void paintOverChildren(juce::Graphics& g) override {
+        if (rows_.empty()) {
+            g.setColour(quiet); g.setFont(13.f);
+            g.drawText(tx("暂无差异"),table_.getBounds().withTrimmedTop(27),
+                       juce::Justification::centred,true);
+        }
+    }
+    void resized() override {
+        auto r=getLocalBounds();
+        auto head=r.removeFromTop(48).reduced(14,0);
+        title_.setBounds(head.removeFromLeft(170));
+        mode_.setBounds(head);
+        auto bar=r.removeFromBottom(53).reduced(14,10);
+        apply_.setBounds(bar.removeFromRight(86));
+        bar.removeFromRight(6);
+        undo_.setBounds(bar.removeFromRight(70));
+        bar.removeFromRight(6);
+        validate_.setBounds(bar.removeFromRight(70));
+        bar.removeFromRight(9);
+        status_.setBounds(bar);
+        r.reduce(14,9);
+        const bool stacked=getWidth()<630;
+        auto paste=stacked ? r.removeFromTop(r.getHeight()*43/100) : r.removeFromLeft(r.getWidth()/2);
+        if (stacked) r.removeFromTop(7);
+        else { paste.removeFromRight(7); r.removeFromLeft(7); }
+        auto caption=paste.removeFromTop(26);
+        count_.setBounds(caption.removeFromRight(106));
+        inputLabel_.setBounds(caption);
+        input_.setBounds(paste);
+        resultLabel_.setBounds(r.removeFromTop(26));
+        table_.setBounds(r);
+        const auto units=(std::clamp)(r.getWidth()/4,60,144);
+        table_.getHeader().setColumnWidth(2,units);
+        table_.getHeader().setColumnWidth(3,units);
+        table_.getHeader().setColumnWidth(1,(std::max)(80,r.getWidth()-units*2-18));
+    }
+private:
+    static inline const auto canvas=Colour::fromRGB(15,25,28);
+    static inline const auto strip=Colour::fromRGB(23,36,40);
+    static inline const auto paper=Colour::fromRGB(225,236,231);
+    static inline const auto quiet=Colour::fromRGB(155,176,174);
+    static inline const auto border=Colour::fromRGB(53,72,75);
+    static inline const auto well=Colour::fromRGB(12,22,25);
+    static inline const auto mint=Colour::fromRGB(177,246,161);
+    static inline const auto amber=Colour::fromRGB(247,199,116);
+
+    bool available() const {
+        return target_.recording==Transport::stopped && target_.streaming==Transport::stopped;
+    }
+    String lockReason() const {
+        if (target_.recording==Transport::active) return tx("录音中，参数锁定");
+        if (target_.streaming==Transport::active) return tx("推流中，参数锁定");
+        return tx("录音／推流状态未知，参数锁定");
+    }
+    void configureLabel(juce::Label& l, const String& text, Colour colour, float size=13.f) {
+        l.setColour(juce::Label::textColourId,colour);
+        l.setFont(juce::Font(juce::FontOptions(size)));
+        l.setBorderSize(juce::BorderSize<int>(0));
+        l.setText(text, juce::dontSendNotification);
+        addAndMakeVisible(l);
+    }
+    void configureButton(juce::TextButton& b,const char* id,int order,bool primary) {
+        b.setComponentID(id);
+        b.setExplicitFocusOrder(order);
+        b.setWantsKeyboardFocus(true);
+        b.setColour(juce::TextButton::buttonColourId,primary?mint:strip);
+        b.setColour(juce::TextButton::textColourOffId,primary?well:paper);
+        if (primary) b.getProperties().set("primary",true);
+        addAndMakeVisible(b);
+    }
+    void notice(const String& text,bool warning=false) {
+        status_.setColour(juce::Label::textColourId,warning?amber:quiet);
+        status_.setText(text,juce::dontSendNotification);
+    }
+    void clearPreview() {
+        review_.cancel();
+        preview_.reset();
+        reviewedText_.clear();
+        showDiff();
+    }
+    static String describe(Error e) {
+        switch(e) {
+            case Error::tooLarge: return tx("上限 4096 字节");
+            case Error::syntax: return tx("JSON 格式无效");
+            case Error::unsupportedVersion: return tx("仅支持版本 1");
+            case Error::forbidden: return tx("包含不允许的字段");
+            case Error::duplicate: return tx("参数重复");
+            case Error::outOfRange: return tx("参数超出允许范围");
+            case Error::noChange: return tx("与当前参数相同");
+            case Error::stale: return tx("草稿已变化，请重新校验");
+            case Error::exhausted: return tx("请重开草稿");
+            default: return tx("未修改任何参数");
+        }
+    }
+    void updateButtons() {
+        const auto can=available();
+        const auto bytes=input_.getText().getNumBytesAsUTF8();
+        if (rejectedInsertion_ && input_.getText()!=rejectedText_) {
+            rejectedInsertion_=false;
+            rejectedText_.clear();
+        }
+        validate_.setEnabled(can && bytes>0 && !rejectedInsertion_);
+        apply_.setEnabled(can && bool(preview_) && input_.getText()==reviewedText_);
+        undo_.setEnabled(can && bool(applied_));
+    }
+    void validate() {
+        if (!available()) { refreshTarget(); return; }
+        if (rejectedInsertion_) { notice(tx("请先替换过大的粘贴内容"),true); return; }
+        const auto text=input_.getText();
+        const auto bytes=text.getNumBytesAsUTF8();
+        if (bytes>4096) { clearPreview(); notice(describe(Error::tooLarge),true); updateButtons(); return; }
+        const auto result=review_.stage(std::string_view(text.toRawUTF8(),bytes));
+        preview_=result.preview;
+        reviewedText_=preview_ ? text : String{};
+        showDiff();
+        notice(preview_ ? tx("已校验 · 未应用") : describe(result.error),
+               !preview_ && result.error!=Error::noChange);
+        updateButtons();
+        if (preview_) {
+            input_.setCaretPosition(0);
+            table_.selectRow(0);
+            table_.grabKeyboardFocus();
+        }
+    }
+    void apply() {
+        if (!available()) { refreshTarget(); return; }
+        if (!preview_ || input_.getText()!=reviewedText_) {
+            clearPreview(); notice(tx("内容已变更，请重新校验"),true); updateButtons();
+            return;
+        }
+        // Only the explicit enabled Apply button sends local confirmation.
+        const auto result=review_.apply(preview_,localSuggestion::Consent::confirmedLocally);
+        if (result==Error::ok) applied_=preview_;
+        clearPreview();
+        notice(result==Error::ok ? tx("已应用到离线草稿") : describe(result), result!=Error::ok);
+        updateButtons();
+        if (result==Error::ok) table_.grabKeyboardFocus();
+    }
+    void undo() {
+        if (!available()) { refreshTarget(); return; }
+        const auto result=review_.undo(applied_,localSuggestion::Consent::confirmedLocally);
+        applied_.reset();
+        clearPreview();
+        notice(result==Error::ok ? tx("已撤回 · 已恢复原参数") : describe(result),result!=Error::ok);
+        updateButtons();
+        focusPaste();
+    }
+    struct Row { String key, before, after; };
+    void showDiff() {
+        rows_.clear();
+        const auto& ticket=preview_ ? preview_ : applied_;
+        table_.getHeader().setColumnName(2,ticket && !preview_ ? tx("更改前") : tx("当前"));
+        table_.getHeader().setColumnName(3,ticket && !preview_ ? tx("当前") : tx("建议"));
+        if (ticket) {
+            const Params& a=ticket->before;
+            const Params& b=ticket->after;
+            const auto v=[](double n,const char* unit,bool off) {
+                if (off && n==0) return tx("关闭");
+                auto s=String(n,6).trimCharactersAtEnd("0").trimCharactersAtEnd(".");
+                return *unit ? s+" "+unit : s;
+            };
+            const auto add=[&](const String& key,double from,double to,const char* unit="",bool off=false) {
+                if (from!=to)
+                    rows_.push_back({key,v(from,unit,off),v(to,unit,off)});
+            };
+            add(tx("高通"),a.hpfHz,b.hpfHz,"Hz",true);
+            for (size_t i=0;i<2;++i) {
+                const auto eq=String("EQ ")+String(static_cast<int>(i+1));
+                add(eq+tx(" 频率"),a.eq[i].hz,b.eq[i].hz,"Hz",true);
+                add(eq+" Q",a.eq[i].q,b.eq[i].q);
+                add(eq+tx(" 增益"),a.eq[i].db,b.eq[i].db,"dB");
+            }
+            add(tx("压缩阈值"),a.comp.thresholdDbfs,b.comp.thresholdDbfs,"dBFS");
+            add(tx("压缩比"),a.comp.ratio,b.comp.ratio,":1");
+            add(tx("压缩启动"),a.comp.attackMs,b.comp.attackMs,"ms");
+            add(tx("压缩释放"),a.comp.releaseMs,b.comp.releaseMs,"ms");
+            add(tx("去齿频率"),a.deEss.hz,b.deEss.hz,"Hz");
+            add(tx("去齿衰减"),a.deEss.maxReductionDb,b.deEss.maxReductionDb,"dB");
+        }
+        resultLabel_.setText(tx("参数差异")+(rows_.empty()?String{}:String("  ")+String(static_cast<int>(rows_.size()))),
+                             juce::dontSendNotification);
+        table_.deselectAllRows();
+        table_.updateContent();
+        if (!rows_.empty()) table_.scrollToEnsureRowIsOnscreen(0);
+        repaint();
+    }
+    int getNumRows() override { return static_cast<int>(rows_.size()); }
+    void paintRowBackground(juce::Graphics& g,int row,int,int,bool selected) override {
+        g.fillAll(selected ? border : (row%2 ? strip : well));
+    }
+    void paintCell(juce::Graphics&,int,int,int,int,bool) override {}
+    String getCellTooltip(int row,int column) override { return cell(row,column); }
+    juce::Component* refreshComponentForCell(int row,int column,bool,juce::Component* previous) override {
+        auto* label=static_cast<juce::Label*>(previous);
+        if (!label) {
+            label=new juce::Label();
+            label->setInterceptsMouseClicks(false,false);
+            label->setWantsKeyboardFocus(false);
+            label->setBorderSize(juce::BorderSize<int>(0,7,0,7));
+            label->setColour(juce::Label::textColourId,column==3?mint:paper);
+            label->setFont(juce::Font(juce::FontOptions(13.f)));
+            label->setJustificationType(column==1?juce::Justification::centredLeft:juce::Justification::centredRight);
+        }
+        label->setText(cell(row,column),juce::dontSendNotification);
+        label->setTitle(getCellTooltip(row,column));
+        return label;
+    }
+    String cell(int row,int col) const {
+        if(row<0 || static_cast<size_t>(row)>=rows_.size()) return {};
+        const auto& data=rows_[static_cast<size_t>(row)];
+        return col==1?data.key:col==2?data.before:data.after;
+    }
+
+    Target& target_;
+    localSuggestion::Review review_;
+    Ticket preview_,applied_;
+    String reviewedText_,rejectedText_;
+    bool wasLocked_{},rejectedInsertion_{};
+    std::vector<Row> rows_;
+    PasteEditor input_;
+    juce::Label title_,mode_,inputLabel_,count_,resultLabel_,status_;
+    ActionButton validate_{tx("校验")},apply_{tx("应用")},undo_{tx("撤回")};
+    juce::TableListBox table_{"suggest-diff",this};
+};
+} // namespace desktop

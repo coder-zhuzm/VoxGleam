@@ -13,6 +13,7 @@ if(BUILD_TESTING)
   add_subdirectory(tests/playback)
   add_subdirectory(tests/rack)
   add_subdirectory(tests/recording)
+  add_subdirectory(tests/routing)
   add_executable(vg_local_suggestion tests/recommend/suggestion_test.cpp)
   target_compile_features(vg_local_suggestion PRIVATE cxx_std_20)
   target_include_directories(vg_local_suggestion PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
@@ -69,4 +70,50 @@ if(VOXGLEAM_BUILD_RACK_PROBE)
     message(FATAL_ERROR "The rack endpoint probe requires Windows or macOS Core Audio")
   endif()
   target_compile_features(voxgleam-rack-probe PRIVATE cxx_std_20)
+endif()
+# Near end of root CMakeLists.txt, after the existing VoxGleamPlugin targets.
+# Both helper and real fixture test are disabled by default.
+option(VOXGLEAM_BUILD_VST3_SCAN_WORKER "Build optional standalone VST3 factory scanner" OFF)
+option(VOXGLEAM_TEST_OWN_VST3_SCAN "Enumerate the locally built first-party VST3 fixture" OFF)
+if(VOXGLEAM_BUILD_VST3_SCAN_WORKER)
+  set(vg_sdk "${VOXGLEAM_JUCE_SOURCE_DIR}/modules/juce_audio_processors/format_types/VST3_SDK")
+  if(NOT EXISTS "${vg_sdk}/public.sdk/source/vst/hosting/module.h")
+    message(FATAL_ERROR "Set VOXGLEAM_JUCE_SOURCE_DIR to the repository's pinned JUCE checkout")
+  endif()
+  if(WIN32)
+    set(vg_sdk_module module_win32.cpp)
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(vg_sdk_module module_linux.cpp)
+  else()
+    message(FATAL_ERROR "Native VST3 scanner helper not yet validated on this platform")
+  endif()
+  add_executable(voxgleam-vst3-scan-worker
+    apps/rack-scan/main.cpp
+    "${vg_sdk}/public.sdk/source/vst/hosting/module.cpp"
+    "${vg_sdk}/public.sdk/source/vst/hosting/${vg_sdk_module}"
+    "${vg_sdk}/public.sdk/source/vst/utility/stringconvert.cpp"
+    "${vg_sdk}/public.sdk/source/common/commonstringconvert.cpp"
+    "${vg_sdk}/pluginterfaces/base/funknown.cpp"
+    "${vg_sdk}/pluginterfaces/base/coreiids.cpp")
+  target_include_directories(voxgleam-vst3-scan-worker PRIVATE "${PROJECT_SOURCE_DIR}" "${vg_sdk}")
+  target_compile_features(voxgleam-vst3-scan-worker PRIVATE cxx_std_20)
+  target_compile_definitions(voxgleam-vst3-scan-worker PRIVATE RELEASE)
+  if(WIN32)
+    target_link_libraries(voxgleam-vst3-scan-worker PRIVATE shell32 ole32 uuid)
+    if(MINGW)
+      target_link_options(voxgleam-vst3-scan-worker PRIVATE -municode)
+    endif()
+  elseif(CMAKE_DL_LIBS)
+    target_link_libraries(voxgleam-vst3-scan-worker PRIVATE "${CMAKE_DL_LIBS}")
+  endif()
+endif()
+if(VOXGLEAM_TEST_OWN_VST3_SCAN)
+  if(NOT TARGET vg_vst3_scan_test OR NOT TARGET voxgleam-vst3-scan-worker
+     OR NOT TARGET VoxGleamPlugin_VST3 OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "Real scan test currently requires Linux and the local VST3 + worker + test targets")
+  endif()
+  add_test(NAME vg_vst3_scan_own_fixture COMMAND vg_vst3_scan_test
+    "$<TARGET_FILE:voxgleam-vst3-scan-worker>"
+    "$<TARGET_PROPERTY:VoxGleamPlugin_VST3,JUCE_PLUGIN_ARTEFACT_FILE>")
+  set_tests_properties(vg_vst3_scan_own_fixture PROPERTIES TIMEOUT 25)
 endif()
