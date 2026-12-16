@@ -1,5 +1,5 @@
 """Exercise the actual native app's project menu handlers behind test args.
-Run in an interactive Windows session or authenticated Xvfb. The fixture is copied into a new
+Run in an interactive Windows/macOS session or authenticated Xvfb. The fixture is copied into a new
 test directory so intentional revision changes never touch an original WAV.
 """
 import hashlib
@@ -13,7 +13,7 @@ import sys
 import time
 
 app, audio, root = map(lambda x: Path(x).resolve(), sys.argv[1:])
-if os.name != "nt":
+if sys.platform.startswith("linux"):
     assert re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{0,3}", os.environ.get("DISPLAY", ""))
     assert Path(os.environ["XAUTHORITY"]).is_file(), "requires authenticated isolated Xvfb"
 root.mkdir()
@@ -32,7 +32,7 @@ def run(args, filename, expected, screenshot=False):
             while time.monotonic() < deadline and p.poll() is None:
                 body = Path(log.name).read_text(encoding="utf-8", errors="replace")
                 if expected in body:
-                    if screenshot and os.name != "nt":
+                    if screenshot and sys.platform.startswith("linux"):
                         tree = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
                         wid = re.search(r'^\s*(0x[0-9a-f]+) "VoxGleam":', tree, re.M)[1]
                         time.sleep(.25)

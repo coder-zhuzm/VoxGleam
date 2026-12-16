@@ -1,0 +1,55 @@
+name: macOS 27 Apple Silicon desktop validation
+on:
+  push:
+    branches: [macos27-arm64-validation]
+permissions:
+  contents: read
+concurrency:
+  group: voxgleam-mac27-arm64
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: ${{ toJSON(github.event.repository.private) == 'false' }}
+    runs-on: xcode-27
+    timeout-minutes: 24
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Assert macOS 27 arm64 and get pinned source
+        run: |
+          set -euo pipefail
+          sw_vers
+          xcodebuild -version
+          [[ "$(sw_vers -productVersion)" == 27.* ]]
+          [[ "$(uname -m)" == arm64 ]]
+          [[ "$(xcodebuild -version | head -1)" == "Xcode 27"* ]]
+          git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/vox-juce"
+          git clone --depth 1 --branch v1.2.6 https://github.com/jiixyj/libebur128.git "$RUNNER_TEMP/vox-meter"
+          [[ "$(git -C "$RUNNER_TEMP/vox-juce" rev-parse HEAD)" == d6181bde38d858c283c3b7bf699ce6340c050b5d ]]
+          [[ "$(git -C "$RUNNER_TEMP/vox-meter" rev-parse HEAD)" == 67b33abe1558160ed76ada1322329b0e9e058b02 ]]
+      - name: Build native GUI, CLI and CTests (arm64 only)
+        run: |
+          set -euo pipefail
+          cmake -S "$RUNNER_TEMP/vox-meter" -B "$RUNNER_TEMP/vox-meter-build" -G Ninja -DBUILD_SHARED_LIBS=ON -DENABLE_TESTS=OFF -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          cmake --build "$RUNNER_TEMP/vox-meter-build" --parallel 2
+          cmake --install "$RUNNER_TEMP/vox-meter-build" --prefix "$RUNNER_TEMP/vox-meter-install"
+          cmake -S . -B "$RUNNER_TEMP/vox-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_ENABLE_DESKTOP_SMOKE=ON -DVOXGLEAM_BUILD_VST3=OFF -DVOXGLEAM_JUCE_SOURCE_DIR="$RUNNER_TEMP/vox-juce"
+          cmake --build "$RUNNER_TEMP/vox-build" --parallel 2
+          gui="$RUNNER_TEMP/vox-build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.app/Contents/MacOS/VoxGleam"
+          [[ "$(lipo -archs "$gui")" == arm64 ]]
+          [[ "$(lipo -archs "$RUNNER_TEMP/vox-build/voxgleam")" == arm64 ]]
+          echo "PASS native arm64 desktop and CLI binaries"
+          export DYLD_LIBRARY_PATH="$RUNNER_TEMP/vox-meter-install/lib"
+          ctest --test-dir "$RUNNER_TEMP/vox-build" --output-on-failure --no-tests=error
+      - name: Native project round trip with synthetic Chinese WAV filename
+        run: |
+          set -euo pipefail
+          gui="$RUNNER_TEMP/vox-build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.app/Contents/MacOS/VoxGleam"
+          python3 -c 'import sys,wave; w=wave.open(sys.argv[1],"wb"); w.setparams((1,2,48000,0,"NONE","not compressed")); w.writeframes(bytes(2*48000*12)); w.close()' "$RUNNER_TEMP/vox-project-source.wav"
+          python3 tests/desktop/project_smoke.py "$gui" "$RUNNER_TEMP/vox-project-source.wav" "$RUNNER_TEMP/vox-project-result"
+# No device setup, distribution, signing keys, or artifact upload.
