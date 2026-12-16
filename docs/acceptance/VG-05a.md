@@ -1,6 +1,6 @@
 # VG-05a 插件验证与 VG-06 有限应用流程
 
-**已跑通 Linux x86-64 插件，不等于 Windows Studio One 6 验收。** 同一份 DSP 用于离线渲染和插件。默认直通。插件不打开声卡、不分析麦克风、不播放候选文件，不把盲听素材送往宿主。
+**Linux x86-64 和 Windows x64 已通过隔离宿主测试，不等于 Studio One 6 验收。** 同一份 DSP 用于离线渲染和插件。默认直通。插件不打开声卡、不分析麦克风、不播放候选文件，不把盲听素材送往宿主。
 
 ## 用户流程（限隔离工程）
 
@@ -17,6 +17,10 @@ JUCE 8.0.8，固定提交 `d6181bde38d858c283c3b7bf699ce6340c050b5d`；GCC 14，
 - [pluginval 1.0.4 日志](pluginval-linux.txt)：strictness 10，seed 12345，跳过 GUI，扫描、加载、状态、总线、自动化和参数压力通过。不是 Steinberg 官方 validator、Windows、macOS 或 GUI 验收。
 - [Pedalboard 0.9.19 + NumPy 2.3.5 日志](plugin-host-linux.txt)：装载真实 VST3。44.1 / 48 / 96 kHz × 32 / 64 / 128 / 256 / 512 / 1024 帧 × 单声道 / 只左 / 只右 = 54 组。默认直通逐样本一致，2.8 kHz 测试 EQ 稳态增益 +3.000 dB；另测两个实例状态互换与 100 次切换。插件报告 0 samples 不代表硬件往返延迟为 0。
 - C++ `vg_plugin_controls`：用合成数据产生的真实 CLI 预设，模拟宿主停播、播放、录音和未知状态，验证不确认不提交、失效选择拒绝、DSP 实际改变信号、保存恢复、100 次应用/撤回及未知状态保护。没有自动点按原生文件选择器。
+
+## Windows x64 证据
+
+[Windows Server 2022 / MSVC 原生验证](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49754416127)：控制器 CTest 1/1；pluginval 1.0.4 严格度 5 从外层 VST3 包加载，通过无 GUI 检查；Pedalboard 0.9.19 从 `Contents/x86_64-win/VoxGleam.vst3` 加载真实二进制，54 组信号、两实例状态互换和 100 次切换均通过，默认逐样本直通，检测 EQ 为 +3.000 dB。首次向 Pedalboard 传外层目录时该宿主扫描失败；两种入口分开验证。没有测试插件原生窗口、Studio One、R2 或真实设备，也没有分发构建物。
 
 ## 复测
 

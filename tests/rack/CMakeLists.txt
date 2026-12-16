@@ -7,3 +7,8 @@ add_executable(vg_rack_route route_test.cpp)
 target_compile_features(vg_rack_route PRIVATE cxx_std_20)
 target_include_directories(vg_rack_route PRIVATE "${PROJECT_SOURCE_DIR}")
 add_test(NAME vg_rack_route COMMAND vg_rack_route)
+
+add_executable(vg_rack_gate gate_test.cpp)
+target_compile_features(vg_rack_gate PRIVATE cxx_std_20)
+target_include_directories(vg_rack_gate PRIVATE "${PROJECT_SOURCE_DIR}")
+add_test(NAME vg_rack_gate COMMAND vg_rack_gate)

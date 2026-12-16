@@ -37,7 +37,7 @@ python3 examples/make_demo.py run-demo
 | --- | --- | --- |
 | 原生桌面 | Linux 窗口：选区、匿名候选、所选导出、本地工程重开；Windows CI：原生构建与窗口开关 | 实际设备播放、Windows 窗口内完整流程与原生文件选择器 |
 | 离线处理 | 合成 WAV、44.1/48 kHz、等响与真峰值 | 真人录音的听感与偏好 |
-| 可选 VST3 | Linux 插件与宿主测试 | Windows、Studio One 6、Routist R2 |
+| 可选 VST3 | Linux 与 Windows x64：原生编译和隔离宿主 | Windows 插件原生窗口、Studio One 6、Routist R2 |
 
 ```bash
 ctest --test-dir build --output-on-failure
