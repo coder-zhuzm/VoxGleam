@@ -65,3 +65,13 @@
 - 把显式暂停和写完一整个全零应用缓冲分开。输出路由或暂停代次变了，旧回调即使晚到也不能授权；自然播完或旧的归零动作不会产生这类授权。
 - [Windows x64 原生验证](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49884505705/job/153728684237)：单独启用观察代码后编译桌面，另运行合成回执、设备时序和建议快照，共 3/3。没有启动桌面、连接声卡或确认 WASAPI 输出已排空。
 - 默认构建不启用，未接退出界面；不改变现行退出行为、Mac 验收包或官网功能。
+
+## 2026-12-17 · 外部盲听文件入口
+
+- Mac 明示应用内播放尚未启用。分析成功后，手动点「定位试听目录」可在 Finder 定位当前匿名 WAV；Linux 复制对应路径。不会主动打开音频，也不会先揭晓候选。生成前、结果过期、轨道缺失或链接时不提供旧文件。Windows 既有输出路径不变。
+- [macOS 27 Apple Silicon](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49899591792/job/153782517152)和 [Windows x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49899591792/job/153782517815)原生编译通过。Linux 两轮真实 JUCE 窗口用合成 WAV 验证定位、三种缺失／链接拒绝、拖选失效、匿名选择与导出，原 WAV 不变。未验证 Mac Finder 实际呈现、系统试听或音频硬件；已交的 Mac 验收包不变。
+
+## 2026-12-17 · Apple MP3 软件解码夹具（未接客户端）
+
+- [原生隔离验证](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49900335758/job/153785217491)通过。仅使用固定 Apple 软件解码类型，44.1 kHz 单声道 CBR 与 48 kHz 双声道 VBR 的合成样例分别解出 24,192／25,344 帧；坏签名与截断输入在建解码器前拒绝。没有设备、播放器、自动回退或通用文件支持测试。
+- 开发者可在配套 macOS 27 Apple Silicon 工具链运行 `python3 -B tests/desktop/vg_apple_mp3_preview_runner.py`。不是产品功能，不改现有包。

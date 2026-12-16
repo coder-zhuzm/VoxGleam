@@ -544,7 +544,21 @@ public:
         pickOutput.onClick = [this] { pick(false, true); };
         analyze.onClick = [this] { startRun(); };
         cancel.onClick = [this] { worker.request_stop(); cancel.setEnabled(false); statusText(tr("正在取消…")); };
+#if JUCE_WINDOWS
         refresh.onClick = [this] { enumerate(); };
+#else
+        // File-only Analysis builds have no device picker or in-app playback.
+        removeChildComponent(&devices);
+        addAndMakeVisible(playbackMode);
+        playbackMode.setText(tr("应用内播放未启用"), dontSendNotification);
+ #if JUCE_MAC
+        refresh.setButtonText(tr("定位试听目录"));
+ #else
+        refresh.setButtonText(tr("复制试听目录路径"));
+ #endif
+        refresh.setName(refresh.getButtonText());
+        refresh.onClick = [this] { locateAudition(); };
+#endif
         devices.onChange = [this] { stopOutput(); update(); };
         play.onClick = [this] { playPause(); };
         stop.onClick = [this] { output.player.setPlaying(false); output.player.seek(0); pendingSeek = 0; };
@@ -644,7 +658,11 @@ public:
         openProject.setBounds(projectRow.removeFromLeft(projectRow.getWidth() / 2).reduced(0, 2));
         saveProject.setBounds(projectRow.reduced(4, 2));
         refresh.setBounds(left.removeFromBottom(26).reduced(0, 1));
+#if JUCE_WINDOWS
         devices.setBounds(left.removeFromBottom(33).reduced(0, 2));
+#else
+        playbackMode.setBounds(left.removeFromBottom(33).reduced(0, 2));
+#endif
         auto right = r.removeFromRight(252).reduced(11, 10);
         right.removeFromTop(25);
         auto actions = right.removeFromBottom(33);
@@ -856,6 +874,37 @@ private:
         const auto caption = output.player.isPlaying() ? tr("暂停") : tr("播放");
         if (play.getButtonText() != caption) play.setButtonText(caption);
     }
+#if !JUCE_WINDOWS
+    void locateAudition() {
+        if (rackVisible || interactionsLocked() || !clipsReady) return;
+        const auto available = [this] {
+            if (session.isSymbolicLink() || !session.isDirectory()) return false;
+            for (int i = 0; i < clipsReady->count; ++i) {
+                const auto label = String::charToString(static_cast<juce_wchar>('A' + i));
+                const auto lane = session.getChildFile(label + ".wav");
+                if (lane.isSymbolicLink() || !lane.existsAsFile()) return false;
+            }
+            return true;
+        };
+        if (!available()) {
+            statusText(tr("试听文件不可用，请重新生成。"));
+ #if VOXGLEAM_DESKTOP_SMOKE
+            if (smokeParent.isDirectory()) std::cerr << "AUDITION_LOCATION_UNAVAILABLE" << std::endl;
+ #endif
+            return;
+        }
+ #if JUCE_MAC
+        session.revealToUser(); // Select only the session directory. Never launch a WAV.
+ #else
+        SystemClipboard::copyTextToClipboard(session.getFullPathName());
+        statusText(tr("已复制试听目录路径。"));
+  #if VOXGLEAM_DESKTOP_SMOKE
+        if (smokeParent.isDirectory() && SystemClipboard::getTextFromClipboard()==session.getFullPathName())
+            std::cerr << "AUDITION_LOCATION_COPIED" << std::endl;
+  #endif
+ #endif
+    }
+#endif
     void enumerate() {
         output.rescan();
         devices.clear(dontSendNotification);
@@ -1081,6 +1130,9 @@ private:
     std::uint64_t draftOwnerEpoch_{};
     std::array<TextButton, 4> buttons;
     ComboBox goal, devices, channel;
+#if !JUCE_WINDOWS
+    Label playbackMode;
+#endif
     Label name, dryLine, roomLine, rate, duration, status, clock;
     TextEditor diag;
     Wave wave;
@@ -1191,9 +1243,15 @@ void Workbench::update() {
     saveProject.setEnabled(!locked && canSaveProject());
     wave.locked = locked || !channelReady;
     wave.channel = channelReady ? (stereo ? channel.getSelectedId() - 1 : 0) : -1;
-    play.setEnabled(!locked && ready); stop.setEnabled(!locked && ready); loop.setEnabled(!locked && ready);
-    reveal.setEnabled(!locked && ready && !revealed); noVote.setEnabled(!locked && ready && !revealed);
+#if JUCE_WINDOWS
+    play.setEnabled(!locked && ready); loop.setEnabled(!locked && ready);
     refresh.setEnabled(!locked); devices.setEnabled(!locked);
+#else
+    play.setEnabled(false); loop.setEnabled(false);
+    refresh.setEnabled(!rackVisible && !locked && ready);
+#endif
+    stop.setEnabled(!locked && ready);
+    reveal.setEnabled(!locked && ready && !revealed); noVote.setEnabled(!locked && ready && !revealed);
     exportFolder.setButtonText(exported.isDirectory() ? tr("打开导出") : chosen || ready ? tr("导出所选") : tr("打开诊断"));
     exportFolder.setEnabled(!locked && session.isDirectory() && (chosen.has_value() || !ready));
     for (size_t i = 0; i < buttons.size(); ++i) {
@@ -1247,7 +1305,14 @@ void Workbench::update() {
             }
         }
         if (revealed) info += "\n\n" + revealedText;
-        else if (ready) info += "\n\n" + tr("先听 A–D，再选偏好或无偏好。");
+        else if (ready) {
+#if JUCE_WINDOWS
+            info += "\n\n" + tr("先听 A–D，再选偏好或无偏好。");
+#else
+            const auto last = String::charToString(static_cast<juce_wchar>('A' + clipsReady->count - 1));
+            info += tr("\n\n外部试听：A.wav 至 ") + last + tr(".wav");
+#endif
+        }
     } else {
         info = busy ? tr("正在处理，结果将显示在此。") : tr("打开干声后，拖拉选区，再生成等响盲听。\n\n仅处理本地音频。不访问麦克风。");
     }
@@ -1368,7 +1433,11 @@ void Workbench::startRun() {
                 safe->session = result->folder;
                 safe->diagnostics = result->report;
                 safe->clipsReady = std::move(result->audio);
+#if JUCE_WINDOWS
                 safe->statusText(tr("盲听就绪。选择输出后播放。"));
+#else
+                safe->statusText(tr("试听 WAV 已生成。"));
+#endif
             } else if (result->code == api::Status::unsuitable) {
                 safe->session = result->folder;
                 safe->diagnostics = result->report;
