@@ -1,4 +1,5 @@
 #include "output.hpp"
+#include "rack_panel.hpp"
 #include "project.hpp"
 #include "core/use_case/export_choice.hpp"
 #include <functional>
@@ -161,7 +162,16 @@ public:
             button.onClick = [this,i] { selectLane(i); };
         }
         tab.setToggleState(true, dontSendNotification);
-        tab.setWantsKeyboardFocus(false);
+        addAndMakeVisible(rackTab);
+        addChildComponent(rackPanel);
+        tab.onClick = [this] { showRack(false); };
+        rackTab.onClick = [this] { showRack(true); };
+#if VOXGLEAM_DESKTOP_SMOKE
+        rackPanel.onStateChanged = [this](auto state) {
+            if (rackProof_) std::cerr << "RACK_STATE " << static_cast<int>(state)
+                                     << " armed=" << rackPanel.armEnabled() << std::endl;
+        };
+#endif
         analyze.getProperties().set("primary", true);
         analyze.setColour(TextButton::textColourOffId, graph);
         for (auto* l : {&rate, &duration, &roomLine, &status}) l->setColour(Label::textColourId, muted);
@@ -227,7 +237,7 @@ public:
     }
 
     bool isInterestedInFileDrag(const StringArray& f) override {
-        return !busy && f.size() == 1 && File(f[0]).hasFileExtension("wav");
+        return !rackVisible && !busy && f.size() == 1 && File(f[0]).hasFileExtension("wav");
     }
     void filesDropped(const StringArray& f, int, int) override {
         if (isInterestedInFileDrag(f)) load(File(f[0]));
@@ -236,6 +246,12 @@ public:
         g.fillAll(bg);
         g.setColour(face);
         g.fillRect(getLocalBounds().removeFromTop(52));
+        if (rackVisible) {
+            g.setColour(muted);
+            g.setFont(13.f);
+            g.drawText(tr("VoxGleam  /  实时机架"),12,0,220,52,Justification::centredLeft);
+            return;
+        }
         g.fillRect(getLocalBounds().removeFromBottom(64));
         g.setColour(line);
         g.drawHorizontalLine(51, 0.f, static_cast<float>(getWidth()));
@@ -256,7 +272,9 @@ public:
         exportFolder.setBounds(toolbar.removeFromRight(88));
         toolbar.removeFromRight(7);
         pickOutput.setBounds(toolbar.removeFromRight(92));
-        tab.setBounds(getWidth()/2 - 42, 8, 84, 36);
+        tab.setBounds(getWidth()/2 - 80, 8, 78, 36);
+        rackTab.setBounds(getWidth()/2 + 2, 8, 78, 36);
+        rackPanel.setBounds(r);
         auto footer = r.removeFromBottom(64).reduced(10, 10);
         stop.setBounds(footer.removeFromLeft(44).reduced(2, 3));
         play.setBounds(footer.removeFromLeft(62).reduced(2, 3));
@@ -298,7 +316,41 @@ public:
     void saveProjectTo(const File&);
     void restoreProject(const File&);
 private:
+    void showRack(bool next) {
+        if (next == rackVisible || chooser) return;
+        rackVisible = next;
+        if (next) {
+            // Keep source/range/choice and offline work, but stop any explicitly
+            // opened Analysis output. The rack never inherits the endpoint.
+            const auto cursor = output.opened() ? output.player.position() : pendingSeek;
+            stopOutput();
+            pendingSeek = cursor;
+            devices.setSelectedId(0,dontSendNotification);
+#if VOXGLEAM_DESKTOP_SMOKE
+            if (rackProofOccupied_) rackPanel.showOccupied();
+#endif
+        } else {
+            rackPanel.leave();
+        }
+        tab.setToggleState(!next,dontSendNotification);
+        rackTab.setToggleState(next,dontSendNotification);
+        for (auto* c : getChildren())
+            if (c != &tab && c != &rackTab && c != &rackPanel)
+                c->setVisible(!next);
+        rackPanel.setVisible(next);
+        update();
+        repaint();
+#if VOXGLEAM_DESKTOP_SMOKE
+        if (rackProof_) std::cerr << "RACK_TAB " << (next ? "rack" : "analysis")
+                                 << " output=" << output.opened()
+                                 << " state=" << static_cast<int>(rackPanel.state())
+                                 << " armed=" << rackPanel.armEnabled()
+                                 << " source=" << bool(source)
+                                 << " start=" << start << " end=" << end << std::endl;
+#endif
+    }
     void timerCallback() override {
+        if (rackVisible) return;
         if (output.deviceListStale() && devices.getNumItems() > 0) {
             stopOutput(); devices.clear(dontSendNotification);
             statusText(tr("输出列表已变化。请刷新并手动选择。"));
@@ -481,6 +533,11 @@ private:
     void update();
 #if VOXGLEAM_DESKTOP_SMOKE
 public:
+    void smokeRack(File input, bool occupied) {
+        rackProof_ = true;
+        rackProofOccupied_ = occupied;
+        load(input);
+    }
     void smoke(File input, File outParent) { smokeParent = parent = outParent; autoRun = true; load(input); }
 private:
 public:
@@ -494,7 +551,7 @@ public:
         restoreProject(target);
     }
 private:
-    bool proofProject{};
+    bool proofProject{}, rackProof_{}, rackProofOccupied_{};
     File proofTarget;
     bool autoRun{};
     File smokeParent;
@@ -504,7 +561,8 @@ private:
                analyze{tr("分析与盲听")}, cancel{tr("取消")}, exportFolder{tr("打开结果")},
                refresh{tr("刷新输出设备")}, play{tr("播放")}, stop{tr("归零")}, loop{tr("循环")},
                reveal{tr("选择并揭晓")}, noVote{tr("无偏好")}, tab{tr("分析")};
-    TextButton openProject{tr("打开工程")}, saveProject{tr("保存工程")};
+    TextButton openProject{tr("打开工程")}, saveProject{tr("保存工程")}, rackTab{tr("机架")};
+    RackPanel rackPanel;
     std::array<TextButton, 4> buttons;
     ComboBox goal, devices, channel;
     Label name, dryLine, roomLine, rate, duration, status, clock;
@@ -520,7 +578,7 @@ private:
     std::optional<Choice> chosen;
     uint64_t start{}, end{}, generation{};
     size_t selected{}, pendingSeek{};
-    bool busy{}, revealed{};
+    bool busy{}, revealed{}, rackVisible{};
     Output output;
     std::jthread worker;
 };
@@ -532,7 +590,7 @@ void Workbench::update() {
     pickOutput.setEnabled(!busy); goal.setEnabled(!busy); cancel.setEnabled(busy);
     const bool stereo = hasSource && source->info.channels == 2;
     const bool channelReady = !stereo || channel.getSelectedId() > 0;
-    channel.setVisible(stereo); channel.setEnabled(stereo && !busy);
+    channel.setVisible(!rackVisible && stereo); channel.setEnabled(stereo && !busy);
     analyze.setEnabled(!busy && hasSource && channelReady && end > start);
     openProject.setEnabled(!busy);
     saveProject.setEnabled(!busy && hasSource && channelReady && end > start);
@@ -634,6 +692,7 @@ void Workbench::load(const File& input) {
             }
             safe->update();
 #if VOXGLEAM_DESKTOP_SMOKE
+            if (safe->rackProof_) std::cerr << "RACK_SOURCE " << bool(safe->source) << std::endl;
             if (safe->proofTarget != File()) {
                 const auto file = safe->proofTarget;
                 safe->proofTarget = File();
@@ -887,6 +946,10 @@ public:
         const auto args = getCommandLineParameterArray();
         const auto cwd = File::getCurrentWorkingDirectory();
 #if VOXGLEAM_DESKTOP_SMOKE
+        if (args.size() == 2 && (args[0]=="--rack-smoke" || args[0]=="--rack-occupied-smoke")) {
+            window->workbench().smokeRack(cwd.getChildFile(args[1]),args[0]=="--rack-occupied-smoke");
+            return;
+        }
         if (args.size() == 3 && args[0] == "--project-save-smoke") {
             window->workbench().smokeSave(cwd.getChildFile(args[1]), cwd.getChildFile(args[2]));
             return;

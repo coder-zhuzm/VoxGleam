@@ -17,3 +17,8 @@ add_executable(vg_rack_engine engine_test.cpp)
 target_compile_features(vg_rack_engine PRIVATE cxx_std_20)
 target_include_directories(vg_rack_engine PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
 add_test(NAME vg_rack_engine COMMAND vg_rack_engine)
+
+add_executable(vg_rack_panel_guard inventory_panel_test.cpp)
+target_compile_features(vg_rack_panel_guard PRIVATE cxx_std_20)
+target_include_directories(vg_rack_panel_guard PRIVATE "${PROJECT_SOURCE_DIR}")
+add_test(NAME vg_rack_panel_guard COMMAND vg_rack_panel_guard)
