@@ -109,3 +109,22 @@ if(VOXGLEAM_VALIDATE_DEVICE_CANDIDATES)
   # Parses the callback wiring contract but does not install an adapter.
   target_sources(VoxGleamDesktop PRIVATE "${PROJECT_SOURCE_DIR}/tests/desktop/rack_wiring_build.cpp")
 endif()
+
+if(WIN32 AND VOXGLEAM_VALIDATE_DEVICE_CANDIDATES)
+  # Exercise the four experimental macros in an isolated object, not inside
+  # the shipping desktop (whose read-only definition and default stay intact).
+  add_library(vg_win_backing_pane_compile OBJECT
+    "${PROJECT_SOURCE_DIR}/tests/desktop/win_monitor_backing_compile.cpp")
+  target_include_directories(vg_win_backing_pane_compile PRIVATE
+    "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include"
+    "${VOXGLEAM_JUCE_SOURCE_DIR}/modules")
+  target_compile_features(vg_win_backing_pane_compile PRIVATE cxx_std_20)
+  target_compile_definitions(vg_win_backing_pane_compile PRIVATE
+    JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+    NOMINMAX _WIN32_WINNT=0x0A00
+    VOXGLEAM_ENABLE_WASAPI_SILENT_PROBE=1 VOXGLEAM_ENABLE_WASAPI_RENDER_SHADOW=1
+    VOXGLEAM_ENABLE_WASAPI_MONITOR_LAB=1 VOXGLEAM_ENABLE_WINDOWS_LAB_BACKING=1)
+  if(MSVC)
+    target_compile_options(vg_win_backing_pane_compile PRIVATE /utf-8)
+  endif()
+endif()

@@ -1,9 +1,11 @@
 #include "core/rack/vst3_scan.hpp"
 #include "core/rack/processor_alignment.hpp"
+#include "tests/own_vst3_host/offline_state.hpp"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_cryptography/juce_cryptography.h>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -22,6 +24,10 @@
 #error "Developer fixture only: enable JUCE VST3 hosting and supply a fixed build receipt"
 #endif
 #include VG_OWN_VST3_BUILD_RECEIPT
+#if defined(VG_OWN_VST3_MAC_FIXTURE)
+#include "tests/own_mac_vst3_host/build_guard.hpp"
+#include "own-mac-vst3-worker.hpp"
+#endif
 
 // Lab-only executable; do not link it into the workbench. It accepts no
 // plug-in path at runtime. Only the first-party fixture from this build may
@@ -54,19 +60,30 @@ juce::String asString(const fs::path& path) {
     return juce::String::fromUTF8(reinterpret_cast<const char*>(s.c_str()));
 }
 Approval fixedApproval() {
+#if defined(VG_OWN_VST3_MAC_FIXTURE)
+    return {fs::path(vgLabBuild::bundle),fs::path(vgLabBuild::scanner),
+        {fs::path(vgLabBuild::binaryRelative),fs::path("Contents/Info.plist")},
+        {vgLabBuild::binarySha256,vgLabBuild::plistSha256},
+        {*sc::wire::uid(expectedUid),vgLabBuild::binarySha256}};
+#else
     return {fs::path(vgLabBuild::bundle),fs::path(vgLabBuild::scanner),
         {fs::path(vgLabBuild::binaryRelative),fs::path("Contents/Resources/moduleinfo.json")},
         {vgLabBuild::binarySha256,vgLabBuild::manifestSha256},
         {*sc::wire::uid(expectedUid),vgLabBuild::binarySha256}};
+#endif
 }
 
-// Verify the complete two-file fixture package. An alternate module, a
-// modified manifest or executable, extra files and aliases all fail before
+// Verify the known platform fixture layout. An alternate module, modified
+// metadata or executable, unexpected files and aliases all fail before
 // any scanner or in-process loader is called. Private build location is
 // stable across verification and loading; not a defence against local races.
 bool approvedFiles(const Approval& a,const fs::path& path,const Key& expected) {
     if (path!=a.bundle || expected!=a.key || expected.uid!=*sc::wire::uid(expectedUid) ||
         expected.binarySha256!=a.sha256[0] || !sc::wire::explicitModule(path)) return false;
+#if defined(VG_OWN_VST3_MAC_FIXTURE)
+    return a.sha256[0]==vgLabBuild::binarySha256 && a.sha256[1]==vgLabBuild::plistSha256 &&
+        voxgleam::lab::mac::fixedBundle(path);
+#else
     const auto digest=[](const std::string& text) {
         return text.size()==64 && std::all_of(text.begin(),text.end(),[](char ch) {
             return (ch>='0' && ch<='9') || (ch>='a' && ch<='f');
@@ -92,11 +109,22 @@ bool approvedFiles(const Approval& a,const fs::path& path,const Key& expected) {
         seen[i]=true;
     }
     return seen[0] && seen[1];
+#endif
 }
+
+#if defined(VG_OWN_VST3_MAC_FIXTURE)
+bool ownMacHelper(const fs::path& candidate) {
+    return candidate==fs::path(vgLabBuild::scanner) &&
+        voxgleam::lab::mac::fixedFile(candidate,vgLabBuild::scannerBytes,vgLabBuild::scannerSha256);
+}
+#endif
 
 void actualFactoryReceipt(const Approval& a) {
     // Create no scanner process until exact fixture bytes are approved.
     expect(approvedFiles(a,a.bundle,a.key),"build receipt or package mismatch");
+#if defined(VG_OWN_VST3_MAC_FIXTURE)
+    expect(ownMacHelper(a.scanner),"not this build's fixed factory-only helper");
+#endif
     const auto temp=fs::canonical(fs::temp_directory_path());
     sc::Coordinator coordinator(a.scanner,temp);
     const auto start=coordinator.start(a.bundle,7s);
@@ -107,6 +135,10 @@ void actualFactoryReceipt(const Approval& a) {
             expect(done->status==sc::Status::listed &&
                    done->classes==std::vector<sc::Class>{{a.key.uid,"VoxGleam"}},
                    "factory must return the unique exact first-party class");
+#if defined(VG_OWN_VST3_MAC_FIXTURE)
+            expect(ownMacHelper(a.scanner) && approvedFiles(a,a.bundle,a.key),
+                   "build receipt changed around isolated factory query");
+#endif
             return;
         }
         std::this_thread::sleep_for(4ms);
@@ -142,6 +174,7 @@ public:
         [[nodiscard]] std::span<const std::uint8_t> opaque() const noexcept {
             return {static_cast<const std::uint8_t*>(state_.getData()),state_.getSize()};
         }
+        [[nodiscard]] const Key& capturedIdentity() const noexcept { return key_; }
     };
     Slot(std::unique_ptr<juce::AudioPluginInstance> instance,Key key)
         :plugin_(std::move(instance)),key_(std::move(key)) {}
@@ -233,6 +266,20 @@ private:
 struct Host {
     explicit Host(Approval permit) : approval(std::move(permit)) {
         actualFactoryReceipt(approval);
+#if defined(VG_OWN_VST3_MAC_FIXTURE)
+        // This private bundle has no auto-generated module manifest. Avoid
+        // JUCE's findAllTypesForFile fallback (which may construct a component
+        // while discovering it in-process). The fixed helper already proved
+        // the only audio class, its full UID and the exact package bytes.
+        description.name="VoxGleam";
+        description.descriptiveName="VoxGleam";
+        description.manufacturerName="VoxGleam";
+        description.pluginFormatName="VST3";
+        description.fileOrIdentifier=asString(approval.bundle);
+        description.uniqueId=std::bit_cast<std::int32_t>(juceClassNumber(approval.key.uid));
+        description.deprecatedUid=description.uniqueId;
+        description.isInstrument=false;
+#else
         juce::OwnedArray<juce::PluginDescription> rows;
         pluginFormat.findAllTypesForFile(rows,asString(approval.bundle));
         expect(rows.size()==1 && rows[0]->name=="VoxGleam" && rows[0]->pluginFormatName=="VST3" &&
@@ -241,6 +288,7 @@ struct Host {
                static_cast<std::uint32_t>(rows[0]->uniqueId)==juceClassNumber(approval.key.uid),
                "JUCE path/effect mapping mismatch");
         description=*rows[0];
+#endif
     }
     std::unique_ptr<Slot> add(const fs::path& module,const Key& key,unsigned rate,int block) {
         if (!approvedFiles(approval,module,key) || (rate!=44100 && rate!=48000) ||
@@ -248,6 +296,12 @@ struct Host {
         juce::String reason;
         auto native=pluginFormat.createInstanceFromDescription(description,rate,block,reason);
         if (!native) return {};
+#if defined(VG_OWN_VST3_MAC_FIXTURE)
+        const auto returned=native->getPluginDescription();
+        if (returned.name!=description.name || returned.pluginFormatName!="VST3" ||
+            returned.fileOrIdentifier!=description.fileOrIdentifier || returned.uniqueId!=description.uniqueId)
+            return {};
+#endif
         return std::make_unique<Slot>(std::move(native),key);
     }
 private:
@@ -372,14 +426,13 @@ scene::PluginKey exactSceneKey(const Key& approved) {
 class StoppedJuceInsert final : public proc::Processor {
 public:
     StoppedJuceInsert(std::unique_ptr<Slot> slot,scene::PluginKey exact,Slot::Saved state)
-        :slot_(std::move(slot)),exact_(exact),saved_(std::move(state)),
-         owner_(std::this_thread::get_id()) {}
+        :slot_(std::move(slot)),exact_(exact),source_(exactSceneKey(state.capturedIdentity())),
+         saved_(std::move(state)),owner_(std::this_thread::get_id()) {}
 
     scene::PluginKey identity() const noexcept override {return exact_;}
     bool restore(std::span<const std::uint8_t> opaque) override {
-        const auto source=saved_.opaque();
-        return onOwner() && opaque.size()==source.size() &&
-            std::equal(opaque.begin(),opaque.end(),source.begin()) && slot_->restore(saved_);
+        return onOwner() && voxgleam::lab::matchesCapturedState(exact_,source_,opaque,saved_.opaque()) &&
+            slot_->restore(saved_);
     }
     std::optional<proc::PreparedLayout> prepare(proc::Format format) override {
         if (!onOwner() || !format.valid()) return {};
@@ -419,7 +472,7 @@ public:
 private:
     bool onOwner() const noexcept {return std::this_thread::get_id()==owner_;}
     std::unique_ptr<Slot> slot_;
-    scene::PluginKey exact_;
+    scene::PluginKey exact_,source_;
     Slot::Saved saved_;
     std::thread::id owner_;
     juce::AudioBuffer<float> block_;
@@ -476,11 +529,10 @@ public:
     StoppedFactory(Host& host,const Approval& own,proc::Format spec,Slot::Saved saved,
                    std::optional<unsigned> changeAt={})
         :host_(host),own_(own),format_(spec),saved_(std::move(saved)),key_(exactSceneKey(own.key)),
-         changeAt_(changeAt) {}
+         source_(exactSceneKey(saved_.capturedIdentity())),changeAt_(changeAt) {}
     bool approvesState(const proc::ExactLoad& request,std::span<const std::uint8_t> opaque) override {
-        const auto bytes=saved_.opaque();
-        return request.identity()==key_ && opaque.size()==bytes.size() &&
-            std::equal(opaque.begin(),opaque.end(),bytes.begin());
+        return request.identity()==key_ &&
+            voxgleam::lab::matchesCapturedState(key_,source_,opaque,saved_.opaque());
     }
     std::unique_ptr<proc::Processor> create(const proc::ExactLoad& request) override {
         ++factoryCalls;
@@ -496,7 +548,7 @@ private:
     const Approval& own_;
     proc::Format format_;
     Slot::Saved saved_;
-    scene::PluginKey key_;
+    scene::PluginKey key_,source_;
     std::optional<unsigned> changeAt_;
 };
 
@@ -641,6 +693,14 @@ void graphRegression(Host& host,const Approval& approved,unsigned rate,unsigned 
     const auto key=exactSceneKey(approved.key);
     const std::array<scene::Candidate,2> inventory{{{key,true},{probeIdentity(),true}}};
     const auto witness=released->opaque();
+    auto otherBuild=key;
+    otherBuild.sha256[0]^=1;
+    auto otherClass=key;
+    otherClass.uid[0]^=1;
+    expect(voxgleam::lab::matchesCapturedState(key,key,witness,witness) &&
+           !voxgleam::lab::matchesCapturedState(key,otherBuild,witness,witness) &&
+           !voxgleam::lab::matchesCapturedState(key,otherClass,witness,witness),
+           "same opaque bytes must not authorize a different class/build");
     scene::Scene withWet;
     withWet.slots[0]=scene::Insert{key,false,scene::Bytes(witness.begin(),witness.end())};
     withWet.slots[1]=scene::Insert{probeIdentity(),false,{}};
@@ -767,6 +827,14 @@ int main(int argc,char**) try {
     expect(argc==1,"this developer fixture does not accept runtime plug-in paths");
     const juce::ScopedJuceInitialiser_GUI juce;
     const auto receipt=fixedApproval();
+#if defined(VG_OWN_VST3_MAC_FIXTURE)
+    expect(!ownMacHelper(receipt.scanner.parent_path()/"unbound-factory"),
+           "unbound helper path was approved");
+    std::string changedHelper(vgLabBuild::scannerSha256);
+    changedHelper[0]=changedHelper[0]=='0'?'1':'0';
+    expect(!voxgleam::lab::mac::fixedFile(receipt.scanner,vgLabBuild::scannerBytes,changedHelper),
+           "modified helper fingerprint was approved");
+#endif
     expect(approvedFiles(receipt,receipt.bundle,receipt.key),"owned fixture doesn't match fixed receipt");
     auto alternate=receipt.key;
     alternate.uid[0]^=1;

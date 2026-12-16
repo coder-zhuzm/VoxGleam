@@ -1,6 +1,9 @@
 #pragma once
 #ifdef _WIN32
 #include "win_monitor_lab_owner.hpp"
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+#include "win_monitor_lab_backing_pane.hpp"
+#endif
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <limits>
@@ -24,6 +27,17 @@ public:
             &title_,&mode_,&refresh_,&input_,&output_,&rate_,&period_,&channel_,&inspect_,
             &inputEvidence_,&outputEvidence_,&clock_,&status_,&headphones_,&mic_,&software_,
             &review_,&start_,&stop_,&footer_,&detail_}) addAndMakeVisible(c);
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+        addAndMakeVisible(backing_);
+        backing_.onChanged=[this](bool changed){
+            if(changed) {
+                reviewed_=false; reviewExpires_={};
+                setStatus(t("伴奏已变更，之前的试听确认失效。"));
+            }
+            updateControls();
+        };
+        backing_.onPrepare=[this](std::filesystem::path file){ prepareBacking(std::move(file)); };
+#endif
         title_.setText(t("Windows 耳返 · 实验台"),juce::dontSendNotification);
         title_.setFont(juce::Font(juce::FontOptions(16.f,juce::Font::bold)));
         mode_.setJustificationType(juce::Justification::centredRight);
@@ -80,6 +94,9 @@ public:
         if(leaving_) return;
         leaving_=true;
         resetReview();
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+        backing_.leave();
+#endif
         owner_.requestClear();
         if(busy_) setStatus(t("正在取消并确认设备关闭…"));
         updateControls();
@@ -90,6 +107,9 @@ public:
     void entered() {
         if(!leaving_ || !mayLeave()) return;
         leaving_=false;
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+        backing_.entered();
+#endif
         newRevision(); resetEvidence();
         clearSelections();
         setStatus(t("先刷新，再分别选择输入和耳机输出。"));
@@ -107,46 +127,55 @@ public:
         section(selectionCard_); section(evidenceCard_); section(actionCard_);
     }
     void resized() override {
-        auto r=getLocalBounds().reduced(14,10);
-        auto bar=r.removeFromTop(29);
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+        const bool compact=getHeight()<486;
+#else
+        constexpr bool compact=false;
+#endif
+        auto r=getLocalBounds().reduced(14,compact?5:10);
+        auto bar=r.removeFromTop(compact?25:29);
         refresh_.setBounds(bar.removeFromRight(96));
         mode_.setBounds(bar.removeFromRight(137).reduced(4,0));
         title_.setBounds(bar);
-        r.removeFromTop(8);
-        selectionCard_=r.removeFromTop(78);
-        auto selection=selectionCard_.reduced(10,7);
-        auto devices=selection.removeFromTop(29);
+        r.removeFromTop(compact?4:8);
+        selectionCard_=r.removeFromTop(compact?61:78);
+        auto selection=selectionCard_.reduced(10,compact?3:7);
+        auto devices=selection.removeFromTop(compact?25:29);
         input_.setBounds(devices.removeFromLeft((devices.getWidth()-8)/2));
         devices.removeFromLeft(8); output_.setBounds(devices);
-        selection.removeFromTop(5);
+        selection.removeFromTop(compact?3:5);
         inspect_.setBounds(selection.removeFromRight(96));
         selection.removeFromRight(8);
         rate_.setBounds(selection.removeFromLeft((selection.getWidth()-14)/3));
         selection.removeFromLeft(7);
         period_.setBounds(selection.removeFromLeft((selection.getWidth()-7)/2));
         selection.removeFromLeft(7); channel_.setBounds(selection);
-        r.removeFromTop(8);
-        evidenceCard_=r.removeFromTop(106);
-        auto ev=evidenceCard_.reduced(10,6);
-        inputEvidence_.setBounds(ev.removeFromTop(21));
-        outputEvidence_.setBounds(ev.removeFromTop(21));
-        clock_.setBounds(ev.removeFromTop(23));
+        r.removeFromTop(compact?4:8);
+        evidenceCard_=r.removeFromTop(compact?69:106);
+        auto ev=evidenceCard_.reduced(10,compact?4:6);
+        inputEvidence_.setBounds(ev.removeFromTop(compact?15:21));
+        outputEvidence_.setBounds(ev.removeFromTop(compact?15:21));
+        clock_.setBounds(ev.removeFromTop(compact?16:23));
         detail_.setBounds(ev);
-        r.removeFromTop(8);
-        actionCard_=r.removeFromTop(133);
-        auto actions=actionCard_.reduced(10,6);
-        headphones_.setBounds(actions.removeFromTop(24));
-        mic_.setBounds(actions.removeFromTop(24));
-        software_.setBounds(actions.removeFromTop(24));
-        actions.removeFromTop(5);
+        r.removeFromTop(compact?4:8);
+        actionCard_=r.removeFromTop(compact?89:133);
+        auto actions=actionCard_.reduced(10,compact?4:6);
+        headphones_.setBounds(actions.removeFromTop(compact?18:24));
+        mic_.setBounds(actions.removeFromTop(compact?18:24));
+        software_.setBounds(actions.removeFromTop(compact?18:24));
+        actions.removeFromTop(compact?3:5);
         stop_.setBounds(actions.removeFromRight(104));
         actions.removeFromRight(6);
         start_.setBounds(actions.removeFromRight(138));
         actions.removeFromRight(6);
         review_.setBounds(actions.removeFromRight(105));
-        r.removeFromTop(4);
-        status_.setBounds(r.removeFromTop(25));
-        footer_.setBounds(r.removeFromTop(20));
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+        r.removeFromTop(compact?4:8);
+        backing_.setBounds(r.removeFromTop(compact?48:55));
+#endif
+        r.removeFromTop(compact?2:4);
+        status_.setBounds(r.removeFromTop(compact?19:25));
+        footer_.setBounds(r.removeFromTop(compact?17:20));
     }
 
 private:
@@ -186,7 +215,12 @@ private:
         clock_.setText(t("时钟  ·  未知"),juce::dontSendNotification);
         detail_.setText({},juce::dontSendNotification);
     }
-    void resetEvidence() { verified_=false; resetReview(); blankEvidence(); }
+    void resetEvidence() {
+        verified_=false; resetReview(); blankEvidence();
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+        backing_.invalidatePrepared();
+#endif
+    }
     void newRevision() noexcept {
         if(revision_!=std::numeric_limits<std::uint64_t>::max()) ++revision_;
         else exhausted_=true;
@@ -202,6 +236,13 @@ private:
         updateControls();
     }
     [[nodiscard]] bool canAct() const noexcept { return !busy_ && !leaving_ && !quarantined_ && !exhausted_; }
+    [[nodiscard]] bool canStartBacking() const noexcept {
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+        return backing_.canStart();
+#else
+        return true;
+#endif
+    }
     void updateControls() {
         const bool idle=canAct();
         const bool native=owner_.nativeAvailable();
@@ -210,14 +251,25 @@ private:
         for(auto* b:{&input_,&output_,&rate_,&period_,&channel_}) b->setEnabled(idle);
         inspect_.setEnabled(idle && completeSelection());
         for(auto* b:{&headphones_,&mic_,&software_}) b->setEnabled(proof);
-        review_.setEnabled(proof && confirmations().all());
-        start_.setEnabled(proof && confirmations().all() && reviewed_ && Clock::now()<reviewExpires_);
+        review_.setEnabled(proof && canStartBacking() && confirmations().all());
+        start_.setEnabled(proof && canStartBacking() && confirmations().all() &&
+                          reviewed_ && Clock::now()<reviewExpires_);
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+        backing_.update(idle,verified_,busy_ && *busy_==Action::prepareBacking);
+        start_.setButtonText(backing_.offer()?t("开始 10 秒试听"):t("开始 6 秒试听"));
+#endif
         stop_.setEnabled(!quarantined_ && (busy_.has_value() || reviewed_));
     }
     void submit(Action action) {
         if(!canAct()) return;
-        if(owner_.post({action,selection(),confirmations(),revision_,reviewExpires_,std::stop_source{}}))
-            busy_=action;
+        win_monitor_lab::Job job{action,selection(),confirmations(),revision_,reviewExpires_,std::stop_source{}};
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+        if(action==Action::audition) {
+            job.backing=backing_.offer();
+            job.expectsBacking=backing_.picked();
+        }
+#endif
+        if(owner_.post(std::move(job))) busy_=action;
         updateControls();
     }
     void refresh() {
@@ -233,25 +285,46 @@ private:
         if(busy_) setStatus(t("正在读取所选两端的共享格式…"));
     }
     void review() {
-        if(!canAct() || !verified_ || !owner_.nativeAvailable() || !confirmations().all()) return;
+        if(!canAct() || !verified_ || !owner_.nativeAvailable() || !canStartBacking() || !confirmations().all()) return;
         reviewed_=true;
         reviewExpires_=Clock::now()+std::chrono::seconds(30);
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+        if(backing_.offer()) {
+            setStatus(t("请在 30 秒内开始 10 秒试听；伴奏仍需单独确认播放。"));
+        } else
+#endif
         setStatus(t("确认仅用当前耳机和麦克风。请在 30 秒内开始，试听最长 6 秒。"));
         updateControls();
     }
     void startAudition() {
         if(!canAct() || !reviewed_ || Clock::now()>=reviewExpires_ ||
-           !verified_ || !owner_.nativeAvailable() || !confirmations().all()) return;
+           !verified_ || !owner_.nativeAvailable() || !canStartBacking() || !confirmations().all()) return;
         submit(Action::audition);
         if(busy_) {
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+            backing_.auditionBegan();
+#endif
             resetReview(); verified_=false;
             setStatus(t("正在核对权限和端点。时钟稳定前保持静音…"));
         }
         updateControls();
     }
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+    void prepareBacking(std::filesystem::path file) {
+        if(!canAct() || !verified_ || file.empty()) return;
+        resetReview(); // preparing a new asset never preserves start consent
+        win_monitor_lab::Job job{Action::prepareBacking,selection(),{},revision_,{},std::stop_source{}};
+        job.backingPath=std::move(file);
+        if(owner_.post(std::move(job))) busy_=Action::prepareBacking;
+        updateControls();
+    }
+#endif
     void cancelCurrent() {
         resetReview(); verified_=false;
         if(busy_) {
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+            if(*busy_==Action::audition) backing_.stopForRoute();
+#endif
             setStatus(t("正在停止并等待驱动回执…"));
             owner_.cancel(); // never waits for WASAPI on the message thread
         } else setStatus(t("已取消本次确认。再次试听前请重新查格式。"));
@@ -300,6 +373,9 @@ private:
 #endif
     void apply(Message m) {
         busy_.reset();
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+        if(m.action==Action::audition) backing_.auditionEnded(m.end==End::closeUnknown);
+#endif
         if(m.end==End::closeUnknown) { // never suppress critical receipt on stale UI revision
             quarantined_=true; resetEvidence();
             setStatus(t("关闭未确认。保持当前页，禁止重新连接。"),true);
@@ -309,6 +385,18 @@ private:
         }
         if(m.revision!=revision_) return;
         if(leaving_ && m.action!=Action::audition) {setStatus(t("已停止设备读取。")); return;}
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+        if(m.action==Action::prepareBacking) {
+            backing_.setPrepared(m.end==End::backingPrepared?std::move(m.backing):nullptr,
+                                 m.end==End::backingRejected || m.end==End::unexpected);
+            if(m.end==End::cancelled) setStatus(t("已取消准备，没有播放。"));
+            return;
+        }
+        if(m.end==End::backingRejected) {
+            setStatus(t("伴奏版本或设备方案已变化。未启用耳返，请重新查格式并准备。"),true);
+            return;
+        }
+#endif
         if(m.action==Action::refresh) {
             for(const auto& row:m.rows) {
                 auto& list=row.flow==voxgleam::rack::wasapi::Flow::capture?input_:output_;
@@ -371,6 +459,9 @@ private:
         } else setStatus(t("试听未能启动。请重新查格式。"),true);
     }
     void timerCallback() override {
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+        backing_.tick();
+#endif
         if(auto m=owner_.take()) {apply(std::move(*m));updateControls();}
         if(reviewed_ && Clock::now()>=reviewExpires_) {
             reviewed_=false;
@@ -380,6 +471,9 @@ private:
     }
 
     Owner owner_;
+#ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
+    WinMonitorLabBackingPane backing_;
+#endif
     juce::Label title_,mode_,inputEvidence_,outputEvidence_,clock_,status_,footer_,detail_;
     juce::TextButton refresh_,inspect_,review_,start_,stop_;
     juce::ToggleButton headphones_,mic_,software_;
