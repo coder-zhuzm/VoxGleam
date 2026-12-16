@@ -13,7 +13,7 @@ struct Inventory {
     const char* errorPhase{};
     std::uint32_t errorCode{};
 };
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 [[nodiscard]] Inventory readEndpointInventory(std::stop_token stop={}) noexcept;
 #else
 inline Inventory readEndpointInventory(std::stop_token stop={}) noexcept {

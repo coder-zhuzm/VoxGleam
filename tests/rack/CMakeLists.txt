@@ -49,3 +49,18 @@ add_executable(vg_rack_device_block device_block_test.cpp)
 target_compile_features(vg_rack_device_block PRIVATE cxx_std_20)
 target_include_directories(vg_rack_device_block PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
 add_test(NAME vg_rack_device_block COMMAND vg_rack_device_block)
+
+add_executable(vg_rack_mac_catalog mac_catalog_test.cpp)
+target_compile_features(vg_rack_mac_catalog PRIVATE cxx_std_20)
+target_include_directories(vg_rack_mac_catalog PRIVATE "${PROJECT_SOURCE_DIR}")
+add_test(NAME vg_rack_mac_catalog COMMAND vg_rack_mac_catalog)
+
+add_executable(vg_rack_stream_plan stream_plan_test.cpp)
+target_compile_features(vg_rack_stream_plan PRIVATE cxx_std_20)
+target_include_directories(vg_rack_stream_plan PRIVATE "${PROJECT_SOURCE_DIR}")
+add_test(NAME vg_rack_stream_plan COMMAND vg_rack_stream_plan)
+
+add_executable(vg_wasapi_catalog wasapi_catalog_test.cpp)
+target_compile_features(vg_wasapi_catalog PRIVATE cxx_std_20)
+target_include_directories(vg_wasapi_catalog PRIVATE "${PROJECT_SOURCE_DIR}")
+add_test(NAME vg_wasapi_catalog COMMAND vg_wasapi_catalog)
