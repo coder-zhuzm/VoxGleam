@@ -29,7 +29,8 @@ int main() {
     check(g,PanelState::unsupported);
     g.checking(); g.observed({InventoryStatus::cancelled});
     check(g,PanelState::disconnected);
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
+    // Only the portable fallback is linked into this panel state unit test.
     if(readEndpointInventory().status!=InventoryStatus::unavailable) return 1;
     std::stop_source stopped;
     stopped.request_stop();
