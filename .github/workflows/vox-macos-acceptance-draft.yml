@@ -1,0 +1,79 @@
+name: Verify and hand off Mac acceptance draft
+on:
+  push:
+    branches: [mac-acceptance-draft-only]
+    paths: [.github/workflows/vox-macos-acceptance-draft.yml]
+permissions:
+  contents: read
+concurrency:
+  group: voxgleam-macos-draft-checkout
+  cancel-in-progress: false
+env:
+  DELIVER_PARENT: c81a82818d9fc3e7448732a0ca6b1e1b57aaf326
+  PRODUCT_SOURCE: ec56bf720aa6304f474286b54cef6cde38709f45
+jobs:
+  audience:
+    if: ${{ github.repository == 'coder-zhuzm/VoxGleam' && github.event.before == 'c81a82818d9fc3e7448732a0ca6b1e1b57aaf326' && !github.event.forced && !github.event.created && toJSON(github.event.repository.private) == 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact review parent and check audience without releasing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          PYTHONPATH="$PWD/ops-review/macos-acceptance" python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          from draft_only import GitHub, Refused, validate_delivery_context, verify_audience
+          try:
+              validate_delivery_context(None,os.environ["DELIVER_PARENT"],Path.cwd().resolve())
+              verify_audience(GitHub(os.environ["GH_TOKEN"]))
+          except Refused as reason:
+              raise SystemExit("Draft access gate stopped: " + str(reason))
+          print("Owner-only repository writer audience verified; no writes performed.")
+          PY
+  mac:
+    needs: audience
+    runs-on: xcode-27
+    timeout-minutes: 24
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: delivery
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: product
+          ref: ec56bf720aa6304f474286b54cef6cde38709f45
+          persist-credentials: false
+      - name: Native build and format, license, source, ZIP roundtrip verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$GITHUB_WORKSPACE/delivery/ops-review/macos-acceptance/build-mac-acceptance.sh"
+          bash "$build" "$GITHUB_WORKSPACE/product"
+      - name: Verify receipt and assets then attach only to an unpublished draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          review="$(cd "$GITHUB_WORKSPACE/delivery"; pwd -P)"
+          src="$(cd "$GITHUB_WORKSPACE/product"; pwd -P)"
+          helper="$review/ops-review/macos-acceptance"
+          python3 -B "$helper/make-delivery-manifest.py"
+          manifest="$VOX_DRAFT_WORK/manifest.json"
+          manifest_sha="$(shasum -a 256 "$manifest" | awk '{print $1}')"
+          python3 -B "$helper/draft_only.py" --manifest "$manifest" --approved-manifest-sha "$manifest_sha" --asset-dir "$VOX_DRAFT_WORK/assets"
+          python3 -B "$helper/draft_only.py" --manifest "$manifest" --approved-manifest-sha "$manifest_sha" --asset-dir "$VOX_DRAFT_WORK/assets" --execute --journal "$VOX_DRAFT_WORK/handoff-journal.jsonl" --expected-delivery-parent "$DELIVER_PARENT" --delivery-checkout "$review" --source-checkout "$src"
