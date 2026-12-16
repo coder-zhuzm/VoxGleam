@@ -225,7 +225,7 @@ private:
         const auto draw=[&](juce::Label& label,const char* name,
                             const voxgleam::rack::wasapi::EngineSnapshot* read) {
             const auto value=read && relevant && verified_?
-                estimate({Source::wasapiSharedPeriod,read->rate,read->frames,timingRevision_,inspectBegan_},
+                estimate({device_timing::Source::wasapiSharedPeriod,read->rate,read->frames,timingRevision_,inspectBegan_},
                          revision_,now):std::nullopt;
             const auto rejected=read && relevant && !verified_ && !stale && inspectBegan_ && now>=*inspectBegan_;
             presentWindows(label,name,read?read->channels:0,value,stale,rejected?read->rate:0);

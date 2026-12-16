@@ -425,7 +425,7 @@ private:
         const auto nominal=selected && !view_.mayStop && !view_.refreshing &&
             (view_.notice==Notice::none || view_.notice==Notice::rejected || view_.notice==Notice::busy);
         const auto observed=live?callbackCheck_:nominal?catalogRead_:std::nullopt;
-        const auto value=estimate({live?Source::coreAudioVerifiedBlock:nominal?Source::coreAudioCatalog:Source::none,
+        const auto value=estimate({live?device_timing::Source::coreAudioVerifiedBlock:nominal?device_timing::Source::coreAudioCatalog:device_timing::Source::none,
                                    view_.rate,view_.frames,revision_,observed},revision_,now);
         const auto stale=nominal && observed && expired(*observed,now,metadataAge);
         presentMac(format_,timing_,view_.physicalInput,value,stale,selected);

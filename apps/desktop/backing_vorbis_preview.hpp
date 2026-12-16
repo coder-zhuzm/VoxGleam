@@ -45,9 +45,9 @@ inline Shape identification(const lib::ogg_page& page) {
     const auto* p=page.body;
     require(page.header_len==28 && page.header[27]==30 && page.body_len==30 &&
             header(p,page.body_len,1) && little(p+7)==0,"expected an Ogg Vorbis identification packet");
-    const auto small=p[28]&15u,large=(p[28]>>4)&15u,rate=little(p+12);
+    const auto shortBlockExp=p[28]&15u,longBlockExp=(p[28]>>4)&15u,rate=little(p+12);
     require((p[11]==1 || p[11]==2) && (rate==44100 || rate==48000) &&
-            small>=6 && small<=large && large<=13 && p[29]==1,
+            shortBlockExp>=6 && shortBlockExp<=longBlockExp && longBlockExp<=13 && p[29]==1,
             "expected mono/stereo 44.1 or 48 kHz Vorbis");
     return {rate,p[11],0};
 }
@@ -62,7 +62,7 @@ public:
 };
 
 // Verify contiguous pages and CRC via ogg_sync_pageseek (negative means skipped
-// bytes, including damaged page CRC). No chained/multiplexed streams, large
+// bytes, including damaged page CRC). No chained/multiplexed streams, longBlockExp
 // metadata/packets, permissive repair, trailing data or empty EOS.
 template<class Visit>
 inline Shape pages(juce::FileInputStream& source,std::uint64_t size,std::stop_token stop,Visit&& visit) {
