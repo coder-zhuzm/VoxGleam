@@ -38,6 +38,8 @@ def run(args, filename, expected, screenshot=False):
                         time.sleep(.25)
                         subprocess.check_call(["import", "-window", wid, str(root / (filename + ".png"))])
                     return
+                if re.search(r"^PROJECT_(?:SAVE_REFUSED|OPEN_REFUSED|SAVED|OPENED)\b", body, re.M):
+                    raise AssertionError(f"unexpected project result for {filename}: {body.strip()}")
                 time.sleep(.08)
             raise AssertionError(f"expected {expected} for {filename} but got {Path(log.name).read_text(encoding="utf-8", errors="replace")} exit={p.poll()}")
         finally:
@@ -49,7 +51,8 @@ def run(args, filename, expected, screenshot=False):
                 p.wait()
 
 run(["--project-save-smoke", source, project], "save", "PROJECT_SAVED")
-original = project.read_text(encoding="utf-8")
+original_bytes = project.read_bytes()
+original = original_bytes.decode("utf-8")
 d = json.loads(original)
 assert d["dry"] == "audio/干声 take.wav" and not d["room"]
 assert d["schemaVersion"] == 1 and d["goal"] == "clarity" and d["channel"] == -1
@@ -60,11 +63,13 @@ run(["--project-open-smoke", project], "reopen", "PROJECT_OPENED 72000 504000 2 
 project_history = root / "history.vgproject"
 text = re.sub(r'("priorChoice"\s*:\s*)""', r'\1"natural"', original)
 assert json.loads(text)["priorChoice"] == "natural"
-project_history.write_text(text, encoding="utf-8")
+# Keep the exact line endings written by the application. Windows text mode
+# would translate LF to CRLF and fail the canonical project check for the wrong reason.
+project_history.write_bytes(text.encode("utf-8"))
 run(["--project-open-smoke", project_history], "history", "PROJECT_OPENED 72000 504000 2 device=0 preview=0", True)
 
 run(["--project-save-smoke", source, project], "no-overwrite", "PROJECT_SAVE_REFUSED")
-assert project.read_text(encoding="utf-8") == original
+assert project.read_bytes() == original_bytes
 run(["--project-save-smoke", source, sources / "wrong-root.vgproject"], "inside-default", "PROJECT_SAVED")
 outside = root / "elsewhere"
 outside.mkdir()
@@ -93,7 +98,7 @@ except OSError as err:
 for label, content in invalid.items():
     path = root / (label + ".vgproject")
     assert content != original
-    path.write_text(content, encoding="utf-8")
+    path.write_bytes(content.encode("utf-8"))
     run(["--project-open-smoke", path], label, "PROJECT_OPEN_REFUSED")
 
 st = source.stat()
