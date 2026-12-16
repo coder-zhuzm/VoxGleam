@@ -59,3 +59,9 @@
 
 - [原生验收构建](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49873719985/job/153707807428)固定使用 `ec56bf720aa6304f474286b54cef6cde38709f45`；macOS 27 Apple Silicon 的 `VoxGleam.app`、包内 `libebur128`、冻结源码／第三方声明及 ZIP 解包复验通过。Ogg Vorbis 在这个候选中仅用于波形预览，FLAC／MP3／VST3／AU 不包含。
 - 只交付未公开草稿，不是公开发布、Developer ID 签名、Apple 公证或真机安装验证。本轮未打 Windows，也没有安装、播放器、声卡、第三方宿主或自动更新验收。
+
+## 2026-12-17 · Windows 分析回放静音回执（默认关闭）
+
+- 把显式暂停和写完一整个全零应用缓冲分开。输出路由或暂停代次变了，旧回调即使晚到也不能授权；自然播完或旧的归零动作不会产生这类授权。
+- [Windows x64 原生验证](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49884505705/job/153728684237)：单独启用观察代码后编译桌面，另运行合成回执、设备时序和建议快照，共 3/3。没有启动桌面、连接声卡或确认 WASAPI 输出已排空。
+- 默认构建不启用，未接退出界面；不改变现行退出行为、Mac 验收包或官网功能。

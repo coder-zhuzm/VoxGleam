@@ -4,10 +4,17 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #endif
 #include "core/playback/aligned_player.hpp"
+#if JUCE_WINDOWS && defined(VOXGLEAM_ENABLE_WINDOWS_ANALYSIS_QUIESCENCE_RECEIPT) && VOXGLEAM_ENABLE_WINDOWS_ANALYSIS_QUIESCENCE_RECEIPT
+#include "analysis_output_quiescence.hpp"
+#define VOXGLEAM_OBSERVE_WIN_ANALYSIS_OUTPUT_ 1
+#endif
 
 namespace desktop {
 #if JUCE_WINDOWS
 class Output final : private AudioIODeviceCallback, private AudioIODeviceType::Listener {
+#if defined(VOXGLEAM_OBSERVE_WIN_ANALYSIS_OUTPUT_)
+    analysisOutput::OwnedPreview observed_;
+#endif
 public:
     void rescan() {
         close();
@@ -43,20 +50,34 @@ public:
         std::array<voxgleam::playback::Clip, 4> tracks{};
         for (int i = 0; i < clips.count; ++i)
             tracks[static_cast<size_t>(i)] = {clips.at(i), static_cast<size_t>(clips.length)};
+#if defined(VOXGLEAM_OBSERVE_WIN_ANALYSIS_OUTPUT_)
+        if (!observed_.prepare(tracks.data(), static_cast<size_t>(clips.count), static_cast<unsigned>(clips.rate))) {
+#else
         if (!player.prepare(tracks.data(), static_cast<size_t>(clips.count), static_cast<unsigned>(clips.rate))) {
+#endif
             close(); return tr("试听音轨未对齐。");
         }
         expectedRate = clips.rate;
         lost = false;
+#if defined(VOXGLEAM_OBSERVE_WIN_ANALYSIS_OUTPUT_)
+        observed_.begin(device.get(),static_cast<unsigned>(device->getActiveOutputChannels().countNumberOfSetBits()));
+#endif
         device->start(this);
         if (!device->isPlaying() || lost.load()) {
             close(); return tr("试听输出未启动。请重新选择设备。");
         }
+#if defined(VOXGLEAM_OBSERVE_WIN_ANALYSIS_OUTPUT_)
+        if (!failed()) observed_.didStart(device.get());
+        else observed_.fault();
+#endif
         return {};
     }
     bool opened() const { return device != nullptr; }
     bool failed() const { return stale.load() || lost.load() || (device && (!device->isOpen() || !device->isPlaying())); }
     void close() {
+#if defined(VOXGLEAM_OBSERVE_WIN_ANALYSIS_OUTPUT_)
+        observed_.retire();
+#endif
         player.setPlaying(false);
         if (device) {
             device->stop();
@@ -66,25 +87,64 @@ public:
         lost = false;
     }
     ~Output() override { close(); if (type) type->removeListener(this); }
-    voxgleam::playback::AlignedPlayer player;
-private:
-    void audioDeviceListChanged() override { stale = true; lost = true; }
-    void audioDeviceAboutToStart(AudioIODevice* deviceAboutToStart) override {
-        if (deviceAboutToStart->getCurrentSampleRate() != expectedRate ||
-            deviceAboutToStart->getActiveInputChannels().countNumberOfSetBits() != 0)
-            lost = true;
+#if defined(VOXGLEAM_OBSERVE_WIN_ANALYSIS_OUTPUT_)
+    analysisOutput::OwnedPreview::Controls player=observed_.controls();
+    // Read-only and owner-thread only; this does not poll a device for
+    // drain, create a route, or release one. Native lifecycle remains below.
+    [[nodiscard]] std::optional<analysisOutput::QuiescenceReceipt> quiescenceReceipt() const {
+        const auto* messages=MessageManager::getInstanceWithoutCreating();
+        if (!messages || !messages->isThisTheMessageThread() || !opened() || failed()) return {};
+        const auto proof=observed_.receipt();
+        return failed() ? std::nullopt : proof;
     }
-    void audioDeviceStopped() override { lost = true; }
-    void audioDeviceError(const String&) override { lost = true; }
+#else
+    voxgleam::playback::AlignedPlayer player;
+#endif
+private:
+    void audioDeviceListChanged() override {
+        stale = true; lost = true;
+#if defined(VOXGLEAM_OBSERVE_WIN_ANALYSIS_OUTPUT_)
+        observed_.fault();
+#endif
+    }
+    void audioDeviceAboutToStart(AudioIODevice* deviceAboutToStart) override {
+        const bool healthy=deviceAboutToStart->getCurrentSampleRate()==expectedRate &&
+            deviceAboutToStart->getActiveInputChannels().countNumberOfSetBits()==0;
+        if (!healthy) lost = true;
+#if defined(VOXGLEAM_OBSERVE_WIN_ANALYSIS_OUTPUT_)
+        observed_.aboutToStart(deviceAboutToStart,healthy,
+            static_cast<unsigned>(deviceAboutToStart->getActiveOutputChannels().countNumberOfSetBits()));
+#endif
+    }
+    void audioDeviceStopped() override {
+        lost = true;
+#if defined(VOXGLEAM_OBSERVE_WIN_ANALYSIS_OUTPUT_)
+        observed_.fault();
+#endif
+    }
+    void audioDeviceError(const String&) override { audioDeviceStopped(); }
     void audioDeviceIOCallbackWithContext(const float* const*, int in,
       float* const* outputs, int channels, int frames, const AudioIODeviceCallbackContext&) override {
+#if defined(VOXGLEAM_OBSERVE_WIN_ANALYSIS_OUTPUT_)
+        if (!analysisOutput::validCallbackMetadata(outputs,in,channels,frames)) {
+            observed_.fault();
+            return; // Before touching even the lost/input-fault buffer path.
+        }
+#endif
         if (lost.load() || in != 0) {
             for (int c=0; c<channels; ++c)
                 if (outputs[c]) FloatVectorOperations::clear(outputs[c], frames);
             if (in != 0) lost = true;
+#if defined(VOXGLEAM_OBSERVE_WIN_ANALYSIS_OUTPUT_)
+            observed_.fault();
+#endif
             return;
         }
+#if defined(VOXGLEAM_OBSERVE_WIN_ANALYSIS_OUTPUT_)
+        observed_.render(outputs,static_cast<size_t>(channels),static_cast<size_t>(frames));
+#else
         player.render(outputs, static_cast<size_t>(channels), static_cast<size_t>(frames));
+#endif
     }
     std::unique_ptr<AudioIODeviceType> type;
     std::unique_ptr<AudioIODevice> device;
@@ -108,3 +168,7 @@ public:
 };
 #endif
 }
+
+#if defined(VOXGLEAM_OBSERVE_WIN_ANALYSIS_OUTPUT_)
+#undef VOXGLEAM_OBSERVE_WIN_ANALYSIS_OUTPUT_
+#endif
