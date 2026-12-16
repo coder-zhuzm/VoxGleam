@@ -1,0 +1,91 @@
+[CmdletBinding()]
+param(
+  [Parameter(Mandatory=$true)][string]$Source,
+  [Parameter(Mandatory=$true)][string]$Juce,
+  [Parameter(Mandatory=$true)][string]$Ebur128,
+  [Parameter(Mandatory=$true)][string]$Scratch,
+  [switch]$Launch
+)
+$ErrorActionPreference = 'Stop'
+if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Native Windows required; no emulation.' }
+function Run-Checked([string]$Name, [string[]]$ArgList) {
+  & $Name @ArgList
+  if ($LASTEXITCODE -ne 0) { throw "$Name exited $LASTEXITCODE" }
+}
+function Check-Pin([string]$Dir, [string]$Pin) {
+  $actual = git -C "$Dir" rev-parse HEAD
+  if ($LASTEXITCODE -ne 0 -or $actual -ne $Pin) { throw "Dependency HEAD not at pinned $Pin" }
+  Run-Checked git @('-C', $Dir, 'diff', '--quiet', 'HEAD', '--')
+}
+
+$Source = (Resolve-Path -LiteralPath $Source).Path
+$Juce = (Resolve-Path -LiteralPath $Juce).Path
+$Ebur128 = (Resolve-Path -LiteralPath $Ebur128).Path
+Check-Pin $Juce 'd6181bde38d858c283c3b7bf699ce6340c050b5d'
+Check-Pin $Ebur128 '67b33abe1558160ed76ada1322329b0e9e058b02'
+if (Test-Path -LiteralPath $Scratch) { throw 'Select a fresh scratch directory.' }
+$Scratch = (New-Item -ItemType Directory -Path $Scratch).FullName
+$Build = Join-Path $Scratch 'build'
+$MeterBuild = Join-Path $Scratch 'meter-build'
+$MeterInstall = Join-Path $Scratch 'meter-install'
+$Generator = @('-G', 'Visual Studio 17 2022', '-A', 'x64')
+Run-Checked cmake (@('-S',$Ebur128,'-B',$MeterBuild, '-DBUILD_SHARED_LIBS=ON', '-DENABLE_TESTS=OFF') + $Generator)
+Run-Checked cmake @('--build',$MeterBuild,'--config','Release','--target','ebur128','--parallel','2')
+Run-Checked cmake @('--install',$MeterBuild,'--config','Release','--prefix',$MeterInstall)
+$MeterDll = Join-Path $MeterInstall 'bin/ebur128.dll'
+if (!(Test-Path -LiteralPath $MeterDll -PathType Leaf)) { throw 'Missing native ebur128.dll' }
+Run-Checked cmake (@('-S',$Source,'-B',$Build,'-DBUILD_TESTING=ON','-DVOXGLEAM_TEST_OFFLINE=ON',
+  '-DVOXGLEAM_BUILD_DESKTOP=ON','-DVOXGLEAM_BUILD_VST3=OFF',"-DVOXGLEAM_JUCE_SOURCE_DIR=$Juce") + $Generator)
+Run-Checked cmake @('--build',$Build,'--config','Release','--parallel','2')
+$Desktop = Join-Path $Build 'apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.exe'
+$Cli = Join-Path $Build 'Release/voxgleam.exe'
+if (!(Test-Path -LiteralPath $Desktop -PathType Leaf) -or !(Test-Path -LiteralPath $Cli -PathType Leaf)) {
+  throw 'Expected native desktop and CLI executables missing'
+}
+Copy-Item -LiteralPath $MeterDll -Destination (Split-Path $Desktop -Parent)
+Copy-Item -LiteralPath $MeterDll -Destination (Split-Path $Cli -Parent)
+Run-Checked ctest @('--test-dir',$Build,'-C','Release','--output-on-failure','--no-tests=error')
+
+$Fixture = Join-Path $Scratch 'synthetic'
+Run-Checked python @((Join-Path $Source 'examples/make_demo.py'),$Fixture)
+$Wav = Join-Path $Fixture 'take.wav'
+$Original = (Get-FileHash -LiteralPath $Wav -Algorithm SHA256).Hash
+$Out = Join-Path $Scratch 'fixture-session'
+Run-Checked $Cli @('audition','--input',$Wav,'--out',$Out,'--seed','42','--goal','clarity')
+$Report = Get-Content -LiteralPath (Join-Path $Out 'levels.json') -Raw | ConvertFrom-Json
+$Tracks = @($Report.tracks)
+$Loudness = @($Tracks | ForEach-Object { [double]$_.integratedLufs } | Sort-Object)
+if ($Tracks.Count -lt 2 -or $Tracks.Count -gt 4 -or ($Loudness[-1] - $Loudness[0]) -gt 0.5 -or
+    @($Tracks | Where-Object { [double]$_.truePeakDbtp -gt -1.0 }).Count -ne 0) {
+  throw 'Synthetic blind audition failed Level/True Peak constraints'
+}
+if ($Launch) {
+  # Run in a clean interactive session only. No device setup, no click automation,
+  # no attaching to windows or PIDs that this script does not own.
+  if (@(Get-Process -Name 'VoxGleam' -ErrorAction SilentlyContinue).Count -ne 0) {
+    throw 'VoxGleam already running; use a fresh Windows session to avoid single-instance handoff.'
+  }
+  $Process = Start-Process -FilePath $Desktop -ArgumentList @('"' + $Wav + '"') -WorkingDirectory (Split-Path $Desktop -Parent) -PassThru
+  try {
+    $Seen = $false
+    for ($i=0; $i -lt 80; $i++) {
+      Start-Sleep -Milliseconds 250
+      $Process.Refresh()
+      if ($Process.HasExited) { throw "Desktop exited before window: $($Process.ExitCode)" }
+      if ($Process.MainWindowHandle -ne [IntPtr]::Zero -and $Process.MainWindowTitle -match 'VoxGleam') { $Seen = $true; break }
+    }
+    if (!$Seen) { throw 'No VoxGleam main window appeared in 20s (session may be noninteractive)' }
+    if (!$Process.CloseMainWindow() -or !$Process.WaitForExit(6000) -or $Process.ExitCode -ne 0) {
+      throw 'VoxGleam did not close cleanly'
+    }
+    Write-Host 'PASS desktop native window opened and closed. No speaker or Studio One verification.'
+  } finally {
+    if (!$Process.HasExited) { Stop-Process -Id $Process.Id -Force }
+    $Process.Dispose()
+  }
+} else {
+  Write-Host 'Desktop linked only; native window launch not requested.'
+}
+if ((Get-FileHash -LiteralPath $Wav -Algorithm SHA256).Hash -ne $Original) { throw 'Synthetic source changed' }
+Get-FileHash -LiteralPath $Desktop,$MeterDll,$Cli,$Wav -Algorithm SHA256 | Format-Table Algorithm,Hash,Path -AutoSize
+Write-Host 'PASS Windows desktop build + core tests + real CLI synthetic audition.'

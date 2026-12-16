@@ -1,0 +1,9 @@
+PASS: VST3 VoxGleam 0.1.0, 54 cases, mono + L/R, EQ gain 3.00000..3.00000 dB, 0 reported samples, exact dry, state transfer, two instances, 100 toggles
+Internal ctest changing into directory: VGPluginBuild/linux-release
+Test project VGPluginBuild/linux-release
+    Start 2: vg_plugin_controls
+1/1 Test #2: vg_plugin_controls ...............   Passed    0.01 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Total Test time (real) =   0.01 sec

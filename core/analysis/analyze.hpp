@@ -1,4 +1,5 @@
 #pragma once
+#include "../use_case/types.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -96,7 +97,8 @@ struct Frame {
     Pitch pitch;
     bool voiced{}, active{};
 };
-inline Result analyze(const std::vector<float>& x,unsigned rate,double roomDb=-160,bool roomSupplied=false) {
+inline Result analyze(const std::vector<float>& x,unsigned rate,double roomDb=-160,bool roomSupplied=false, std::stop_token stop={}) {
+    app::detail::checkpoint(stop);
     Result a;
     a.roomKnown=roomSupplied&&roomDb>-120&&roomDb<=-30;
     if(a.roomKnown) a.roomDb=roomDb;
@@ -107,6 +109,7 @@ inline Result analyze(const std::vector<float>& x,unsigned rate,double roomDb=-1
     LowPass lower(rate,1700),upper(rate,4400),split(rate,5300),split2(rate,5300);
     size_t flat=0, clipped=0;
     for(size_t i=0;i<x.size();++i) {
+        if((i&8191)==0) app::detail::checkpoint(stop);
         double s=x[i]; a.samplePeak=std::max(a.samplePeak,std::abs(s));
         lp[i]=lp2.tick(lp1.tick(s)); bass[i]=low2.tick(low.tick(s));
         presence[i]=upper.tick(s)-lower.tick(s);
@@ -123,6 +126,7 @@ inline Result analyze(const std::vector<float>& x,unsigned rate,double roomDb=-1
     std::vector<Frame> frames;
     std::vector<double> levels,f0s,voicedLevels,presences,basses;
     for(size_t i=0;i+window<=x.size();i+=hop) {
+        app::detail::checkpoint(stop);
         double sum=0,b=0,p=0,h=0;
         for(size_t k=i;k<i+window;++k) {
             sum+=double(x[k])*x[k]; b+=bass[k]*bass[k]; p+=presence[k]*presence[k]; h+=hiss[k]*hiss[k];

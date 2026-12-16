@@ -1,6 +1,6 @@
 # VoxGleam
 
-给 Studio One 用户做的人声处理原型：**先对同一条干声做等响试听，再决定要不要加 EQ、压缩或去齿**。两个入口是离线命令行/浏览器试听页和独立 VST3 效果器。默认全本地，不需要账号、不上传录音。不是 RVC/SVC 换声、自动修音、音源分离或直播机架。
+给 Studio One 用户做的人声处理原型：**先对同一条干声做等响试听，再决定要不要加 EQ、压缩或去齿**。主入口是原生桌面工作台；另保留命令行、静态试听页和可选 VST3 效果器。默认全本地，不需要账号、不上传录音。不是 RVC/SVC 换声、自动修音、音源分离或直播机架。
 
 ## 当前范围
 
@@ -8,11 +8,25 @@
 |---|---|
 | WAV 读取、原声/固定 EQ、报告 (VG‑00/01) | Linux 云端测试通过 |
 | 干声诊断、共享 DSP、候选生成、等响渲染 (VG‑02/03/04) | Linux 两采样率自动验收通过；合成夹具，不代表真人音质 |
+| 原生桌面工作台 (D1/D2) | Linux GUI 已测实际导入、匿名候选、揭晓、无偏好与选择导出；项目重开恢复和 Windows 仍未通过验收。详见 [桌面说明](docs/desktop.zh-CN.md) |
 | 本地盲听页 | 已接 CLI 会话文件；清单、错误边界、揭晓映射已测 |
 | 最小 VST3 与宿主验证 | Linux VST3 已链接；pluginval 10 级、54 组宿主矩阵、预设应用/撤回测试通过。见 [记录](docs/acceptance/VG-05a.md) |
 | Windows / Studio One 6 / R2 | 尚未实机验证。详见 [真机清单](docs/windows-smoke.zh-CN.md) |
 
 不在正式工程或直播时首次试用。先用测试工程及耳机安全音量。原始干声留作训练用，不用音色处理版覆盖。
+
+## 原生桌面工作台（开发快照）
+
+打开 WAV，在波形上选取最多 30 秒后生成比较。选择 A–D、记录无偏好或揭晓后导出；未知来源、错误格式或设备失败不擅自更换输出。项目未提供 Windows 成品包。与 Studio One 共存时，VoxGleam 只在你选择试听输出后请求播放，不打开录音输入。
+
+Windows 使用 VS 2022 x64 原生工具链、Windows SDK、固定 JUCE 8.0.8 和同架构 libebur128：
+
+```powershell
+cmake -S . -B build-desktop -G "Visual Studio 17 2022" -A x64 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_VST3=OFF -DBUILD_TESTING=OFF "-DVOXGLEAM_JUCE_SOURCE_DIR=$PWD/juce-dependency"
+cmake --build build-desktop --config Release --target VoxGleamDesktop
+```
+
+这条路径不依赖 VST3 或 Studio One；将可信的 x64 计量 DLL 放在 GUI 可执行文件旁。若有 Windows 环境，可用 [清洁环境验证脚本](scripts/windows-desktop-cleanroom.ps1) 自动构建/测试。随仓提供的 [手动 Actions 示例](docs/verification/windows-cleanroom.yaml.example) 未启用或运行，不会自动消耗额度。Windows 样机不得用 Linux 验证声明代替。
 
 ## 1. 构建离线工具
 

@@ -1,0 +1,713 @@
+#include "output.hpp"
+#include "core/use_case/export_choice.hpp"
+#include <functional>
+#include <thread>
+
+namespace desktop {
+const auto bg = Colour::fromRGB(15, 25, 28);
+const auto face = Colour::fromRGB(23, 36, 40);
+const auto graph = Colour::fromRGB(12, 22, 25);
+const auto line = Colour::fromRGB(53, 72, 75);
+const auto fg = Colour::fromRGB(225, 236, 231);
+const auto muted = Colour::fromRGB(155, 176, 174);
+const auto mint = Colour::fromRGB(177, 246, 161);
+const auto amber = Colour::fromRGB(247, 199, 116);
+
+class Theme : public LookAndFeel_V4 {
+public:
+    Theme() {
+        setColour(ResizableWindow::backgroundColourId, bg);
+        setColour(TextButton::buttonColourId, face);
+        setColour(TextButton::buttonOnColourId, mint);
+        setColour(TextButton::textColourOffId, fg);
+        setColour(TextButton::textColourOnId, graph);
+        setColour(ComboBox::backgroundColourId, face);
+        setColour(ComboBox::outlineColourId, line);
+        setColour(ComboBox::textColourId, fg);
+        setColour(Label::textColourId, fg);
+        setColour(PopupMenu::backgroundColourId, face);
+        setColour(PopupMenu::textColourId, fg);
+        setColour(PopupMenu::highlightedBackgroundColourId, line);
+    }
+    Font getTextButtonFont(TextButton&, int) override { return Font(FontOptions(13.8f)); }
+    void drawButtonBackground(Graphics& g, Button& b, const Colour&, bool over, bool down) override {
+        const auto area = b.getLocalBounds().toFloat().reduced(0.5f);
+        const bool active = b.getToggleState() || b.getProperties().getWithDefault("primary", false);
+        auto col = active ? mint : face;
+        if (down) col = col.darker(.18f);
+        else if(over) col = col.brighter(.12f);
+        g.setColour(col.withMultipliedAlpha(b.isEnabled() ? 1.f : .42f));
+        g.fillRoundedRectangle(area, 5.f);
+        g.setColour((active ? mint : line).withMultipliedAlpha(b.isEnabled() ? 1.f : .5f));
+        g.drawRoundedRectangle(area, 5.f, 1.f);
+    }
+};
+
+class Wave final : public Component {
+public:
+    const Source* source{};
+    uint64_t a{}, b{};
+    double cursor{-1};
+    bool locked{};
+    int channel{};
+    std::function<void(float,float)> choose;
+    std::function<void(float)> seek;
+    void paint(Graphics& g) override {
+        const auto r = graphBounds();
+        g.fillAll(graph);
+        g.setColour(line);
+        g.drawRect(getLocalBounds(), 1);
+        g.drawHorizontalLine(r.getY(), 0.f, static_cast<float>(getWidth()));
+        g.drawHorizontalLine(r.getBottom(), 0.f, static_cast<float>(getWidth()));
+        if (!source) {
+            g.setColour(fg);
+            g.setFont(17.f);
+            g.drawText(tr("拖入 WAV，或点左上角打开"), r.reduced(12), Justification::centred);
+            return;
+        }
+        if (channel < 0) {
+            g.setColour(fg); g.setFont(16.f);
+            g.drawText(tr("立体声 WAV：先在左侧明确选择左或右声道"), r.reduced(12), Justification::centred);
+            return;
+        }
+        g.setFont(12.f);
+        const auto& peaks = source->peaks[static_cast<size_t>(channel)];
+        const auto total = source->info.totalFrames;
+        const auto duration = static_cast<double>(total) / source->info.sampleRate;
+        for (int i = 0; i <= 8; ++i) {
+            const float fraction = i / 8.f;
+            const float x = static_cast<float>(r.getX()) + r.getWidth() * fraction;
+            g.setColour(line.withAlpha(.42f));
+            g.drawVerticalLine(static_cast<int>(x), static_cast<float>(r.getY()), static_cast<float>(r.getBottom()));
+            if (i < 8) {
+                g.setColour(muted);
+                g.drawText(timeAt(duration * fraction).upToFirstOccurrenceOf(".", false, false),
+                           static_cast<int>(x) + 3, 3, 50, 17, Justification::centredLeft);
+            }
+        }
+        if (total == 0) return;
+        const auto from = drag ? std::min(anchor, edge) : static_cast<float>(static_cast<double>(a) / total);
+        const auto to = drag ? std::max(anchor, edge) : static_cast<float>(static_cast<double>(b) / total);
+        auto left = r.getX() + from * r.getWidth();
+        auto right = r.getX() + to * r.getWidth();
+        g.setColour(mint.withAlpha(.12f));
+        g.fillRect(left, static_cast<float>(r.getY()), right - left, static_cast<float>(r.getHeight()));
+        g.setColour(line.withAlpha(.7f));
+        g.drawHorizontalLine(r.getCentreY(), static_cast<float>(r.getX()), static_cast<float>(r.getRight()));
+        g.setColour(mint.withAlpha(.93f));
+        for (int px = 0; px < r.getWidth(); ++px) {
+            const auto idx = static_cast<size_t>(px) * peaks.size() / static_cast<size_t>(r.getWidth());
+            const auto mag = peaks[idx] * r.getHeight() * .47f;
+            g.drawVerticalLine(r.getX() + px, r.getCentreY() - mag, r.getCentreY() + mag + .5f);
+        }
+        g.setColour(mint.withAlpha(.82f));
+        for (auto x : {left, right}) {
+            g.drawVerticalLine(static_cast<int>(x), static_cast<float>(r.getY()), static_cast<float>(r.getBottom()));
+            g.fillRoundedRectangle(x - 2.5f, static_cast<float>(r.getBottom()) - 9.f, 5.f, 9.f, 2.f);
+        }
+        if (cursor >= 0 && cursor <= 1) {
+            const auto x = static_cast<float>(r.getX() + cursor * r.getWidth());
+            g.setColour(mint);
+            g.drawVerticalLine(static_cast<int>(x), 20.f, static_cast<float>(r.getBottom()));
+            Path pointer; pointer.addTriangle(x - 5.f, 20.f, x + 5.f, 20.f, x, 28.f);
+            g.fillPath(pointer);
+        }
+        g.setColour(muted);
+        g.drawText(tr("拖拉选区  •  最长 30 秒  •  点击选区内定位"), r.getX() + 7, r.getBottom() + 3,
+                   r.getWidth() - 12, 20, Justification::centredLeft);
+    }
+    void mouseDown(const MouseEvent& e) override {
+        if (!source || locked || !graphBounds().contains(e.getPosition())) return;
+        anchor = edge = xAt(e.x); armed = true;
+    }
+    void mouseDrag(const MouseEvent& e) override {
+        if (!armed || locked) return;
+        edge = xAt(e.x);
+        drag = e.getDistanceFromDragStart() > 3;
+        repaint();
+    }
+    void mouseUp(const MouseEvent&) override {
+        if (!armed) return;
+        armed = false;
+        if (drag && !locked && choose) choose(std::min(anchor, edge), std::max(anchor, edge));
+        else if (!locked && seek) seek(anchor);
+        drag = false;
+        repaint();
+    }
+private:
+    Rectangle<int> graphBounds() const { return getLocalBounds().reduced(8, 0).withTrimmedTop(27).withTrimmedBottom(26); }
+    float xAt(int x) const {
+        auto r = graphBounds();
+        return jlimit(0.f, 1.f, static_cast<float>(x - r.getX()) / std::max(1, r.getWidth()));
+    }
+    bool drag{}, armed{};
+    float anchor{}, edge{};
+};
+
+class Workbench final : public Component, public FileDragAndDropTarget, private Timer {
+public:
+    Workbench() {
+        setLookAndFeel(&theme);
+        for (auto* c : std::array<Component*, 26>{&open, &openRoom, &clearRoom, &pickOutput, &analyze,
+                 &cancel, &exportFolder, &refresh, &play, &stop, &loop, &reveal, &noVote, &goal, &devices,
+                 &name, &dryLine, &roomLine, &rate, &duration, &diag, &status, &clock, &wave, &tab, &channel})
+            addAndMakeVisible(*c);
+        for (size_t i = 0; i < buttons.size(); ++i) {
+            auto& button = buttons[i];
+            addAndMakeVisible(button);
+            button.setButtonText(String::charToString(static_cast<juce_wchar>('A' + i)));
+            button.onClick = [this,i] { selectLane(i); };
+        }
+        tab.setToggleState(true, dontSendNotification);
+        tab.setWantsKeyboardFocus(false);
+        analyze.getProperties().set("primary", true);
+        analyze.setColour(TextButton::textColourOffId, graph);
+        for (auto* l : {&rate, &duration, &roomLine, &status}) l->setColour(Label::textColourId, muted);
+        diag.setMultiLine(true);
+        diag.setReadOnly(true);
+        diag.setScrollbarsShown(true);
+        diag.setColour(TextEditor::backgroundColourId, face);
+        diag.setColour(TextEditor::textColourId, fg);
+        diag.setColour(TextEditor::outlineColourId, line);
+        diag.setFont(Font(FontOptions(13.5f)));
+        status.setMinimumHorizontalScale(.8f);
+        clock.setFont(Font(FontOptions(17.5f)));
+        dryLine.setFont(Font(FontOptions(13.5f)));
+        goal.addItem(tr("自然"), 1); goal.addItem(tr("清晰"), 2); goal.addItem(tr("温暖"), 3);
+        goal.setSelectedId(1, dontSendNotification);
+        goal.onChange = [this] { invalidate(); statusText(tr("目标已更改，需重新生成盲听。")); update(); };
+        channel.addItem(tr("左声道"), 1); channel.addItem(tr("右声道"), 2);
+        channel.setTextWhenNothingSelected(tr("选择声道…"));
+        channel.onChange = [this] { invalidate(); statusText(tr("已切换声道，请生成新的盲听。")); update(); };
+        open.onClick = [this] { pick(false, false); };
+        openRoom.onClick = [this] { pick(true, false); };
+        clearRoom.onClick = [this] { room = File(); invalidate(); update(); };
+        pickOutput.onClick = [this] { pick(false, true); };
+        analyze.onClick = [this] { startRun(); };
+        cancel.onClick = [this] { worker.request_stop(); cancel.setEnabled(false); statusText(tr("正在取消…")); };
+        refresh.onClick = [this] { enumerate(); };
+        devices.onChange = [this] { stopOutput(); update(); };
+        play.onClick = [this] { playPause(); };
+        stop.onClick = [this] { output.player.setPlaying(false); output.player.seek(0); pendingSeek = 0; };
+        loop.setClickingTogglesState(true);
+        loop.onClick = [this] { output.player.setLooping(loop.getToggleState()); };
+        reveal.onClick = [this] { revealSession(false); };
+        noVote.onClick = [this] { revealSession(true); };
+        exportFolder.onClick = [this] {
+            if (!busy && exported.isDirectory()) exported.getChildFile("selected.wav").revealToUser();
+            else if (!busy && chosen && !chooser) pickExport();
+            else if (!busy && !clipsReady && session.isDirectory())
+                session.getChildFile("analysis.json").revealToUser();
+        };
+        wave.choose = [this](float l, float r) { changeRange(l, r); };
+        wave.seek = [this](float at) {
+            if (!source || !clipsReady || end <= start) return;
+            const auto n = static_cast<uint64_t>(std::round(at * source->info.totalFrames));
+            pendingSeek = static_cast<size_t>(std::clamp(n, start, end - 1) - start);
+            if (output.opened()) output.player.seek(pendingSeek);
+        };
+        devices.setTextWhenNothingSelected(tr("选择输出…"));
+        devices.setTextWhenNoChoicesAvailable(tr("没有可用输出"));
+        update();
+        startTimerHz(15);
+    }
+    ~Workbench() override {
+        worker.request_stop();
+        if (worker.joinable()) worker.join();
+        stopOutput();
+        setLookAndFeel(nullptr);
+    }
+
+    bool isInterestedInFileDrag(const StringArray& f) override {
+        return !busy && f.size() == 1 && File(f[0]).hasFileExtension("wav");
+    }
+    void filesDropped(const StringArray& f, int, int) override {
+        if (isInterestedInFileDrag(f)) load(File(f[0]));
+    }
+    void paint(Graphics& g) override {
+        g.fillAll(bg);
+        g.setColour(face);
+        g.fillRect(getLocalBounds().removeFromTop(52));
+        g.fillRect(getLocalBounds().removeFromBottom(64));
+        g.setColour(line);
+        g.drawHorizontalLine(51, 0.f, static_cast<float>(getWidth()));
+        g.drawHorizontalLine(getHeight() - 64, 0.f, static_cast<float>(getWidth()));
+        g.drawVerticalLine(188, 52.f, static_cast<float>(getHeight() - 64));
+        g.drawVerticalLine(getWidth() - 252, 52.f, static_cast<float>(getHeight() - 64));
+        g.setColour(muted);
+        g.setFont(12.f);
+        g.drawText(tr("文件"), 12, 62, 80, 19, Justification::centredLeft);
+        g.drawText(tr("诊断"), getWidth() - 238, 62, 80, 19, Justification::centredLeft);
+    }
+    void resized() override {
+        auto r = getLocalBounds();
+        auto toolbar = r.removeFromTop(52).reduced(10, 8);
+        open.setBounds(toolbar.removeFromLeft(78));
+        toolbar.removeFromLeft(8); name.setBounds(toolbar.removeFromLeft(std::min(260, getWidth() / 5)));
+        rate.setBounds(toolbar.removeFromLeft(80));
+        exportFolder.setBounds(toolbar.removeFromRight(88));
+        toolbar.removeFromRight(7);
+        pickOutput.setBounds(toolbar.removeFromRight(92));
+        tab.setBounds(getWidth()/2 - 42, 8, 84, 36);
+        auto footer = r.removeFromBottom(64).reduced(10, 10);
+        stop.setBounds(footer.removeFromLeft(44).reduced(2, 3));
+        play.setBounds(footer.removeFromLeft(62).reduced(2, 3));
+        loop.setBounds(footer.removeFromLeft(54).reduced(2, 3));
+        clock.setBounds(footer.removeFromLeft(112).reduced(5, 0));
+        reveal.setBounds(footer.removeFromRight(130).reduced(2, 3));
+        noVote.setBounds(footer.removeFromRight(72).reduced(2, 3));
+        for (int i = 3; i >= 0; --i) buttons[static_cast<size_t>(i)].setBounds(footer.removeFromRight(47).reduced(3, 3));
+        status.setBounds(footer.reduced(6, 0));
+        auto left = r.removeFromLeft(188).reduced(10, 10);
+        left.removeFromTop(25);
+        dryLine.setBounds(left.removeFromTop(31));
+        roomLine.setBounds(left.removeFromTop(30));
+        auto roomControls = left.removeFromTop(33);
+        openRoom.setBounds(roomControls.removeFromLeft(114).reduced(0, 2));
+        clearRoom.setBounds(roomControls.reduced(4, 2));
+        channel.setBounds(left.removeFromTop(35).reduced(0, 2));
+        refresh.setBounds(left.removeFromBottom(26).reduced(0, 1));
+        devices.setBounds(left.removeFromBottom(33).reduced(0, 2));
+        auto right = r.removeFromRight(252).reduced(11, 10);
+        right.removeFromTop(25);
+        auto actions = right.removeFromBottom(33);
+        goal.setBounds(actions.removeFromLeft(62).reduced(0, 2));
+        analyze.setBounds(actions.removeFromLeft(115).reduced(4, 2));
+        cancel.setBounds(actions.reduced(0, 2));
+        right.removeFromBottom(5);
+        diag.setBounds(right);
+        auto center = r.reduced(7, 9);
+        duration.setBounds(center.removeFromBottom(25));
+        wave.setBounds(center);
+    }
+
+    void load(const File& input);
+    void startRun();
+    void startExport(const File&);
+private:
+    void timerCallback() override {
+        if (output.deviceListStale() && devices.getNumItems() > 0) {
+            stopOutput(); devices.clear(dontSendNotification);
+            statusText(tr("输出列表已变化。请刷新并手动选择。"));
+        } else if (output.opened() && output.failed()) {
+            stopOutput(); devices.setSelectedId(0, dontSendNotification);
+            statusText(tr("输出已断开。请刷新并手动选择设备。"));
+        }
+        auto pos = pendingSeek;
+        if (output.opened()) pos = output.player.position();
+        if (source) {
+            clock.setText(timeAt(static_cast<double>(start + pos) / source->info.sampleRate), dontSendNotification);
+            wave.cursor = static_cast<double>(start + pos) / source->info.totalFrames;
+            wave.repaint();
+        }
+        const auto caption = output.player.isPlaying() ? tr("暂停") : tr("播放");
+        if (play.getButtonText() != caption) play.setButtonText(caption);
+    }
+    void enumerate() {
+        output.rescan();
+        devices.clear(dontSendNotification);
+        auto names = output.devices();
+        for (int i = 0; i < names.size(); ++i) devices.addItem(names[i], i + 1);
+        statusText(names.isEmpty() ? tr("未找到输出设备；仍可分析和导出。") : output.backend() + tr("：请选择输出。"));
+        update();
+    }
+    void stopOutput() { output.close(); pendingSeek = 0; }
+    void invalidate() {
+        stopOutput(); clipsReady.reset(); session = File(); exported = File(); diagnostics = var(); revealed = false; chosen.reset(); selected = 0;
+    }
+    void statusText(const String& s) { status.setText(s, dontSendNotification); }
+    void selectLane(size_t lane) {
+        if (!clipsReady || lane >= static_cast<size_t>(clipsReady->count)) return;
+        selected = lane;
+        if (output.opened()) output.player.select(lane);
+        update();
+    }
+    void playPause() {
+        if (!clipsReady) return;
+        if (devices.getSelectedId() <= 0) {
+            enumerate();
+            return;
+        }
+        if (!output.opened()) {
+            const auto error = output.open(devices.getText(), *clipsReady);
+            if (error.isNotEmpty()) {
+                devices.setSelectedId(0, dontSendNotification);
+                statusText(error); return;
+            }
+            output.player.select(selected);
+            output.player.setLooping(loop.getToggleState());
+            output.player.seek(pendingSeek);
+        }
+        if (!output.player.isPlaying() && output.player.position() >= static_cast<size_t>(clipsReady->length))
+            output.player.seek(0);
+        output.player.setPlaying(!output.player.isPlaying());
+    }
+    void pick(bool isRoom, bool isDir) {
+        if (busy || chooser) return;
+        chooser = std::make_unique<FileChooser>(isDir ? tr("选择用于创建新会话的文件夹") :
+                isRoom ? tr("选择环境声 WAV") : tr("选择干声 WAV"),
+                isDir ? parent : File(), isDir ? String{} : "*.wav");
+        chooser->launchAsync(FileBrowserComponent::openMode |
+             (isDir ? FileBrowserComponent::canSelectDirectories : FileBrowserComponent::canSelectFiles),
+             [safe = SafePointer<Workbench>(this), isRoom, isDir](const FileChooser& fc) {
+                if (!safe) return;
+                auto picked = fc.getResult();
+                // Defer destruction until the chooser has finished its callback.
+                MessageManager::callAsync([safe, picked, isRoom, isDir] {
+                    if (!safe) return;
+                    safe->chooser.reset();
+                    if (picked == File() || safe->busy) return;
+                    if (isDir) {
+                        if (picked.isDirectory()) {
+                            safe->parent = picked;
+                            safe->statusText(tr("新会话保存到：") + picked.getFileName()); safe->update();
+                        }
+                    } else if (isRoom) {
+                        if (!wav(picked) || picked == safe->dry) {
+                            safe->statusText(tr("请选择与干声不同的环境声 WAV。")); return;
+                        }
+                        safe->room = picked; safe->invalidate(); safe->statusText(tr("已添加环境声。")); safe->update();
+                    } else safe->load(picked);
+                });
+            });
+    }
+    void pickExport() {
+#if VOXGLEAM_DESKTOP_SMOKE
+        if (smokeParent.isDirectory()) { startExport(smokeParent); return; }
+#endif
+        chooser = std::make_unique<FileChooser>(tr("为所选版本选择一个新导出目录的保存位置"), parent, String{});
+        chooser->launchAsync(FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
+          [safe = SafePointer<Workbench>(this)](const FileChooser& fc) {
+            if (!safe) return;
+            auto picked = fc.getResult();
+            MessageManager::callAsync([safe, picked] {
+                if (!safe) return;
+                safe->chooser.reset();
+                if (picked.isDirectory()) safe->startExport(picked);
+            });
+          });
+    }
+    void changeRange(float l, float r) {
+        if (!source || busy) return;
+        const auto& i = source->info;
+        const auto first = std::min<uint64_t>(static_cast<uint64_t>(std::round(l * i.totalFrames)), i.totalFrames - 1);
+        const auto last = std::min({static_cast<uint64_t>(std::round(r * i.totalFrames)), i.totalFrames, first + static_cast<uint64_t>(i.sampleRate) * 30});
+        if (last <= first || last - first < std::min<uint64_t>(i.sampleRate / 2, i.totalFrames)) {
+            statusText(tr("选区至少需要半秒。")); return;
+        }
+        start = first; end = last; invalidate(); statusText(tr("选区已更新。")); update();
+    }
+    void revealSession(bool noPreference) {
+        if (busy || !clipsReady || revealed || !session.isDirectory()) return;
+        auto map = json(session.getChildFile("reveal.json"));
+        const auto* rows = map.getProperty("tracks", {}).getArray();
+        const auto levelInfo = json(session.getChildFile("levels.json"));
+        const auto id = map.getProperty("sessionId", {}).toString();
+        if (!rows || rows->size() != clipsReady->count || id.isEmpty() ||
+            id != levelInfo.getProperty("sessionId", {}).toString() ||
+            static_cast<int>(map.getProperty("schemaVersion", 0)) != 1) {
+            statusText(tr("揭晓文件无效，未显示参数。")); return;
+        }
+        String desc = noPreference ? tr("偏好：无") : tr("偏好：") + String::charToString(static_cast<juce_wchar>('A' + selected));
+        String pickedId;
+        int i = 0;
+        for (const auto& row : *rows) {
+            const String label = String::charToString(static_cast<juce_wchar>('A' + i++));
+            auto nameOfLane = row.getProperty("id", {}).toString();
+            if (row.getProperty("label", {}).toString() != label || nameOfLane.isEmpty() ||
+                !nameOfLane.containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") ||
+                nameOfLane.length() > 40) {
+                statusText(tr("揭晓文件不匹配，未显示参数。")); return;
+            }
+            if (static_cast<size_t>(i - 1) == selected) pickedId = nameOfLane;
+            const auto displayName = nameOfLane == "dry" ? tr("原声") : nameOfLane == "natural" ? tr("自然") :
+                                     nameOfLane == "clear" ? tr("清晰") : nameOfLane == "warm" ? tr("温暖") : tr("未知");
+            desc += "\n" + label + "  " + displayName;
+        }
+        if (!noPreference) {
+            auto params = preset(session, pickedId);
+            if (!params) {
+                statusText(tr("所选预设不存在或超出安全范围。")); return;
+            }
+            chosen = Choice{selected, pickedId, *params};
+        }
+        revealed = true; revealedText = desc;
+        statusText(tr("已揭晓。本次偏好不修改原文件。")); update();
+    }
+    void update();
+#if VOXGLEAM_DESKTOP_SMOKE
+public:
+    void smoke(File input, File outParent) { smokeParent = parent = outParent; autoRun = true; load(input); }
+private:
+    bool autoRun{};
+    File smokeParent;
+#endif
+    Theme theme;
+    TextButton open{tr("打开干声")}, openRoom{tr("加环境声")}, clearRoom{tr("×")}, pickOutput{tr("输出位置")},
+               analyze{tr("分析与盲听")}, cancel{tr("取消")}, exportFolder{tr("打开结果")},
+               refresh{tr("刷新输出设备")}, play{tr("播放")}, stop{tr("归零")}, loop{tr("循环")},
+               reveal{tr("选择并揭晓")}, noVote{tr("无偏好")}, tab{tr("分析")};
+    std::array<TextButton, 4> buttons;
+    ComboBox goal, devices, channel;
+    Label name, dryLine, roomLine, rate, duration, status, clock;
+    TextEditor diag;
+    Wave wave;
+    File dry, room, parent, session, exported;
+    std::optional<Source> source;
+    std::unique_ptr<ClipSet> clipsReady;
+    std::unique_ptr<FileChooser> chooser;
+    var diagnostics;
+    String revealedText;
+    struct Choice { size_t lane; String id; voxgleam::dsp::Params preset; };
+    std::optional<Choice> chosen;
+    uint64_t start{}, end{}, generation{};
+    size_t selected{}, pendingSeek{};
+    bool busy{}, revealed{};
+    Output output;
+    std::jthread worker;
+};
+
+void Workbench::update() {
+    const bool hasSource = source.has_value();
+    const bool ready = clipsReady != nullptr;
+    open.setEnabled(!busy); openRoom.setEnabled(!busy); clearRoom.setEnabled(!busy && room != File());
+    pickOutput.setEnabled(!busy); goal.setEnabled(!busy); cancel.setEnabled(busy);
+    const bool stereo = hasSource && source->info.channels == 2;
+    const bool channelReady = !stereo || channel.getSelectedId() > 0;
+    channel.setVisible(stereo); channel.setEnabled(stereo && !busy);
+    analyze.setEnabled(!busy && hasSource && channelReady && end > start);
+    wave.locked = busy || !channelReady;
+    wave.channel = channelReady ? (stereo ? channel.getSelectedId() - 1 : 0) : -1;
+    play.setEnabled(ready); stop.setEnabled(ready); loop.setEnabled(ready);
+    reveal.setEnabled(!busy && ready && !revealed); noVote.setEnabled(!busy && ready && !revealed);
+    exportFolder.setButtonText(exported.isDirectory() ? tr("打开导出") : chosen || ready ? tr("导出所选") : tr("打开诊断"));
+    exportFolder.setEnabled(!busy && session.isDirectory() && (chosen.has_value() || !ready));
+    for (size_t i = 0; i < buttons.size(); ++i) {
+        buttons[i].setEnabled(ready && i < static_cast<size_t>(clipsReady->count));
+        buttons[i].setToggleState(ready && i == selected, dontSendNotification);
+        const auto label = String::charToString(static_cast<juce_wchar>('A' + i));
+        buttons[i].setButtonText(chosen && chosen->lane == i ? label + " *" : label);
+    }
+    name.setText(dry != File() ? dry.getFileName() : tr("未打开文件"), dontSendNotification);
+    dryLine.setText(tr("干声  ") + (dry == File() ? tr("未选") : dry.getFileName()), dontSendNotification);
+    roomLine.setText(tr("环境  ") + (room == File() ? tr("未选") : room.getFileName()), dontSendNotification);
+    if (hasSource) {
+        rate.setText(String(source->info.sampleRate / 1000.0, 1) + " kHz", dontSendNotification);
+        auto t = [this](uint64_t frame) { return timeAt(static_cast<double>(frame) / source->info.sampleRate); };
+        duration.setText(tr("选区  ") + t(start) + "  –  " + t(end) + "   /   " + t(source->info.totalFrames), dontSendNotification);
+    } else {
+        rate.setText({}, dontSendNotification); duration.setText({}, dontSendNotification);
+        clock.setText("00:00.000", dontSendNotification);
+    }
+    String info;
+    if (diagnostics.isObject()) {
+        const auto peak = static_cast<double>(diagnostics.getProperty("samplePeakLinear", 0.));
+        info = tr("峰值  ") + (peak > 0. && std::isfinite(peak) ? String(20. * std::log10(peak), 1) + " dBFS" : tr("未测"));
+        info += "\n" + tr("底噪  ") + value(diagnostics, "noiseFloorDbfs", "dBFS");
+        info += "\n" + tr("有效发声  ") + value(diagnostics, "voicedSec", "s");
+        info += "\n" + tr("齿音事件  ") + value(diagnostics, "sibilantEvents", "", 0);
+        if (const auto* warnings = diagnostics.getProperty("warnings", {}).getArray()) {
+            for (const auto& w : *warnings) {
+                const auto code = w.toString();
+                if (code == "NO_ROOM_SAMPLE") continue;
+                if (code == "ROOM_UNRELIABLE") info += "\n" + tr("环境段不够稳定，底噪未测。");
+                else if (code == "NEAR_FULL_SCALE") info += "\n" + tr("峰值接近满刻度。");
+                else if (code == "SUSPECT_CLIPPING") info += "\n" + tr("检测到可能削波。");
+                else if (code == "RECORD_AGAIN_CLIPPING") info += "\n" + tr("削波过重，建议重录。");
+                else if (code == "NO_RELIABLE_VOICING") info += "\n" + tr("有效发声不足。");
+                else if (code == "TOO_SHORT") info += "\n" + tr("有效声音不足 8 秒，请扩大选区。");
+                else if (code == "SUSTAINED_TONE") info += "\n" + tr("片段太像持续单音，建议选另一段。");
+                else info += "\n" + code;
+            }
+        }
+        if (const auto* events = diagnostics.getProperty("events", {}).getArray()) {
+            int n = 0;
+            for (const auto& e : *events) {
+                if (n >= 8) break;
+                const auto tag = e.getProperty("tag", {}).toString();
+                if (tag != "flat_top" && tag != "high_unvoiced_contrast") continue;
+                ++n;
+                const auto origin = source ? static_cast<double>(start) / source->info.sampleRate : 0.;
+                const auto stamp = timeAt(origin + static_cast<double>(e.getProperty("startSec", 0.)));
+                info += "\n" + stamp + "  " + (tag == "flat_top" ? tr("削波候选") : tr("齿音候选"));
+            }
+        }
+        if (revealed) info += "\n\n" + revealedText;
+        else if (ready) info += "\n\n" + tr("先听 A–D，再选偏好或无偏好。");
+    } else {
+        info = busy ? tr("正在处理，结果将显示在此。") : tr("打开干声后，拖拉选区，再生成等响盲听。\n\n仅处理本地音频。不访问麦克风。");
+    }
+    diag.setText(info, false);
+    wave.source = hasSource ? &source.value() : nullptr;
+    wave.a = start; wave.b = end; wave.cursor = hasSource ? static_cast<double>(start) / source->info.totalFrames : -1.0;
+    wave.repaint();
+}
+
+void Workbench::load(const File& input) {
+    if (busy || !wav(input)) { statusText(tr("请选择可读取的 WAV 文件。")); return; }
+    if (worker.joinable()) worker.join();
+    stopOutput(); invalidate(); source.reset(); start = end = 0;
+    dry = input; channel.setSelectedId(0, dontSendNotification); if (room == dry) room = File();
+    const auto gen = ++generation;
+    busy = true; statusText(tr("读取波形…")); update();
+    worker = std::jthread([safe = SafePointer<Workbench>(this), gen, input](std::stop_token token) {
+        auto result = std::make_shared<Source>();
+        String error;
+        try { *result = scan(input, token); }
+        catch (const std::exception& e) { error = String::fromUTF8(e.what()); }
+        const bool cancelled = token.stop_requested();
+        MessageManager::callAsync([safe, gen, result, error, cancelled] {
+            if (!safe || safe->generation != gen) return;
+            safe->busy = false;
+            if (cancelled || error.isNotEmpty()) {
+                safe->dry = File();
+                safe->statusText(cancelled ? tr("已取消打开。") : error);
+            } else {
+                safe->source = *result;
+                safe->end = std::min<uint64_t>(result->info.totalFrames, result->info.sampleRate * 30ULL);
+                safe->statusText(tr("已打开。拖拉波形可调整选区。"));
+            }
+            safe->update();
+#if VOXGLEAM_DESKTOP_SMOKE
+            if (safe->autoRun) {
+                safe->autoRun = false;
+                if (safe->source) safe->startRun();
+            }
+#endif
+        });
+    });
+}
+
+void Workbench::startRun() {
+    if (busy || !source || end <= start) return;
+    if (source->info.channels == 2 && channel.getSelectedId() == 0) {
+        statusText(tr("请先选择左或右声道。")); return;
+    }
+    if (!parent.isDirectory()) { pick(false, true); statusText(tr("请选择新会话保存在哪个文件夹。")); return; }
+    if (worker.joinable()) worker.join();
+    invalidate();
+    const auto dest = parent.getChildFile("VoxGleam-" + Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") +
+                       "-" + Uuid().toString().substring(0, 8));
+    api::Request req;
+    req.input = nativePath(dry);
+    if (room != File()) req.room = nativePath(room);
+    req.output = nativePath(dest);
+    req.goal = goal.getSelectedId() == 2 ? "clarity" : goal.getSelectedId() == 3 ? "warmth" : "natural";
+    req.range = api::SampleRange{start, end - start};
+    req.expectedRevision = source->info.revision;
+    if (source->info.channels == 2) req.channel = static_cast<unsigned>(channel.getSelectedId() - 1);
+    const auto gen = ++generation;
+    busy = true; statusText(tr("分析并生成等响盲听…")); update();
+    struct Result { api::Status code{api::Status::failed}; String msg; File folder; var report; std::unique_ptr<ClipSet> audio; };
+    worker = std::jthread([safe = SafePointer<Workbench>(this), req = std::move(req), gen, dest](std::stop_token token) {
+        auto result = std::make_shared<Result>();
+        try {
+            const auto run = api::execute(req, token);
+            result->code = run.status; result->msg = String::fromUTF8(run.message.c_str());
+            if (!token.stop_requested() && !run.session.empty() &&
+                (run.status == api::Status::success || run.status == api::Status::unsuitable)) {
+                result->folder = asFile(run.session);
+                if (result->folder != dest || result->folder.isSymbolicLink())
+                    throw std::runtime_error("Unexpected output directory");
+                result->report = json(result->folder.getChildFile("analysis.json"));
+                if (run.status == api::Status::success) result->audio = clips(result->folder, token);
+            }
+        } catch (const std::exception& e) {
+            result->code = api::Status::failed;
+            result->msg = String::fromUTF8(e.what());
+        }
+        const bool cancelled = token.stop_requested();
+        MessageManager::callAsync([safe, gen, result, cancelled] {
+            if (!safe || safe->generation != gen) return;
+            safe->busy = false;
+            if (cancelled || result->code == api::Status::cancelled) {
+                auto text = tr("已取消，未显示旧结果。");
+                if (result->folder.isDirectory()) text = tr("在生成后取消；已保存的会话未删除。");
+                safe->statusText(text);
+            } else if (result->code == api::Status::success && result->audio) {
+                safe->session = result->folder;
+                safe->diagnostics = result->report;
+                safe->clipsReady = std::move(result->audio);
+                safe->statusText(tr("盲听就绪。选择输出后播放。"));
+            } else if (result->code == api::Status::unsuitable) {
+                safe->session = result->folder;
+                safe->diagnostics = result->report;
+                safe->statusText(tr("没有可用自动预设。请看诊断或重录。"));
+            } else safe->statusText(result->msg.isEmpty() ? tr("无法生成盲听。") : result->msg);
+            safe->update();
+        });
+    });
+}
+
+void Workbench::startExport(const File& destParent) {
+    if (busy || !chosen || !source || !destParent.isDirectory()) return;
+    if (source->info.channels == 2 && !channel.getSelectedId()) return;
+    if (worker.joinable()) worker.join();
+    stopOutput();
+    auto selectedDir = destParent.getChildFile("VoxGleam-Export-" + Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") +
+                                               "-" + Uuid().toString().substring(0, 8));
+    api::ChoiceExport request;
+    request.input = nativePath(dry);
+    request.output = nativePath(selectedDir);
+    request.range = api::SampleRange{start, end - start};
+    request.expectedRevision = source->info.revision;
+    request.choiceId = chosen->id.toStdString();
+    request.preset = chosen->preset;
+    if (source->info.channels == 2) request.channel = static_cast<unsigned>(channel.getSelectedId() - 1);
+    const auto gen = ++generation;
+    busy = true; statusText(tr("正在从原始选区重新渲染所选版本…")); update();
+    worker = std::jthread([safe = SafePointer<Workbench>(this), gen, request = std::move(request), selectedDir](std::stop_token token) {
+        const auto outcome = api::exportChoice(request, token);
+        const bool cancelled = token.stop_requested();
+        MessageManager::callAsync([safe, gen, outcome, selectedDir, cancelled] {
+            if (!safe || safe->generation != gen) return;
+            safe->busy = false;
+            if (outcome.status == api::Status::success) {
+                safe->statusText(tr("已导出：") + selectedDir.getFileName());
+                safe->exported = selectedDir;
+            } else if (cancelled || outcome.status == api::Status::cancelled) {
+                safe->statusText(tr("已取消导出。"));
+            } else {
+                safe->statusText(String::fromUTF8(outcome.message.c_str()));
+            }
+            safe->update();
+        });
+    });
+}
+
+class MainWindow final : public DocumentWindow {
+public:
+    MainWindow() : DocumentWindow("VoxGleam", bg, DocumentWindow::allButtons) {
+        setUsingNativeTitleBar(true);
+        setContentOwned(new Workbench, false);
+        setResizable(true, true);
+        setResizeLimits(880, 490, 1920, 1280);
+        centreWithSize(1150, 700);
+        setVisible(true);
+    }
+    Workbench& workbench() const { return *static_cast<Workbench*>(getContentComponent()); }
+    void closeButtonPressed() override { JUCEApplication::getInstance()->systemRequestedQuit(); }
+};
+
+class App final : public JUCEApplication {
+public:
+    const String getApplicationName() override { return "VoxGleam"; }
+    const String getApplicationVersion() override { return "0.1.0"; }
+    void initialise(const String&) override {
+        window = std::make_unique<MainWindow>();
+        const auto args = getCommandLineParameterArray();
+        const auto cwd = File::getCurrentWorkingDirectory();
+#if VOXGLEAM_DESKTOP_SMOKE
+        if (args.size() == 3 && args[0] == "--smoke") {
+            window->workbench().smoke(cwd.getChildFile(args[1]), cwd.getChildFile(args[2]));
+            return;
+        }
+#endif
+        if (args.size() == 1) window->workbench().load(cwd.getChildFile(args[0]));
+    }
+    void shutdown() override { window.reset(); }
+private:
+    std::unique_ptr<MainWindow> window;
+};
+}
+START_JUCE_APPLICATION(desktop::App)

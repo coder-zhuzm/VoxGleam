@@ -8,3 +8,8 @@ CMakeUserPresets.json
 
 /examples/input.wav
 /examples/synthetic-run/
+
+/VoxGleam-*/
+
+__pycache__/
+*.pyc
