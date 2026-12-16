@@ -1,4 +1,4 @@
-# VoxGleam 独立桌面工作台 · D2
+# VoxGleam · 声择：独立桌面工作台 · D2
 
 这是双击运行的原生 JUCE 桌面应用，不是 WebView、CLI 包装器或 Studio One 插件。Studio One VST3 仍单独构建和使用。
 
