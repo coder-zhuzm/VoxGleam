@@ -1,0 +1,28 @@
+name: macOS 27 read-only rack probe
+on:
+  push:
+    branches: [macos27-arm64-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: ${{ toJSON(github.event.repository.private) == 'false' }}
+    runs-on: xcode-27
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Native Apple Silicon Core Audio inventory (no streams)
+        run: |
+          set -euo pipefail
+          [[ "$(sw_vers -productVersion)" == 27.* ]]
+          [[ "$(uname -m)" == arm64 ]]
+          cmake -S . -B "$RUNNER_TEMP/vg-probe" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DBUILD_TESTING=ON -DVOXGLEAM_TEST_OFFLINE=OFF -DVOXGLEAM_BUILD_RACK_PROBE=ON
+          cmake --build "$RUNNER_TEMP/vg-probe" --target voxgleam-rack-probe vg_rack_mixer vg_rack_route vg_rack_gate vg_rack_engine --parallel 2
+          [[ "$(lipo -archs "$RUNNER_TEMP/vg-probe/voxgleam-rack-probe")" == arm64 ]]
+          ctest --test-dir "$RUNNER_TEMP/vg-probe" --output-on-failure --no-tests=error -R '^vg_rack_'
+          "$RUNNER_TEMP/vg-probe/voxgleam-rack-probe"
