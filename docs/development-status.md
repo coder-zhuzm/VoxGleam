@@ -30,3 +30,9 @@
 - [桌面工程验收](acceptance/D2-project.md) · [macOS 27 验收](acceptance/D3-macos27-arm64.md) · [Windows CI 验收](acceptance/D3a-windows-cleanroom.md) · [VST3 验收](acceptance/VG-05a.md) · [Windows／Studio One 实机清单](windows-smoke.zh-CN.md)
 - 没有录音也可按[构建手册](developer-guide.zh-CN.md)用 `examples/make_demo.py` 生成合成输入，再用 CLI 生成本地会话；[浏览器本地试听](local-audition.md)与[产品官网](https://coder-zhuzm.github.io/VoxGleam/)是两个独立页面。[静态站源码](../site/index.html) · [产品页发布说明](publish-product-page.md)
 - 已构建后，维护者可分别运行 `ctest --test-dir build --output-on-failure` 与 `node --test tests/viewer/manifest.test.cjs`；这里不新增 CI 或部署步骤。
+
+## 2026-12-17 · 工程重开与离线录音恢复引导
+
+- 同一工作台内重新打开相同工程，保留选区、A/B 和当前位置。切换前有未保存保护，取消或保存副本失败不会切走。Linux 的 Workbench 合成夹具实跑；[Windows x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49845857497/job/153591530593)、[macOS 27 arm64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49854180780/job/153621336248) 实跑原生工程保存／重开及 11 个拒绝场景，不等于系统对话框点击或跨进程单实例验收。
+- `scripts/recording/recover_take.py guided` 为明确选定且已停止的检查点目录展示可恢复时长和音轨，只有人工确认才写部分副本，不覆盖原件。Linux 与 macOS 各 11/11；Windows 定向项内 6 项通过、其余 5 项因平台条件跳过。不是桌面恢复功能，也不保证断电、真声卡或正在写入的录音。
+- Mac 的正式复测等待测试程序输出完整状态行，避免把半行当成工程失败；不改变产品行为。双端覆盖来自分别的定向运行，不是旧全量复跑。

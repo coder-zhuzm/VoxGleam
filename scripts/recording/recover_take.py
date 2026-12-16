@@ -220,16 +220,24 @@ def inspect(stage):
     return stage, result, observations, stems
 
 
+def recovery_destination(stage, output):
+    require(output.name.endswith("-recovered"), "new_output_requires_recovered_suffix")
+    destination = directory(output.parent) / output.name
+    require(destination != stage and stage not in destination.parents and destination not in stage.parents,
+            "output_overlaps_source")
+    try:
+        destination.lstat()
+    except FileNotFoundError:
+        return destination
+    raise Refused("recovery_output_already_exists")
+
+
 def recover(args):
     require(args.writer_stopped, "explicit_writer_stopped_confirmation_required")
     stage, report, states, stems = inspect(args.stage)
     require(re.fullmatch(SHA, args.confirm_review_sha256) and
             args.confirm_review_sha256 == report["reviewSHA256"], "review_not_confirmed_or_source_changed")
-    require(args.output.name.endswith("-recovered"), "new_output_requires_recovered_suffix")
-    parent = directory(args.output.parent)
-    destination = parent / args.output.name
-    require(destination != stage and stage not in destination.parents and destination not in stage.parents,
-            "output_overlaps_source")
+    destination = recovery_destination(stage, args.output)
     try:
         destination.mkdir(mode=0o700)  # Exclusive even for an existing empty directory.
     except FileExistsError:
@@ -267,24 +275,106 @@ def recover(args):
     return completion
 
 
+GUIDE_ERRORS = {
+    "interactive_terminal_required": "引导模式需要可查看预览并手动输入的终端。管道或重定向不会触发导出。",
+    "recovery_path_required": "必须明确填写目录；没有选择默认目录。",
+    "not_a_voxgleam_take_stage": "请选择原命名的 VoxGleam 中断目录（.voxgleam-take-…）。普通 WAV 和正式录音目录不适用。",
+    "no_complete_checkpoint": "没有已完成的检查点，不能推算或拼接恢复。",
+    "new_output_requires_recovered_suffix": "目标名称必须以 -recovered 结尾。",
+    "recovery_output_already_exists": "这个目标已存在，不会覆盖。请选另一个新目录名。",
+    "output_overlaps_source": "请选择中断目录之外的目标，不要写在源目录里。",
+    "review_not_confirmed_or_source_changed": "源在预览后发生变化，已拒绝导出。停写并冻结后重新查看。",
+    "source_changed_during_copy": "复制期间源发生变化，未完成恢复。",
+    "linked_entry": "请选择实际本地路径；恢复不跟随链接或系统路径别名。",
+    "unreadable_or_invalid_take": "无法读取或写入所选位置。检查目录和权限后重试。",
+    "recovery_permission_denied": "所选位置没有所需的读写权限。请保留源目录，另选可写的新目标。",
+}
+TRACK_LABEL = {"raw.wav": "原始干声", "dry.wav": "对齐干声", "wet.wav": "湿声", "mix.wav": "混音"}
+GUIDE_CONFIRM = "EXPORT"
+
+
+def chosen_path(value, prompt):
+    raw = input(prompt) if value is None else value
+    require(raw.strip(), "recovery_path_required")
+    return Path(raw)
+
+
+def guided(args):
+    require(sys.stdin.isatty() and sys.stdout.isatty(), "interactive_terminal_required")
+    print("VoxGleam · 中断录音恢复（离线）")
+    print("仅限已停止且保留正式检查点的中断录音。不查找目录，也不修复普通 WAV。")
+    try:
+        requested = chosen_path(args.stage, "中断目录路径（保留 .voxgleam-take-… 原名）：")
+        print("正在只读校验所选目录…", flush=True)
+        stage, report, _, _ = inspect(requested)
+        output = chosen_path(args.output, "新目标目录路径（以 -recovered 结尾、父目录已存在）：")
+        destination = recovery_destination(stage, output)
+        rate, first, frames = report["rate"], report["firstFrame"], report["checkpointFrames"]
+        seconds, micros = divmod(frames * 1000000 // rate, 1000000)
+        print(f"来源：{str(stage)!r}\n另存到：{str(destination)!r}")
+        print(f"可恢复时长：{seconds}.{micros:06d} 秒 · {frames} 帧 · {rate} Hz · {report['bits']}-bit PCM")
+        print(f"覆盖源帧 [{first}, {first + frames})，不包含结束帧；将另存以下音轨：")
+        for stem in report["stems"]:
+            name = stem["name"]
+            channels = "单声道" if stem["channels"] == 1 else "立体声"
+            print(f"  {name} · {TRACK_LABEL[name]} · {channels}")
+        if report["ignoredPendingCheckpoint"]:
+            print("未提交的检查点已忽略。")
+        print("仅恢复部分副本：不包含正式检查点之后的录音，不代表完整。不会修改源或覆盖目标。")
+        print("只有在你已确认录音和写入完全停止、同意另存上述部分副本时，才输入 EXPORT。")
+        if input("确认 [EXPORT；回车或其他输入取消]：") != GUIDE_CONFIRM:
+            print("已取消，未创建副本。")
+            return 0
+    except (EOFError, KeyboardInterrupt):
+        print("\n已取消，未创建副本。")
+        return 0
+
+    # Only the real terminal confirmation grants the existing recover call
+    # its stop attestation and the exact read-only review digest. It rechecks
+    # the stage/destination; changes while awaiting consent do not export.
+    try:
+        completed = recover(argparse.Namespace(stage=stage, output=destination,
+                            writer_stopped=True, confirm_review_sha256=report["reviewSHA256"]))
+    except KeyboardInterrupt:
+        print("\n导出已中断。没有 RECOVERED-PARTIAL.json 的目标不算恢复成功。", file=sys.stderr)
+        return 1
+    except (Refused, OSError, ValueError, RuntimeError):
+        print("没有 RECOVERED-PARTIAL.json 的目标不算恢复成功；不会自动清理。", file=sys.stderr)
+        raise
+    require(completed["status"] == "recovered_partial_copy", "unreadable_or_invalid_take")
+    print(f"已另存部分副本：{str(destination)!r}。请保留 {MARKER}。")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
     first, second = sub.add_parser("inspect"), sub.add_parser("recover")
     for item in (first, second):
         item.add_argument("--stage", required=True, type=Path)
+    guide = sub.add_parser("guided", help="交互式查看与另存中断录音的部分副本")
+    guide.add_argument("--stage", help="已停止的中断目录；不填则手动输入")
+    guide.add_argument("--output", help="新目录，名称以 -recovered 结尾；不填则手动输入")
     second.add_argument("--output", required=True, type=Path)
     second.add_argument("--confirm-review-sha256", required=True)
     second.add_argument("--writer-stopped", action="store_true",
                         help="Operator has positively verified no recording writer can access the selected stage")
     args = parser.parse_args()
     try:
+        if args.mode == "guided":
+            return guided(args)
         result = inspect(args.stage)[1] if args.mode == "inspect" else recover(args)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     except (Refused, OSError, ValueError, RuntimeError) as error:
         reason = str(error) if isinstance(error, Refused) else "unreadable_or_invalid_take"
-        print(json.dumps({"error": reason, "completeTake": False}), file=sys.stderr)
+        if args.mode == "guided":
+            if isinstance(error, PermissionError):
+                reason = "recovery_permission_denied"
+            message = GUIDE_ERRORS.get(reason, "所选中断目录未通过安全校验，没有完成恢复。")
+            print(f"{message} [{reason}]", file=sys.stderr)
+        else:
+            print(json.dumps({"error": reason, "completeTake": False}), file=sys.stderr)
         return 1
 
 

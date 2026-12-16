@@ -1,10 +1,13 @@
 """CLI recovery against interrupted temporary snapshots of synthetic PCM24."""
+from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import struct
 import subprocess
+from time import monotonic
 import sys
 import tempfile
 import unittest
@@ -153,8 +156,7 @@ class Recovery(unittest.TestCase):
         fp.symlink_to(copy)
         self.invoke(error="linked_entry")
 
-    @unittest.skipUnless(os.environ.get("VOX_RECOVERY_FIXTURE"), "native writer fixture path not supplied")
-    def test_real_writer_checkpoint_on_synthetic_pcm(self):
+    def freeze_synthetic_writer(self):
         exe = Path(os.environ["VOX_RECOVERY_FIXTURE"]).resolve(strict=True)
         isolated = self.root / "writer-lab"
         isolated.mkdir()
@@ -165,10 +167,172 @@ class Recovery(unittest.TestCase):
         self.records = {name: (W[name], pcm24(values) * self.frames) for name, values in (
             ("raw.wav", [1 << 21]), ("dry.wav", [-(1 << 20)]),
             ("wet.wav", [1 << 22, -(1 << 22)]), ("mix.wav", [1 << 20, 3 << 20]))}
+
+    @unittest.skipUnless(os.environ.get("VOX_RECOVERY_FIXTURE"), "native writer fixture path not supplied")
+    def test_real_writer_checkpoint_on_synthetic_pcm(self):
+        self.freeze_synthetic_writer()
         inspected = self.invoke()
         self.assertEqual((inspected["checkpointFrames"], inspected["firstFrame"]), (self.frames, self.first))
         self.recover(inspected["reviewSHA256"])
         self.check_output()
+
+    @contextmanager
+    def terminal(self, *, paths=True, extra=()):
+        if os.name != "posix":
+            self.skipTest("real PTY fixture requires POSIX")
+        import pty
+        import select
+
+        env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        command = [sys.executable, "-B", str(CLI), "guided"]
+        if paths:
+            command += ["--stage", str(self.stage), "--output", str(self.output)]
+        command.extend(extra)
+        master, slave = pty.openpty()
+        process = None
+        chunks = bytearray()
+
+        def read(expect_text=None):
+            wanted = expect_text.encode("utf-8") if expect_text else None
+            until = monotonic() + 8
+            while not wanted or wanted not in chunks:
+                if not select.select([master], [], [], max(0, until - monotonic()))[0]:
+                    self.fail(f"guided terminal timed out: {chunks.decode('utf-8', 'replace')}")
+                try:
+                    data = os.read(master, 8192)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    data = b""
+                if not data:
+                    break
+                chunks.extend(data)
+            output = chunks.decode("utf-8", errors="replace")
+            if expect_text:
+                self.assertIn(expect_text, output)
+            return output
+
+        def enter(text):
+            os.write(master, (text + "\n").encode("utf-8"))
+
+        def finish(code=0):
+            output = read()
+            self.assertEqual(process.wait(timeout=5), code, output)
+            return output
+
+        try:
+            process = subprocess.Popen(command, cwd=self.root, env=env,
+                                       stdin=slave, stdout=slave, stderr=slave)
+            os.close(slave)
+            slave = -1
+            yield read, enter, finish
+        finally:
+            if slave >= 0:
+                os.close(slave)
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait()
+            os.close(master)
+
+    def test_guided_noninteractive_never_exports_from_piped_confirmation(self):
+        before = self.contents()
+        p = subprocess.run([sys.executable, "-B", str(CLI), "guided",
+                            "--stage", str(self.stage), "--output", str(self.output)],
+                           input="EXPORT\n", cwd=self.root, capture_output=True, encoding="utf-8",
+                           env=dict(os.environ, PYTHONIOENCODING="utf-8"), timeout=8)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertFalse(p.stdout)
+        self.assertIn("[interactive_terminal_required]", p.stderr)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.contents(), before)
+
+    @unittest.skipUnless(os.environ.get("VOX_RECOVERY_FIXTURE"), "native writer fixture path not supplied")
+    def test_guided_real_writer_checkpoint_preview_and_confirmation(self):
+        self.freeze_synthetic_writer()
+        (self.stage / "take.checkpoint.pending").write_bytes(b"interrupted next checkpoint")
+        self.output = self.root / "试听副本 空格-recovered"
+        before = self.contents()
+        with self.terminal(paths=False) as (see, enter, finish):
+            see("中断目录路径")
+            enter(str(self.stage))
+            see("新目标目录路径")
+            enter(str(self.output))
+            preview = see("确认 [EXPORT")
+            self.assertIn("部分副本", preview)
+            self.assertIn("1.000022 秒 · 44101 帧 · 44100 Hz · 24-bit PCM", preview)
+            self.assertIn("[739, 44840)", preview)
+            self.assertIn("试听副本 空格-recovered", preview)
+            for track in ("raw.wav · 原始干声 · 单声道", "dry.wav · 对齐干声 · 单声道",
+                          "wet.wav · 湿声 · 立体声", "mix.wav · 混音 · 立体声"):
+                self.assertIn(track, preview)
+            self.assertIn("未提交的检查点已忽略", preview)
+            self.assertFalse(self.output.exists())
+            self.assertEqual(self.contents(), before)
+            enter("EXPORT")
+            self.assertIn("已另存部分副本", finish())
+        self.check_output()
+        self.assertEqual(self.contents(), before)
+
+    def test_guided_decline_and_invalid_input_are_read_only(self):
+        before = self.contents()
+        with self.terminal() as (see, enter, finish):
+            see("确认 [EXPORT")
+            enter("")
+            self.assertIn("已取消", finish())
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.contents(), before)
+        self.output.mkdir()
+        kept = self.output / "keep.txt"
+        kept.write_bytes(b"keep this file")
+        with self.terminal() as (_, _, finish):
+            view = finish(1)
+            self.assertNotIn("确认 [EXPORT", view)
+            self.assertIn("[recovery_output_already_exists]", view)
+        self.assertEqual(list(self.output.iterdir()), [kept])
+        self.assertEqual(kept.read_bytes(), b"keep this file")
+        self.assertEqual(self.contents(), before)
+        with self.terminal(paths=False) as (see, enter, finish):
+            see("中断目录路径")
+            enter("")
+            self.assertIn("[recovery_path_required]", finish(1))
+        self.assertEqual(self.contents(), before)
+        with self.terminal(extra=("--stage", "")) as (_, _, finish):
+            view = finish(1)
+            self.assertIn("[recovery_path_required]", view)
+            self.assertNotIn("正在只读校验", view)
+        self.assertEqual(self.contents(), before)
+
+    def test_guided_stale_preview_refuses_even_an_unverified_tail_change(self):
+        with self.terminal() as (see, enter, finish):
+            see("确认 [EXPORT")
+            with (self.stage / "raw.wav").open("ab") as audio:
+                audio.write(b"late unverified data")
+            before = self.contents()
+            enter("EXPORT")
+            view = finish(1)
+            self.assertIn("[review_not_confirmed_or_source_changed]", view)
+            self.assertNotIn("已另存部分副本", view)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.contents(), before)
+
+    @unittest.skipUnless(os.name == "posix" and os.getuid() != 0, "POSIX unprivileged permissions")
+    def test_guided_real_directory_permission_refusal(self):
+        parent = self.root / "no writes"
+        parent.mkdir()
+        self.output = parent / "blocked-recovered"
+        before = self.contents()
+        parent.chmod(0o500)
+        try:
+            with self.terminal() as (see, enter, finish):
+                see("确认 [EXPORT")
+                enter("EXPORT")
+                view = finish(1)
+                self.assertIn("[recovery_permission_denied]", view)
+                self.assertNotIn("已另存部分副本", view)
+            self.assertEqual(list(parent.iterdir()), [])
+            self.assertEqual(self.contents(), before)
+        finally:
+            parent.chmod(0o700)
 
 
 if __name__ == "__main__":

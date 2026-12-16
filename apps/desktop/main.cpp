@@ -77,7 +77,7 @@ public:
         if (!source) {
             g.setColour(fg);
             g.setFont(17.f);
-            g.drawText(tr("拖入 WAV，或点左上角打开"), r.reduced(12), Justification::centred);
+            g.drawText(tr("拖入 WAV 或工程"), r.reduced(12), Justification::centred);
             return;
         }
         if (channel < 0) {
@@ -587,10 +587,11 @@ public:
     }
 
     bool isInterestedInFileDrag(const StringArray& f) override {
-        return !rackVisible && !busy && f.size() == 1 && File(f[0]).hasFileExtension("wav");
+        return !rackVisible && !interactionsLocked() && f.size()==1 &&
+            (File(f[0]).hasFileExtension("wav") || File(f[0]).hasFileExtension("vgproject"));
     }
     void filesDropped(const StringArray& f, int, int) override {
-        if (isInterestedInFileDrag(f)) load(File(f[0]));
+        if (isInterestedInFileDrag(f)) openLocalFile(File(f[0]));
     }
     void paint(Graphics& g) override {
         g.fillAll(bg);
@@ -662,24 +663,72 @@ public:
         wave.setBounds(center);
     }
 
+    void openLocalFile(const File& file) {
+        if (file.hasFileExtension("vgproject")) restoreProject(file);
+        else load(file);
+    }
+private:
+    struct ProjectEdits {
+        fs::path dry, room;
+        std::uint64_t first{},last{};
+        int goalId{},channelId{};
+        String history;
+        bool operator==(const ProjectEdits&) const=default;
+    };
+    enum class ProjectPhase { inspect, review, chooseSave, saving, load };
+    struct ProjectSwitch {
+        File selection;
+        ProjectEdits original;
+        ProjectPhase phase{ProjectPhase::inspect};
+        std::optional<project::Inspection> checked;
+    };
+    using Switch=std::shared_ptr<ProjectSwitch>;
+#if defined(VOXGLEAM_PROJECT_OPEN_FIXTURE)
+    friend struct ProjectOpenFixture;
+    std::function<void(std::function<void(int)>)> reviewForFixture;
+    std::function<void(const Switch&)> saveForFixture;
+#endif
     void load(const File& input);
     void startRun();
     void startExport(const File&);
-    void saveProjectTo(const File&);
+    bool saveProjectTo(const File&, const Switch& thenOpen={});
     void restoreProject(const File&);
-private:
+    void inspectProject(const Switch&);
+    void finishSwitch(const Switch&, const String&);
+    void chooseSwitch(const Switch&, bool offerSave, int button);
+    void loadCheckedProject(const Switch&);
+    bool owns(const Switch& op, ProjectPhase phase) const {
+        return op && projectSwitch==op && op->phase==phase && !rackVisible;
+    }
+    bool interactionsLocked() const { return busy || chooser || projectSwitch; }
+    String currentHistory() const {
+        return chosen ? chosen->id : revealed ? "none" : previousChoice;
+    }
+    ProjectEdits projectEdits() const {
+        return {nativePath(dry),nativePath(room),start,end,goal.getSelectedId(),
+                channel.getSelectedId(),currentHistory()};
+    }
+    bool projectDirty() const { return (dry!=File() || room!=File()) && (!savedEdits || *savedEdits!=projectEdits()); }
+    bool canSaveProject() const {
+        return source && end>start && (source->info.channels==1 || channel.getSelectedId()>0);
+    }
+    bool hasOpenDraft() const { return draftWindow_ && draftWindow_->isVisible(); }
     bool draftContext() const {
         // The shipping rack in this revision has inventory/backing preview
         // only and no recorder/streamer. Never authorize from the rack; adding
         // realtime I/O requires this gate to use its trusted transport owner.
-        return !rackVisible && !busy && !chooser && !rackPanel.armEnabled() &&
+        // Manifest selection, validation and no-overwrite saving do not
+        // change the draft's source. Do not revoke its applied review just
+        // because the user reopens the current project or cancels a switch.
+        return !rackVisible && (!busy || projectSwitch) && (!chooser || projectChooser) &&
+               !rackPanel.armEnabled() &&
                rackPanel.state() == voxgleam::rack::PanelState::disconnected &&
                source.has_value() && start < end && end <= source->info.totalFrames &&
                (source->info.channels==1 || channel.getSelectedId()>0) && dry != File();
     }
     void closeDraft() { draftWindow_.reset(); }
     void openDraft() {
-        if (!draftContext()) return;
+        if (interactionsLocked() || !draftContext()) return;
         if (draftWindow_ && draftWindow_->isVisible()) { draftWindow_->activate(); return; }
         closeDraft();
         if (draftOwnerEpoch_==(std::numeric_limits<std::uint64_t>::max)()) return;
@@ -718,11 +767,11 @@ private:
         }
     }
     void showRack(bool next) {
-        if (next == rackVisible || chooser) return;
+        if (next == rackVisible || chooser || projectSwitch) return;
 #if VOXGLEAM_HAS_DEVICE_WORKSPACE
         if (!next) {
             rackPanel.requestAnalysis([safe=SafePointer<Workbench>(this)] {
-                if (safe && safe->rackVisible) safe->applyRackVisibility(false);
+                if (safe && safe->rackVisible && !safe->projectSwitch) safe->applyRackVisibility(false);
             });
             return;
         }
@@ -803,7 +852,7 @@ private:
     }
     void statusText(const String& s) { status.setText(s, dontSendNotification); }
     void selectLane(size_t lane) {
-        if (!clipsReady || lane >= static_cast<size_t>(clipsReady->count)) return;
+        if (interactionsLocked() || !clipsReady || lane >= static_cast<size_t>(clipsReady->count)) return;
         selected = lane;
         if (output.opened()) output.player.select(lane);
         update();
@@ -812,7 +861,7 @@ private:
 #endif
     }
     void playPause() {
-        if (!clipsReady) return;
+        if (interactionsLocked() || !clipsReady) return;
         if (devices.getSelectedId() <= 0) {
             enumerate();
             return;
@@ -831,77 +880,83 @@ private:
             output.player.seek(0);
         output.player.setPlaying(!output.player.isPlaying());
     }
-    void pick(bool isRoom, bool isDir) {
-        if (busy || chooser) return;
-        chooser = std::make_unique<FileChooser>(isDir ? tr("选择用于创建新会话的文件夹") :
-                isRoom ? tr("选择环境声 WAV") : tr("选择干声 WAV"),
-                isDir ? parent : File(), isDir ? String{} : "*.wav");
-        chooser->launchAsync(FileBrowserComponent::openMode |
-             (isDir ? FileBrowserComponent::canSelectDirectories : FileBrowserComponent::canSelectFiles),
-             [safe = SafePointer<Workbench>(this), isRoom, isDir](const FileChooser& fc) {
-                if (!safe) return;
-                auto picked = fc.getResult();
-                // Defer destruction until the chooser has finished its callback.
-                MessageManager::callAsync([safe, picked, isRoom, isDir] {
-                    if (!safe) return;
-                    safe->chooser.reset();
-                    if (picked == File() || safe->busy) return;
-                    if (isDir) {
-                        if (picked.isDirectory()) {
-                            safe->parent = picked;
-                            safe->statusText(tr("新会话保存到：") + picked.getFileName()); safe->update();
-                        }
-                    } else if (isRoom) {
-                        if (!wav(picked) || picked == safe->dry) {
-                            safe->statusText(tr("请选择与干声不同的环境声 WAV。")); return;
-                        }
-                        safe->room = picked; safe->invalidate(); safe->statusText(tr("已添加环境声。")); safe->update();
-                    } else safe->load(picked);
-                });
-            });
-    }
-    void chooseProject(bool write) {
-        if (busy || chooser || (write && !source)) return;
-        auto initial = write ? dry.getSiblingFile("VoxGleam.vgproject") :
-                        dry != File() ? dry.getParentDirectory() : File();
-        const String title = write ? tr("保存新工程（不会覆盖已有文件）") : tr("打开本地 VoxGleam 工程");
-        chooser = std::make_unique<FileChooser>(title, initial, "*.vgproject");
-        chooser->launchAsync((write ? FileBrowserComponent::saveMode : FileBrowserComponent::openMode)
-                             | FileBrowserComponent::canSelectFiles,
-          [safe = SafePointer<Workbench>(this), write](const FileChooser& fc) {
-            if (!safe) return;
-            const auto picked = fc.getResult();
-            MessageManager::callAsync([safe, picked, write] {
-                if (!safe) return;
+    using Picked=std::function<void(Workbench&, File)>;
+    void launchChooser(String title, File initial, String filter, int flags, bool forProject, Picked picked) {
+        if (chooser || chooserEpoch==(std::numeric_limits<std::uint64_t>::max)()) return;
+        const auto epoch=++chooserEpoch;
+        chooser=std::make_unique<FileChooser>(std::move(title),std::move(initial),std::move(filter));
+        projectChooser=forProject;
+        update();
+        chooser->launchAsync(flags,[safe=SafePointer<Workbench>(this),epoch,picked=std::move(picked)]
+                (const FileChooser& dialog) {
+            if (!safe || safe->chooser.get()!=&dialog || safe->chooserEpoch!=epoch) return;
+            const auto target=dialog.getResult();
+            // Leave the native callback before destroying its chooser.
+            MessageManager::callAsync([safe,epoch,target,picked] {
+                if (!safe || !safe->chooser || safe->chooserEpoch!=epoch) return;
                 safe->chooser.reset();
-                if (picked == File()) return;
-                if (write) {
-                    auto target = picked.hasFileExtension("vgproject") ? picked : picked.withFileExtension("vgproject");
-                    safe->saveProjectTo(target);
-                } else {
-                    safe->restoreProject(picked);
-                }
+                safe->projectChooser=false;
+                // All selection continuations are for this exact chooser.
+                picked(*safe,target);
+                if (safe) safe->update();
             });
-          });
+        });
+    }
+    void pick(bool isRoom, bool isDir) {
+        if (interactionsLocked()) return;
+        launchChooser(isDir ? tr("选择用于创建新会话的文件夹") :
+                     isRoom ? tr("选择环境声 WAV") : tr("选择干声 WAV"),
+                     isDir ? parent : File(),isDir ? String{} : "*.wav",
+                     FileBrowserComponent::openMode |
+                     (isDir ? FileBrowserComponent::canSelectDirectories : FileBrowserComponent::canSelectFiles),
+                     false,[isRoom,isDir](Workbench& self,File picked) {
+            if (picked==File() || self.interactionsLocked() || self.rackVisible) return;
+            if (isDir) {
+                if (picked.isDirectory()) {
+                    self.parent=picked;
+                    self.statusText(tr("新会话保存到：")+picked.getFileName());
+                }
+            } else if (isRoom) {
+                if (!wav(picked) || picked==self.dry) {
+                    self.statusText(tr("请选择与干声不同的环境声 WAV。")); return;
+                }
+                self.room=picked; self.invalidate(); self.statusText(tr("已添加环境声。"));
+            } else self.load(picked);
+        });
+    }
+    void chooseProject(bool write, const Switch& thenOpen={}) {
+        if (rackVisible || busy || chooser || (write && !canSaveProject()) ||
+            (thenOpen ? !owns(thenOpen,ProjectPhase::chooseSave) : bool(projectSwitch))) return;
+        auto initial = write ? dry.getParentDirectory().getNonexistentChildFile("VoxGleam",".vgproject",false) :
+                       dry != File() ? dry.getParentDirectory() : File();
+        launchChooser(write ? tr("保存工程副本") : tr("打开工程"),initial,"*.vgproject",
+                      (write ? FileBrowserComponent::saveMode : FileBrowserComponent::openMode)
+                          | FileBrowserComponent::canSelectFiles, true,
+                      [write,thenOpen](Workbench& self, File picked) {
+            if (thenOpen && !self.owns(thenOpen,ProjectPhase::chooseSave)) return;
+            if (picked==File()) {
+                if (thenOpen) self.finishSwitch(thenOpen,tr("已取消切换。"));
+                return;
+            }
+            if (!write) { self.restoreProject(picked); return; }
+            if (!picked.hasFileExtension("vgproject")) picked=picked.withFileExtension("vgproject");
+            if (!self.saveProjectTo(picked,thenOpen) && thenOpen)
+                self.finishSwitch(thenOpen,tr("当前工程未保存，未切换。"));
+        });
     }
     void pickExport() {
+        if (interactionsLocked()) return;
 #if VOXGLEAM_DESKTOP_SMOKE
         if (smokeParent.isDirectory()) { startExport(smokeParent); return; }
 #endif
-        chooser = std::make_unique<FileChooser>(tr("为所选版本选择一个新导出目录的保存位置"), parent, String{});
-        chooser->launchAsync(FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
-          [safe = SafePointer<Workbench>(this)](const FileChooser& fc) {
-            if (!safe) return;
-            auto picked = fc.getResult();
-            MessageManager::callAsync([safe, picked] {
-                if (!safe) return;
-                safe->chooser.reset();
-                if (picked.isDirectory()) safe->startExport(picked);
-            });
-          });
+        launchChooser(tr("为所选版本选择一个新导出目录的保存位置"),parent,{},
+                      FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
+                      false,[](Workbench& self,File picked) {
+            if (picked.isDirectory() && !self.interactionsLocked() && !self.rackVisible) self.startExport(picked);
+        });
     }
     void changeRange(float l, float r) {
-        if (!source || busy) return;
+        if (!source || interactionsLocked()) return;
         const auto& i = source->info;
         const auto first = std::min<uint64_t>(static_cast<uint64_t>(std::round(l * i.totalFrames)), i.totalFrames - 1);
         const auto last = std::min({static_cast<uint64_t>(std::round(r * i.totalFrames)), i.totalFrames, first + static_cast<uint64_t>(i.sampleRate) * 30});
@@ -911,7 +966,7 @@ private:
         start = first; end = last; invalidate(); statusText(tr("选区已更新。")); update();
     }
     void revealSession(bool noPreference) {
-        if (busy || !clipsReady || revealed || !session.isDirectory()) return;
+        if (interactionsLocked() || !clipsReady || revealed || !session.isDirectory()) return;
         auto map = json(session.getChildFile("reveal.json"));
         const auto* rows = map.getProperty("tracks", {}).getArray();
         const auto levelInfo = json(session.getChildFile("levels.json"));
@@ -1009,6 +1064,11 @@ private:
     std::optional<Source> source;
     std::unique_ptr<ClipSet> clipsReady;
     std::unique_ptr<FileChooser> chooser;
+    std::uint64_t chooserEpoch{};
+    bool projectChooser{};
+    Switch projectSwitch;
+    fs::path activeProject;
+    std::optional<ProjectEdits> savedEdits;
     var diagnostics;
     String revealedText, previousChoice;
     struct Choice { size_t lane; String id; voxgleam::dsp::Params preset; };
@@ -1024,24 +1084,26 @@ void Workbench::update() {
     const bool hasSource = source.has_value();
     const bool ready = clipsReady != nullptr;
     const auto draftAllowed=draftContext();
-    suggestionButton.setEnabled(draftAllowed);
+    const auto locked=interactionsLocked();
+    suggestionButton.setEnabled(draftAllowed && !locked);
     if (!draftAllowed && draftWindow_) draftWindow_->revokeOfflineReview();
-    open.setEnabled(!busy); openRoom.setEnabled(!busy); clearRoom.setEnabled(!busy && room != File());
-    pickOutput.setEnabled(!busy); goal.setEnabled(!busy); cancel.setEnabled(busy);
+    open.setEnabled(!locked); openRoom.setEnabled(!locked); clearRoom.setEnabled(!locked && room != File());
+    pickOutput.setEnabled(!locked); goal.setEnabled(!locked); cancel.setEnabled(busy);
     const bool stereo = hasSource && source->info.channels == 2;
     const bool channelReady = !stereo || channel.getSelectedId() > 0;
-    channel.setVisible(!rackVisible && stereo); channel.setEnabled(stereo && !busy);
-    analyze.setEnabled(!busy && hasSource && channelReady && end > start);
-    openProject.setEnabled(!busy);
-    saveProject.setEnabled(!busy && hasSource && channelReady && end > start);
-    wave.locked = busy || !channelReady;
+    channel.setVisible(!rackVisible && stereo); channel.setEnabled(stereo && !locked);
+    analyze.setEnabled(!locked && canSaveProject());
+    openProject.setEnabled(!locked);
+    saveProject.setEnabled(!locked && canSaveProject());
+    wave.locked = locked || !channelReady;
     wave.channel = channelReady ? (stereo ? channel.getSelectedId() - 1 : 0) : -1;
-    play.setEnabled(ready); stop.setEnabled(ready); loop.setEnabled(ready);
-    reveal.setEnabled(!busy && ready && !revealed); noVote.setEnabled(!busy && ready && !revealed);
+    play.setEnabled(!locked && ready); stop.setEnabled(!locked && ready); loop.setEnabled(!locked && ready);
+    reveal.setEnabled(!locked && ready && !revealed); noVote.setEnabled(!locked && ready && !revealed);
+    refresh.setEnabled(!locked); devices.setEnabled(!locked);
     exportFolder.setButtonText(exported.isDirectory() ? tr("打开导出") : chosen || ready ? tr("导出所选") : tr("打开诊断"));
-    exportFolder.setEnabled(!busy && session.isDirectory() && (chosen.has_value() || !ready));
+    exportFolder.setEnabled(!locked && session.isDirectory() && (chosen.has_value() || !ready));
     for (size_t i = 0; i < buttons.size(); ++i) {
-        buttons[i].setEnabled(ready && i < static_cast<size_t>(clipsReady->count));
+        buttons[i].setEnabled(!locked && ready && i < static_cast<size_t>(clipsReady->count));
         buttons[i].setToggleState(ready && i == selected, dontSendNotification);
         const auto label = String::charToString(static_cast<juce_wchar>('A' + i));
         buttons[i].setButtonText(chosen && chosen->lane == i ? label + " *" : label);
@@ -1102,14 +1164,18 @@ void Workbench::update() {
     }
     diag.setText(info, false);
     wave.source = hasSource ? &source.value() : nullptr;
-    wave.a = start; wave.b = end; wave.cursor = hasSource ? static_cast<double>(start) / source->info.totalFrames : -1.0;
+    wave.a = start; wave.b = end;
+    const auto cursor=output.opened() ? output.player.position() : pendingSeek;
+    wave.cursor = hasSource ? static_cast<double>(start+cursor) / source->info.totalFrames : -1.0;
     wave.repaint();
 }
 
 void Workbench::load(const File& input) {
-    if (busy || !wav(input)) { statusText(tr("请选择可读取的 WAV 文件。")); return; }
+    if (interactionsLocked() || rackVisible) return;
+    if (!wav(input)) { statusText(tr("请选择可读取的 WAV 文件。")); return; }
     if (worker.joinable()) worker.join();
-    stopOutput(); invalidate(); source.reset(); start = end = 0;
+    activeProject.clear(); savedEdits.reset();
+    invalidate(); source.reset(); start = end = 0;
     dry = input; channel.setSelectedId(0, dontSendNotification); if (room == dry) room = File();
     const auto gen = ++generation;
     busy = true; statusText(tr("读取波形…")); update();
@@ -1159,7 +1225,7 @@ void Workbench::load(const File& input) {
 }
 
 void Workbench::startRun() {
-    if (busy || !source || end <= start) return;
+    if (interactionsLocked() || !source || end <= start) return;
     if (source->info.channels == 2 && channel.getSelectedId() == 0) {
         statusText(tr("请先选择左或右声道。")); return;
     }
@@ -1223,7 +1289,7 @@ void Workbench::startRun() {
 }
 
 void Workbench::startExport(const File& destParent) {
-    if (busy || !chosen || !source || !destParent.isDirectory()) return;
+    if (interactionsLocked() || !chosen || !source || !destParent.isDirectory()) return;
     if (source->info.channels == 2 && !channel.getSelectedId()) return;
     if (worker.joinable()) worker.join();
     stopOutput();
@@ -1264,36 +1330,41 @@ void Workbench::startExport(const File& destParent) {
     });
 }
 
-void Workbench::saveProjectTo(const File& target) {
-    if (busy || !source || end <= start || (source->info.channels == 2 && channel.getSelectedId() == 0)) return;
+bool Workbench::saveProjectTo(const File& target, const Switch& thenOpen) {
+    if (busy || chooser || rackVisible || !canSaveProject() ||
+        (thenOpen ? !owns(thenOpen,ProjectPhase::chooseSave) || projectEdits()!=thenOpen->original
+                  : bool(projectSwitch))) return false;
     if (worker.joinable()) worker.join();
+    const auto saved=projectEdits();
     project::Project p;
     p.range={start,end-start};
     p.goal=goal.getSelectedId()==2?"clarity":goal.getSelectedId()==3?"warmth":"natural";
     if (source->info.channels==2) p.channel=static_cast<unsigned>(channel.getSelectedId()-1);
-    if (chosen) p.history=chosen->id;
-    else if (revealed) p.history="none";
-    else p.history=previousChoice;
+    p.history=saved.history;
     p.dryRevision=project::token(source->info.revision);
     const auto gen=++generation;
     const auto input=dry, ambience=room;
     const auto dryHeader=source->info;
+    if (thenOpen) thenOpen->phase=ProjectPhase::saving;
     busy=true; statusText(tr("正在保存工程…")); update();
-    worker=std::jthread([safe=SafePointer<Workbench>(this), gen, input, ambience, target, dryHeader,
+    worker=std::jthread([safe=SafePointer<Workbench>(this),gen,input,ambience,target,dryHeader,saved,thenOpen,
                          p=std::move(p)](std::stop_token token) mutable {
         String message;
+        fs::path identity;
         bool ok=false;
         try {
             api::detail::checkpoint(token);
-            p.dryPath=project::relative(target,input);
+            identity=project::normalizedManifestPath(target);
+            const auto output=asFile(identity);
+            p.dryPath=project::relative(output,input);
             if (ambience!=File()) {
-                p.roomPath=project::relative(target,ambience);
+                p.roomPath=project::relative(output,ambience);
                 p.roomRevision=project::token(api::inspectWav(nativePath(ambience)).revision);
             }
             const auto exact=api::inspectWav(nativePath(input));
             if (exact.revision!=dryHeader.revision) throw api::detail::Invalid("dry file changed since import");
-            project::validateAudio(p,project::resolved(target,p),Source{exact},token);
-            project::save(target,p,token);
+            project::validateAudio(p,project::resolved(output,p),Source{exact},token);
+            project::save(output,p,token);
             message=tr("已保存工程：")+target.getFileName();
             ok=true;
         } catch (const api::detail::Cancelled&) {
@@ -1301,54 +1372,169 @@ void Workbench::saveProjectTo(const File& target) {
         } catch (const std::exception& e) {
             message=tr("未保存：请用新文件名，并存于音频目录或其上级。") + " · " + String::fromUTF8(e.what());
         }
-        MessageManager::callAsync([safe, gen, message, ok] {
-            if (!safe || safe->generation!=gen) return;
+        MessageManager::callAsync([safe,gen,message,ok,token,identity=std::move(identity),saved,thenOpen] {
+            if (!safe || safe->generation!=gen ||
+                (thenOpen && !safe->owns(thenOpen,ProjectPhase::saving))) return;
             safe->busy=false;
-            safe->statusText(message);
-            safe->update();
+            const auto current=safe->projectEdits()==saved;
+            if (ok && current) {
+                safe->activeProject=identity;
+                safe->savedEdits=saved;
+            }
 #if VOXGLEAM_DESKTOP_SMOKE
             if (safe->proofProject) std::cerr << (ok ? "PROJECT_SAVED" : "PROJECT_SAVE_REFUSED") << std::endl;
 #endif
+            if (thenOpen) {
+                if (ok && current && !token.stop_requested() && !safe->hasOpenDraft())
+                    safe->loadCheckedProject(thenOpen);
+                else safe->finishSwitch(thenOpen,message+" "+tr("未切换工程。"));
+            } else {
+                safe->statusText(message);
+                safe->update();
+            }
+        });
+    });
+    return true;
+}
+
+void Workbench::finishSwitch(const Switch& op, const String& message) {
+    if (!op || projectSwitch!=op) return;
+    busy=false;
+    projectSwitch.reset();
+    statusText(message);
+    update();
+}
+
+void Workbench::restoreProject(const File& file) {
+    if (rackVisible || interactionsLocked()) return;
+    if (!file.hasFileExtension("vgproject")) { statusText(tr("请选择 .vgproject 工程。")); return; }
+    auto op=std::make_shared<ProjectSwitch>();
+    op->selection=file;
+    op->original=projectEdits();
+    projectSwitch=op;
+    inspectProject(op);
+}
+
+void Workbench::inspectProject(const Switch& op) {
+    if (!owns(op,ProjectPhase::inspect)) return;
+    if (worker.joinable()) worker.join();
+    const auto gen=++generation;
+    const auto file=op->selection;
+    const auto active=activeProject;
+    busy=true; statusText(tr("正在校验工程…")); update();
+    worker=std::jthread([safe=SafePointer<Workbench>(this),gen,op,file,active](std::stop_token token) {
+        std::optional<project::Inspection> checked;
+        String error;
+        bool same=false;
+        try {
+            checked=project::inspect(file,token);
+            same=project::sameManifestPath(active,checked->identity);
+        } catch (const api::detail::Cancelled&) {}
+        catch (const std::exception& e) { error=tr("无法打开工程：")+String::fromUTF8(e.what()); }
+        MessageManager::callAsync([safe,gen,op,checked=std::move(checked),error,token,same]() mutable {
+            if (!safe || safe->generation!=gen || !safe->owns(op,ProjectPhase::inspect)) return;
+            safe->busy=false;
+            if (token.stop_requested() || !checked || error.isNotEmpty()) {
+#if VOXGLEAM_DESKTOP_SMOKE
+                if (safe->proofProject) std::cerr << "PROJECT_OPEN_REFUSED" << std::endl;
+#endif
+                safe->finishSwitch(op,token.stop_requested()?tr("已取消打开工程。"):error);
+                return;
+            }
+            if (same) {
+                safe->finishSwitch(op,tr("当前工程已打开。"));
+                if (auto* top=safe->getTopLevelComponent(); top!=safe.getComponent() && top->isOnDesktop())
+                    top->toFront(true);
+                return;
+            }
+            if (safe->projectEdits()!=op->original) {
+                safe->finishSwitch(op,tr("当前工程已变化，未切换。")); return;
+            }
+            if (safe->hasOpenDraft()) {
+                // The project format cannot save a distinct D7 draft.
+                safe->finishSwitch(op,tr("请先保留或关闭离线草稿，再切换工程。"));
+                return;
+            }
+            op->checked=std::move(checked);
+            const auto dirty=safe->projectDirty();
+            const auto hasPreview=bool(safe->clipsReady) || safe->session!=File() || safe->diagnostics.isObject();
+            if (!dirty && !hasPreview) { safe->loadCheckedProject(op); return; }
+            const auto offerSave=dirty && safe->canSaveProject();
+            op->phase=ProjectPhase::review;
+            safe->statusText(tr("等待确认切换。"));
+            safe->update();
+            auto answer=[safe,op,offerSave](int button) {
+                if (safe) safe->chooseSwitch(op,offerSave,button);
+            };
+#if defined(VOXGLEAM_PROJECT_OPEN_FIXTURE)
+            if (safe->reviewForFixture) { safe->reviewForFixture(std::move(answer)); return; }
+#endif
+            // Use explicit JUCE command IDs. The platform NativeMessageBox
+            // fallback can map a dismissal to the last button on Linux.
+            auto review=std::make_unique<AlertWindow>(tr("切换工程？"),
+                dirty ? tr("当前工程有未保存更改。切换后不会保留当前盲听。")
+                      : tr("切换后不会保留当前盲听。"),
+                MessageBoxIconType::WarningIcon,safe.getComponent());
+            review->addButton(tr("取消"),0,KeyPress(KeyPress::escapeKey),KeyPress(KeyPress::returnKey));
+            review->addButton(tr("直接切换"),1);
+            if (offerSave) review->addButton(tr("保存副本再切换"),2);
+            review.release()->enterModalState(true,ModalCallbackFunction::create(std::move(answer)),true);
         });
     });
 }
 
-void Workbench::restoreProject(const File& file) {
-    if (busy) return;
+void Workbench::chooseSwitch(const Switch& op, bool offerSave, int button) {
+    if (!owns(op,ProjectPhase::review)) return;
+    if (projectEdits()!=op->original || hasOpenDraft()) {
+        finishSwitch(op,tr("当前工程已变化，未切换。")); return;
+    }
+    if (button==1) { loadCheckedProject(op); return; }
+    if (button==2 && offerSave && canSaveProject() && chooserEpoch!=(std::numeric_limits<std::uint64_t>::max)()) {
+        op->phase=ProjectPhase::chooseSave;
+#if defined(VOXGLEAM_PROJECT_OPEN_FIXTURE)
+        if (saveForFixture) { saveForFixture(op); return; }
+#endif
+        chooseProject(true,op); return;
+    }
+    finishSwitch(op,tr("已取消切换。"));
+}
+
+void Workbench::loadCheckedProject(const Switch& op) {
+    if (projectSwitch!=op || !op->checked || rackVisible || busy ||
+        (op->phase!=ProjectPhase::inspect && op->phase!=ProjectPhase::review && op->phase!=ProjectPhase::saving)) return;
+    if (projectEdits()!=op->original || hasOpenDraft()) {
+        finishSwitch(op,tr("当前工程已变化，未切换。")); return;
+    }
     if (worker.joinable()) worker.join();
-    stopOutput();
     const auto gen=++generation;
-    busy=true; statusText(tr("正在校验工程与源 WAV…")); update();
-    struct Restore { project::Project manifest; project::Resolved files; Source source; };
-    worker=std::jthread([safe=SafePointer<Workbench>(this), gen, file](std::stop_token token) {
-        std::shared_ptr<Restore> opened;
+    const auto expected=*op->checked;
+    const auto file=op->selection;
+    op->phase=ProjectPhase::load;
+    busy=true; statusText(tr("正在打开工程…")); update();
+    worker=std::jthread([safe=SafePointer<Workbench>(this),gen,op,file,expected](std::stop_token token) {
+        std::shared_ptr<Source> opened;
         String message;
         try {
-            auto result=std::make_shared<Restore>();
-            api::detail::checkpoint(token);
-            result->manifest=project::read(file);
-            result->files=project::resolved(file,result->manifest);
-            auto metadata=api::inspectWav(nativePath(result->files.dry));
-            project::validateAudio(result->manifest,result->files,Source{metadata},token);
-            result->source=scan(result->files.dry,token);
-            project::validateAudio(result->manifest,result->files,result->source,token);
-            api::detail::checkpoint(token);
-            opened=std::move(result);
-            message=tr("工程已恢复。未恢复输出设备或旧的盲听。");
-        } catch (const api::detail::Cancelled&) {
-            message=tr("已取消打开工程。");
-        } catch (const std::exception& e) {
-            message=tr("无法打开工程：") + String::fromUTF8(e.what());
-        }
-        const auto cancelled=token.stop_requested();
-        MessageManager::callAsync([safe, gen, opened, message, cancelled] {
-            if (!safe || safe->generation!=gen) return;
-            safe->busy=false;
-            if (opened && !cancelled) {
+            const auto now=project::inspect(file,token);
+            if (!project::sameInspection(now,expected)) throw project::Invalid("project changed while opening");
+            auto fresh=scan(now.files.dry,token);
+            project::validateAudio(now.manifest,now.files,fresh,token);
+            if (!project::sameInspection(project::inspect(file,token),now))
+                throw project::Invalid("project changed while reading the waveform");
+            opened=std::make_shared<Source>(std::move(fresh));
+        } catch (const api::detail::Cancelled&) {}
+        catch (const std::exception& e) { message=tr("无法打开工程：")+String::fromUTF8(e.what()); }
+        MessageManager::callAsync([safe,gen,op,opened,message,token] {
+            if (!safe || safe->generation!=gen || !safe->owns(op,ProjectPhase::load)) return;
+            const auto apply=opened && !token.stop_requested() && !safe->hasOpenDraft() &&
+                             safe->projectEdits()==op->original;
+            if (apply) {
+                const auto& next=*op->checked;
+                const auto& p=next.manifest;
+                // Preserve the current A/B and output until commit.
                 safe->invalidate();
-                safe->dry=opened->files.dry; safe->room=opened->files.room;
-                safe->source=opened->source;
-                const auto& p=opened->manifest;
+                safe->dry=next.files.dry; safe->room=next.files.room;
+                safe->source=std::move(*opened);
                 safe->start=p.range.startFrame;
                 safe->end=p.range.startFrame+p.range.frameCount;
                 safe->goal.setSelectedId(p.goal=="clarity"?2:p.goal=="warmth"?3:1,dontSendNotification);
@@ -1356,12 +1542,14 @@ void Workbench::restoreProject(const File& file) {
                 safe->devices.setSelectedId(0,dontSendNotification);
                 safe->loop.setToggleState(false,dontSendNotification);
                 safe->previousChoice=p.history;
-                // Ask for a new output folder before the next render.
                 safe->parent=File();
+                safe->activeProject=next.identity;
+                safe->savedEdits=safe->projectEdits();
             }
-            safe->statusText(cancelled ? tr("已取消打开工程。") : message); safe->update();
+            safe->finishSwitch(op,apply ? tr("工程已打开。") : token.stop_requested() ? tr("已取消打开工程。") :
+                               message.isNotEmpty() ? message : tr("当前工程已变化，未切换。"));
 #if VOXGLEAM_DESKTOP_SMOKE
-            if (safe->proofProject && opened && !cancelled)
+            if (safe->proofProject && apply)
                 std::cerr << "PROJECT_OPENED " << safe->start << ' ' << safe->end << ' ' << safe->goal.getSelectedId()
                           << " device=" << safe->devices.getSelectedId() << " preview=" << bool(safe->clipsReady) << std::endl;
             else if (safe->proofProject) std::cerr << "PROJECT_OPEN_REFUSED" << std::endl;
@@ -1438,7 +1626,7 @@ public:
             return;
         }
 #endif
-        if (args.size() == 1) window->workbench().load(cwd.getChildFile(args[0]));
+        if (args.size() == 1) window->workbench().openLocalFile(cwd.getChildFile(args[0]));
     }
     void systemRequestedQuit() override {
 #if VOXGLEAM_HAS_DEVICE_WORKSPACE
