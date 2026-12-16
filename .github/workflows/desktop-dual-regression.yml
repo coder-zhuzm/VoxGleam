@@ -81,7 +81,7 @@ jobs:
       - name: Build once and verify CLI, rack core, native project and window
         run: |
           $scratch = "$env:RUNNER_TEMP/vox-clean-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
-          ./scripts/windows-desktop-cleanroom.ps1 -Source $PWD.Path -Juce "$env:RUNNER_TEMP/vox-juce" -Ebur128 "$env:RUNNER_TEMP/vox-meter" -Scratch $scratch -Launch -ProjectSmoke -RackProbe -Vst3ScanWorker
+          ./scripts/windows-desktop-cleanroom.ps1 -Source $PWD.Path -Juce "$env:RUNNER_TEMP/vox-juce" -Ebur128 "$env:RUNNER_TEMP/vox-meter" -Scratch $scratch -Launch -ProjectSmoke -RackProbe -Vst3ScanWorker -WasapiSilentLink
           $gui = Join-Path $scratch "build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.exe"
           $wav = Join-Path $scratch "synthetic/synthetic-project.wav"
           python tests/desktop/rack_roundtrip_smoke.py $gui $wav

@@ -87,6 +87,7 @@ public:
         for (const auto& item:known_) inventory_.push_back(item.candidate);
         refresh();
     }
+    void invalidateInteraction() noexcept { ++inventoryEpoch_; }
     void syncActivity() {
         ++inventoryEpoch_;
         if (lastLocked_ && !editor_.locked()) {
@@ -383,7 +384,8 @@ private:
         }
         menu.showMenuAsync(juce::PopupMenu::Options{}.withTargetComponent(rows_[i].add),
             [safe=juce::Component::SafePointer<SceneRackPanel>(this),i,keys=std::move(keys),epoch=inventoryEpoch_](int choice) {
-                if (!safe || choice<=0 || epoch!=safe->inventoryEpoch_ || !safe->mutableNow()) return;
+                if (!safe || choice<=0 || epoch!=safe->inventoryEpoch_ || !safe->isShowing() ||
+                    !safe->isEnabled() || !safe->mutableNow()) return;
                 const auto at=static_cast<std::size_t>(choice-1);
                 if (at>=keys.size() || safe->lookup(keys[at]).first!=Error::ok) return;
                 auto draft=safe->editor_.snapshot().current;

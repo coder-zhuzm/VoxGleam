@@ -1,10 +1,12 @@
 #include "output.hpp"
-#include "rack_panel.hpp"
+#include "scene_workspace.hpp"
 #include "project.hpp"
 #include "suggestion_panel.hpp"
+#include "trial_feature_panel.hpp"
 #include "core/use_case/suggestion_draft.hpp"
 #include "core/use_case/export_choice.hpp"
 #include <functional>
+#include <limits>
 #include <thread>
 #include <iostream>
 
@@ -160,10 +162,23 @@ using Transport = Draft::Transport;
 // no Output/ClipSet, audio device API, audio callback, blind vote or export.
 class Pane final : public Component, private Timer {
 public:
-    Pane(Draft::Selection selection, const String& section, std::function<bool()> current,
-         bool smoke=false)
-        : draft_(std::move(selection)), panel_(draft_.editor()), current_(std::move(current)), smoke_(smoke) {
+    Pane(Draft::Selection selection, std::uint64_t ownerEpoch, trial::Aim aim,
+         const String& section, std::function<bool()> current, bool smoke=false)
+        : draft_(selection),
+          trialSelection_{std::move(selection.input),selection.sourceRevision,selection.range,selection.channel,ownerEpoch},
+          trialAim_(aim), panel_(draft_.editor()), current_(std::move(current)), smoke_(smoke) {
         addAndMakeVisible(panel_);
+        for (auto* tab : {&pasteTab_,&trialTab_}) {
+            addAndMakeVisible(*tab);
+            tab->setRadioGroupId(0xD7);
+            tab->setColour(TextButton::buttonColourId,face);
+            tab->setColour(TextButton::buttonOnColourId,mint);
+            tab->setColour(TextButton::textColourOffId,fg);
+            tab->setColour(TextButton::textColourOnId,graph);
+        }
+        pasteTab_.setToggleState(true,dontSendNotification);
+        pasteTab_.onClick=[this]{ showTrial(false); };
+        trialTab_.onClick=[this]{ showTrial(true); };
         addAndMakeVisible(section_);
         addAndMakeVisible(render_);
         addAndMakeVisible(reveal_);
@@ -201,21 +216,36 @@ public:
         draft_.cancelAudition();
         draft_.updateTransport(Transport::unknown,Transport::unknown);
         chooser_.reset();
+        revokeTrial();
         panel_.clearPaste();
 #if VOXGLEAM_DESKTOP_SMOKE
         if (smoke_) std::cerr<<"DRAFT_DISABLED"<<std::endl;
 #endif
     }
-    void focusPaste() { panel_.focusPaste(); }
+    void revokeTrial() {
+        if (trialPanel_) trialPanel_->invalidateSelection(true);
+    }
+    void focusPage() {
+        if (trialVisible_ && trialPanel_) {
+            if (!trialPanel_->focusMeasure()) trialTab_.grabKeyboardFocus();
+        } else panel_.focusPaste();
+    }
     void resized() override {
         auto bounds=getLocalBounds();
         auto bar=bounds.removeFromTop(43).reduced(10,6);
-        reveal_.setBounds(bar.removeFromRight(106));
-        bar.removeFromRight(6);
-        render_.setBounds(bar.removeFromRight(106));
+        pasteTab_.setBounds(bar.removeFromLeft(82));
+        bar.removeFromLeft(5);
+        trialTab_.setBounds(bar.removeFromLeft(82));
+        bar.removeFromLeft(8);
+        if (!trialVisible_) {
+            reveal_.setBounds(bar.removeFromRight(106));
+            bar.removeFromRight(6);
+            render_.setBounds(bar.removeFromRight(106));
+        }
         section_.setBounds(bar.reduced(3,0));
         note_.setBounds(bounds.removeFromBottom(30).reduced(12,1));
         panel_.setBounds(bounds);
+        if (trialPanel_) trialPanel_->setBounds(bounds);
     }
     void paint(Graphics& g) override {
         g.fillAll(face);
@@ -226,8 +256,38 @@ public:
 private:
     bool context() const { return active_ && current_ && current_(); }
 
+    // Same inspected WAV/range/channel as the draft, never a pathname from
+    // pasted data. The owner callback must still warrant the offline view.
+    std::optional<trial::Selection> currentTrial() const {
+        const auto& target=draft_.editor();
+        if (!trialVisible_ || !context() || busy_ || chooser_ ||
+            target.recording!=Transport::stopped || target.streaming!=Transport::stopped) return {};
+        return trialSelection_;
+    }
+    void showTrial(bool next) {
+        if (next==trialVisible_ || !context() || chooser_) return;
+        trialVisible_=next;
+        if (next && !trialPanel_) {
+            trialPanel_=std::make_unique<TrialFeaturePanel>(
+                [this] { return currentTrial(); }, [this] { return trialAim_; });
+            addChildComponent(*trialPanel_);
+        }
+        pasteTab_.setToggleState(!next,dontSendNotification);
+        trialTab_.setToggleState(next,dontSendNotification);
+        panel_.setVisible(!next);
+        if (trialPanel_) {
+            trialPanel_->setVisible(next);
+            revokeTrial();
+        }
+        render_.setVisible(!next);
+        reveal_.setVisible(!next);
+        updateButtons();
+        resized();
+        focusPage();
+    }
     void timerCallback() override {
         if (!context()) {
+            revokeTrial();
             worker_.request_stop();
             draft_.cancelAudition();
             draft_.updateTransport(Transport::unknown,Transport::unknown);
@@ -240,7 +300,7 @@ private:
         updateButtons();
     }
     void updateButtons() {
-        const auto allowed=context();
+        const auto allowed=context() && !trialVisible_;
         const auto& editor=draft_.editor();
         const bool stopped=editor.recording==Transport::stopped && editor.streaming==Transport::stopped;
         render_.setEnabled(allowed && stopped && !busy_ && !chooser_ &&
@@ -347,13 +407,17 @@ private:
     }
 
     Draft draft_;
+    const trial::Selection trialSelection_;
+    const trial::Aim trialAim_;
     SuggestionPanel panel_;
+    std::unique_ptr<TrialFeaturePanel> trialPanel_;
     std::function<bool()> current_;
     const bool smoke_;
 #if VOXGLEAM_DESKTOP_SMOKE
     unsigned proofResults_{};
 #endif
     Label section_,note_;
+    TextButton pasteTab_{tr("粘贴建议")},trialTab_{tr("试音特征")};
     TextButton render_{tr("生成对比")};
 #if JUCE_WINDOWS || JUCE_MAC
     TextButton reveal_{tr("打开位置")};
@@ -363,24 +427,26 @@ private:
     std::unique_ptr<FileChooser> chooser_;
     std::optional<Draft::Receipt> receipt_;
     std::jthread worker_;
-    bool active_{true},busy_{};
+    bool active_{true},busy_{},trialVisible_{};
 };
 
 class Window final : public DocumentWindow {
 public:
-    Window(Draft::Selection selection,const String& section,std::function<bool()> current,bool smoke)
+    Window(Draft::Selection selection,std::uint64_t ownerEpoch,trial::Aim aim,
+           const String& section,std::function<bool()> current,bool smoke)
         : DocumentWindow(tr("VoxGleam · 离线建议"),bg,DocumentWindow::closeButton) {
         setUsingNativeTitleBar(false);
         setResizable(true,false);
         setResizeLimits(520,430,1050,850);
-        setContentOwned(new Pane(std::move(selection),section,std::move(current),smoke),true);
+        setContentOwned(new Pane(std::move(selection),ownerEpoch,aim,section,std::move(current),smoke),true);
         centreWithSize(764,488);
     }
     void activate() {
         setVisible(true);
         toFront(true);
-        static_cast<Pane*>(getContentComponent())->focusPaste();
+        static_cast<Pane*>(getContentComponent())->focusPage();
     }
+    void revokeTrial() { static_cast<Pane*>(getContentComponent())->revokeTrial(); }
     void closeButtonPressed() override {
         static_cast<Pane*>(getContentComponent())->retire();
         setVisible(false);
@@ -578,6 +644,10 @@ private:
         if (!draftContext()) return;
         if (draftWindow_ && draftWindow_->isVisible()) { draftWindow_->activate(); return; }
         closeDraft();
+        if (draftOwnerEpoch_==(std::numeric_limits<std::uint64_t>::max)()) return;
+        const auto epoch=++draftOwnerEpoch_;
+        const auto aim=goal.getSelectedId()==2 ? trial::Aim::clarity :
+                       goal.getSelectedId()==3 ? trial::Aim::warmth : trial::Aim::natural;
         const auto origin=dry;
         const auto revision=source->info.revision;
         const auto range=api::SampleRange{start,end-start};
@@ -586,8 +656,9 @@ private:
         const auto sourceName=origin.getFileName();
         const auto rr=source->info.sampleRate;
         const auto text=sourceName+"  ·  "+timeAt(static_cast<double>(start)/rr)+" – "+timeAt(static_cast<double>(end)/rr);
-        const auto current=[safe=SafePointer<Workbench>(this),origin,revision,range,lane] {
-            if (!safe || !safe->draftContext() || safe->dry!=origin || safe->source->info.revision!=revision ||
+        const auto current=[safe=SafePointer<Workbench>(this),epoch,origin,revision,range,lane] {
+            if (!safe || safe->draftOwnerEpoch_!=epoch || !safe->draftContext() ||
+                safe->dry!=origin || safe->source->info.revision!=revision ||
                 safe->start!=range.startFrame || safe->end-safe->start!=range.frameCount) return false;
             return lane ? safe->channel.getSelectedId()==static_cast<int>(*lane)+1 : safe->source->info.channels==1;
         };
@@ -599,7 +670,7 @@ private:
 #endif
         try {
             draftWindow_=std::make_unique<draftUI::Window>(api::SuggestionDraft::Selection{
-                nativePath(origin),revision,range,lane},text,current,smoke);
+                nativePath(origin),revision,range,lane},epoch,aim,text,current,smoke);
             draftWindow_->activate();
 #if VOXGLEAM_DESKTOP_SMOKE
             if (smoke) std::cerr<<"DRAFT_OPEN "<<start<<" "<<end<<" output="<<output.opened()<<std::endl;
@@ -861,9 +932,12 @@ private:
                refresh{tr("刷新输出设备")}, play{tr("播放")}, stop{tr("归零")}, loop{tr("循环")},
                reveal{tr("选择并揭晓")}, noVote{tr("无偏好")}, tab{tr("分析")};
     TextButton openProject{tr("打开工程")}, saveProject{tr("保存工程")}, rackTab{tr("机架")};
-    RackPanel rackPanel;
+    // The visible recorder has no production lease and this build cannot
+    // start either transport. Switch to requireOwners before binding them.
+    RackWithScenes rackPanel{rackScene::TransportBinding::noInAppTransportsInThisBuild};
     TextButton suggestionButton{tr("离线建议")};
     std::unique_ptr<draftUI::Window> draftWindow_;
+    std::uint64_t draftOwnerEpoch_{};
     std::array<TextButton, 4> buttons;
     ComboBox goal, devices, channel;
     Label name, dryLine, roomLine, rate, duration, status, clock;
@@ -887,7 +961,9 @@ private:
 void Workbench::update() {
     const bool hasSource = source.has_value();
     const bool ready = clipsReady != nullptr;
-    suggestionButton.setEnabled(draftContext());
+    const auto draftAllowed=draftContext();
+    suggestionButton.setEnabled(draftAllowed);
+    if (!draftAllowed && draftWindow_) draftWindow_->revokeTrial();
     open.setEnabled(!busy); openRoom.setEnabled(!busy); clearRoom.setEnabled(!busy && room != File());
     pickOutput.setEnabled(!busy); goal.setEnabled(!busy); cancel.setEnabled(busy);
     const bool stereo = hasSource && source->info.channels == 2;
