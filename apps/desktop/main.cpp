@@ -1,4 +1,7 @@
 #include "output.hpp"
+#if !JUCE_WINDOWS
+#include "anonymous_listen.hpp"
+#endif
 #if defined(VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD) && VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD
 #include "startup_guard_entry.hpp"
 #endif
@@ -938,6 +941,9 @@ private:
         closeDraft();
         rackVisible = next;
         if (next && (demoPending || demoLoading)) worker.request_stop();
+#if !JUCE_WINDOWS
+        if (next && listenPending) worker.request_stop();
+#endif
         if (next) {
             // Keep source/range/choice and offline work, but stop any explicitly
             // opened Analysis output. The rack never inherits the endpoint.
@@ -995,34 +1001,111 @@ private:
         if (play.getButtonText() != caption) play.setButtonText(caption);
     }
 #if !JUCE_WINDOWS
+    static void checkListenFolder(const File& current, const File& outputFolder,
+                                  voxgleam::desktop::anonymous_listen::Shape shape,
+                                  std::stop_token token) {
+        namespace listen = voxgleam::desktop::anonymous_listen;
+        namespace dd = voxgleam::app::detail;
+        if (outputFolder.getParentDirectory()!=current) throw dd::Invalid("unowned audition folder");
+        listen::detail::requireSession(nativePath(current));
+        const auto folder=nativePath(outputFolder);
+        listen::detail::requireSession(folder);
+        const auto bytes=static_cast<std::uint32_t>(shape.frames)*4;
+        unsigned found=0;
+        for (const auto& item: fs::directory_iterator(folder)) {
+            dd::checkpoint(token);
+#if JUCE_MAC
+            // Finder may add its own hidden view-state file to a visited folder.
+            if (item.path().filename()==".DS_Store" &&
+                item.symlink_status().type()==fs::file_type::regular) continue;
+#endif
+            unsigned i=0;
+            for (;i<shape.tracks;++i)
+                if (item.path().filename()==fs::path(std::string(1,static_cast<char>('A'+i))+".wav")) break;
+            if (i==shape.tracks || (found & (1u<<i))) throw dd::Invalid("unexpected audition entry");
+            std::array<unsigned char,56> header{};
+            const auto info=listen::detail::laneRevision(item.path());
+            if (info.fileBytes!=bytes+header.size()) throw dd::Invalid("audition WAV size changed");
+            std::ifstream in(item.path(),std::ios::binary);
+            if (!in.read(reinterpret_cast<char*>(header.data()),header.size()) ||
+                !listen::detail::canonical(header,shape,bytes))
+                throw dd::Invalid("audition WAV header changed");
+            found|=1u<<i;
+        }
+        if (found!=(1u<<shape.tracks)-1) throw dd::Invalid("audition WAV missing");
+    }
+
     void locateAudition() {
-        if (rackVisible || interactionsLocked() || !clipsReady) return;
-        const auto available = [this] {
-            if (session.isSymbolicLink() || !session.isDirectory()) return false;
-            for (int i = 0; i < clipsReady->count; ++i) {
-                const auto label = String::charToString(static_cast<juce_wchar>('A' + i));
-                const auto lane = session.getChildFile(label + ".wav");
-                if (lane.isSymbolicLink() || !lane.existsAsFile()) return false;
-            }
-            return true;
-        };
-        if (!available()) {
+        namespace listen = voxgleam::desktop::anonymous_listen;
+        if (rackVisible || interactionsLocked() || !clipsReady || session==File()) return;
+        if (clipsReady->count<2 || clipsReady->count>4 ||
+            (clipsReady->rate!=44100 && clipsReady->rate!=48000) ||
+            clipsReady->length<=0 || clipsReady->length>clipsReady->rate*30) {
             statusText(tr("试听文件不可用，请重新生成。"));
- #if VOXGLEAM_DESKTOP_SMOKE
-            if (smokeParent.isDirectory()) std::cerr << "AUDITION_LOCATION_UNAVAILABLE" << std::endl;
- #endif
             return;
         }
- #if JUCE_MAC
-        session.revealToUser(); // Select only the session directory. Never launch a WAV.
- #else
-        SystemClipboard::copyTextToClipboard(session.getFullPathName());
-        statusText(tr("已复制试听目录路径。"));
-  #if VOXGLEAM_DESKTOP_SMOKE
-        if (smokeParent.isDirectory() && SystemClipboard::getTextFromClipboard()==session.getFullPathName())
-            std::cerr << "AUDITION_LOCATION_COPIED" << std::endl;
-  #endif
- #endif
+        const listen::Shape shape{static_cast<unsigned>(clipsReady->count),
+                                  static_cast<unsigned>(clipsReady->rate),
+                                  static_cast<uint64_t>(clipsReady->length)};
+        const auto current=session;
+        const auto cached=listenFolder;
+        const auto suffix=cached==File() ? Uuid().toString().toStdString() : std::string{};
+        if (worker.joinable()) worker.join();
+        const auto gen=++generation;
+        busy=listenPending=true;
+        statusText(cached==File() ? tr("正在准备匿名试听副本…") : tr("正在校验试听目录…"));
+        update();
+        try {
+            worker=std::jthread([safe=SafePointer<Workbench>(this),gen,current,cached,suffix,shape](std::stop_token token) {
+                File prepared;
+                try {
+                    if (cached==File())
+                        prepared=asFile(listen::publish(nativePath(current),suffix,shape,token));
+                    else {
+                        checkListenFolder(current,cached,shape,token);
+                        prepared=cached;
+                    }
+                } catch (const api::detail::Cancelled&) {}
+                catch (const std::exception&) { /* Leave this listening session intact. */ }
+                MessageManager::callAsync([safe,gen,current,prepared,token] {
+                    if (!safe || safe->generation!=gen || !safe->listenPending) return;
+                    safe->busy=safe->listenPending=false;
+                    const bool currentSession=safe->session==current && safe->clipsReady;
+                    if (currentSession && prepared!=File()) safe->listenFolder=prepared;
+                    if (!currentSession || token.stop_requested() || safe->rackVisible) {
+                        safe->statusText(prepared==File() ? tr("已取消定位试听目录。") :
+                                                             tr("已取消定位；试听副本仍保存在本地。"));
+                    } else if (prepared==File()) {
+                        safe->statusText(tr("试听目录不可用，请重新生成盲听。"));
+#if VOXGLEAM_DESKTOP_SMOKE
+                        if (safe->smokeParent.isDirectory()) std::cerr << "AUDITION_LOCATION_UNAVAILABLE" << std::endl;
+#endif
+                    } else {
+#if JUCE_MAC
+                        // JUCE revealToUser selects this directory in its parent,
+                        // where the original session's reveal.json is visible.
+                        if (prepared.isDirectory() && !prepared.isSymbolicLink() && prepared.startAsProcess())
+                            safe->statusText(tr("已打开匿名试听目录。"));
+                        else
+                            safe->statusText(tr("无法打开试听目录，请重新生成盲听。"));
+#else
+                        SystemClipboard::copyTextToClipboard(prepared.getFullPathName());
+                        safe->statusText(tr("已复制试听目录路径。"));
+#if VOXGLEAM_DESKTOP_SMOKE
+                        if (safe->smokeParent.isDirectory() &&
+                            SystemClipboard::getTextFromClipboard()==prepared.getFullPathName())
+                            std::cerr << "AUDITION_LOCATION_COPIED" << std::endl;
+#endif
+#endif
+                    }
+                    safe->update();
+                });
+            });
+        } catch (const std::exception&) {
+            busy=listenPending=false;
+            statusText(tr("无法准备试听目录。"));
+            update();
+        }
     }
 #endif
     void enumerate() {
@@ -1036,6 +1119,9 @@ private:
     void stopOutput() { output.close(); pendingSeek = 0; }
     void invalidate() {
         closeDraft();
+#if !JUCE_WINDOWS
+        listenFolder=File();
+#endif
         stopOutput(); clipsReady.reset(); session = File(); exported = File(); diagnostics = var(); previousChoice.clear(); revealed = false; chosen.reset(); selected = 0;
     }
     void statusText(const String& s) { status.setText(s, dontSendNotification); }
@@ -1260,6 +1346,8 @@ private:
     ComboBox goal, devices, channel;
 #if !JUCE_WINDOWS
     Label playbackMode;
+    File listenFolder;
+    bool listenPending{};
 #endif
     Label name, dryLine, roomLine, rate, duration, status, clock;
     TextEditor diag;
