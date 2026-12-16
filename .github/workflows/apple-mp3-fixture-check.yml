@@ -1,0 +1,22 @@
+name: Apple Silicon MP3 isolation check
+on:
+  push:
+    branches: [apple-mp3-fixture-check]
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: ${{ github.repository == 'coder-zhuzm/VoxGleam' && toJSON(github.event.repository.private) == 'false' }}
+    runs-on: xcode-27
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate fixed synthetic fixtures with Apple software decoder only
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 && "$(sw_vers -productVersion)" == 27.* ]]
+          python3 -B tests/desktop/vg_apple_mp3_preview_runner.py --verify-fixtures
+          python3 -B tests/desktop/vg_apple_mp3_preview_runner.py
