@@ -137,7 +137,7 @@ public:
         repaint();
     }
 private:
-    Rectangle<int> graphBounds() const { return getLocalBounds().reduced(8, 0).withTrimmedTop(27).withTrimmedBottom(26); }
+    juce::Rectangle<int> graphBounds() const { return getLocalBounds().reduced(8, 0).withTrimmedTop(27).withTrimmedBottom(26); }
     float xAt(int x) const {
         auto r = graphBounds();
         return jlimit(0.f, 1.f, static_cast<float>(x - r.getX()) / std::max(1, r.getWidth()));

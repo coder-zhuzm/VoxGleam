@@ -37,7 +37,7 @@ inline bool isLink(const fs::path& path) {
 }
 inline fs::path stringPath(const String& text) {
 #if JUCE_WINDOWS
-    return fs::path(text.toWideCharPointer().getAddress());
+    return fs::path(text.toWideCharPointer());
 #else
     return fs::path(text.toRawUTF8());
 #endif

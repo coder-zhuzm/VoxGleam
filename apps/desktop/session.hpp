@@ -12,7 +12,7 @@ using namespace juce;
 inline String tr(const char* utf8) { return String::fromUTF8(utf8); }
 inline fs::path nativePath(const File& f) {
 #if JUCE_WINDOWS
-    return fs::path(f.getFullPathName().toWideCharPointer().getAddress());
+    return fs::path(f.getFullPathName().toWideCharPointer());
 #else
     return fs::path(f.getFullPathName().toRawUTF8());
 #endif
