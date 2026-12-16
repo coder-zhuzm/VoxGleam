@@ -113,3 +113,8 @@ target_include_directories(vg_coreaudio_backing_integration PRIVATE "${PROJECT_S
 target_link_libraries(vg_coreaudio_backing_integration PRIVATE Threads::Threads)
 add_test(NAME vg_coreaudio_backing_integration COMMAND vg_coreaudio_backing_integration)
 set_tests_properties(vg_coreaudio_backing_integration PROPERTIES TIMEOUT 20)
+
+add_executable(vg_four_band_eq four_band_eq_test.cpp)
+target_compile_features(vg_four_band_eq PRIVATE cxx_std_20)
+target_include_directories(vg_four_band_eq PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+add_test(NAME vg_four_band_eq COMMAND vg_four_band_eq)

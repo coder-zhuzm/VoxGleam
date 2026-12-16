@@ -11,6 +11,8 @@
 #include <limits>
 #include <span>
 
+namespace voxgleam::routing::software_rate { class OutputAdapter; }
+
 namespace voxgleam::routing::external_sink {
 
 namespace fifo = voxgleam::rack::async_clock;
@@ -20,7 +22,7 @@ using Time=std::chrono::steady_clock::time_point;
 // Only a local render endpoint verified as the explicitly chosen virtual
 // line. OBS (if configured independently) may consume it; this owner does not
 // enumerate OBS, select its inputs, communicate with it, or use the network.
-enum class Platform { unknown, windows, mac };
+enum class Platform { unknown, windows, mac, softwareFixture };
 struct Target {
     Platform platform{};
     std::array<std::uint8_t,32> nativeId{};
@@ -112,21 +114,21 @@ struct View {
 // all native events have discharged the exact epoch's close proof.
 class Sink final {
 public:
-    // Merely issue a UI challenge. This does not acquire or start an output.
+    // Merely issue a UI challenge. Physical requests still require identical
+    // nominal rates. There is no native opt-in to the software fixture.
     [[nodiscard]] Review review(const Request& wanted,const SelectionFacts& fresh,Time now) noexcept {
-        review_={}; reviewedAt_={};
-        if(bound_ || !valid(wanted) || !matches(wanted,fresh) || !nextReview()) return {};
-        review_={reviewSequence_,wanted}; reviewedAt_=now;
-        return review_;
+        return reviewImpl(wanted,fresh,now,{});
     }
     [[nodiscard]] Id confirmOpen(const Review& visible,bool userApproved,
                                  const SelectionFacts& fresh,Time now) noexcept {
         if(!visible.challenge || visible.challenge!=review_.challenge) return 0;
         const auto saved=review_; review_={};
+        const auto transform=reviewedTransform_; reviewedTransform_={};
         if(bound_ || saved.visible!=visible.visible || !userApproved || now<reviewedAt_ ||
            now-reviewedAt_>std::chrono::seconds(30) || !matches(saved.visible,fresh) ||
            sequence_>=maxEpoch) return 0;
         wanted_=saved.visible;
+        transform_=transform;
         bound_=++sequence_;
         handle_=0;
         fifoOwned_=false;
@@ -155,7 +157,7 @@ public:
             (void)trip(id,Fault::unverifiedOpen);
             return false;
         }
-        if(!fifo_.configureQuiescent(id,budget(wanted_))) {
+        if(!fifo_.configureQuiescent(id,budget(wanted_,transform_))) {
             (void)trip(id,Fault::unverifiedOpen);
             return false;
         }
@@ -225,6 +227,10 @@ public:
         bound_=handle_=0;
         fifoOwned_=false;
         review_={};
+        reviewedTransform_={};
+        // Keep the retired budget visible, and do not call its transform.
+        transform_.apply=nullptr;
+        transform_.owner=nullptr;
         return true;
     }
 
@@ -253,7 +259,19 @@ public:
             (void)trip(f.sinkEpoch,why);
             return Feed::sinkFailed;
         }
-        const auto result=fifo_.push(f.sinkEpoch,f.stamp,{l,r});
+        // Only the software fixture can present this private transformer.
+        // It sees the already limited external copy, never a raw/local stem.
+        auto result=fifo::Code::accepted;
+        if(transform_.apply) {
+            const auto converted=transform_.apply(transform_.owner,f.sinkEpoch,f.stamp,{l,r});
+            result=converted.code;
+            if(result==fifo::Code::accepted) {
+                if(converted.input.left.empty()) return Feed::ignored; // waiting for lookahead/start
+                result=fifo_.push(f.sinkEpoch,converted.stamp,converted.input);
+            }
+        } else {
+            result=fifo_.push(f.sinkEpoch,f.stamp,{l,r});
+        }
         if(result==fifo::Code::accepted) return Feed::queued;
         if(state(f.sinkEpoch)!=State::active) return Feed::ignored;
         (void)trip(f.sinkEpoch,queueFault(result));
@@ -314,10 +332,29 @@ public:
         const auto queue=fifoOwned_?fifo_.metrics():!bound_?lastDrainMetrics_:fifo::Metrics{};
         const auto topo=bound_?TopologyLease::held:
                         sequence_?TopologyLease::stoppedAndDrained:TopologyLease::neverAdmitted;
-        return {bound_,p,topo,reason(s),queue,budget(wanted_).queueBudgetUs()};
+        return {bound_,p,topo,reason(s),queue,budget(wanted_,transform_).queueBudgetUs()};
     }
 
 private:
+    friend class ::voxgleam::routing::software_rate::OutputAdapter;
+    struct ConvertedPacket {
+        fifo::Code code{fifo::Code::stale};
+        fifo::Stamp stamp{};
+        fifo::Input input{};
+    };
+    struct Transform {
+        void* owner{};
+        unsigned maxPacket{}; // positive only for the fixture's converted producer clock
+        ConvertedPacket (*apply)(void*,Id,fifo::Stamp,fifo::Input) noexcept {};
+    };
+    Review reviewImpl(const Request& wanted,const SelectionFacts& fresh,Time now,
+                      Transform transform) noexcept {
+        review_={}; reviewedTransform_={}; reviewedAt_={};
+        if(bound_ || !valid(wanted,transform) || !matches(wanted,fresh) || !nextReview()) return {};
+        review_={reviewSequence_,wanted}; reviewedTransform_=transform; reviewedAt_=now;
+        return review_;
+    }
+
     enum class State : Id {
         idle,opening,prepared,active,
         userStopped,sourceLost,targetLost,unverifiedOpen,badBuffer,badSamples,badClock,overflow,underflow
@@ -373,20 +410,27 @@ private:
             default: return Fault::targetLost;
         }
     }
-    static bool valid(const Request& r) noexcept {
+    static bool valid(const Request& r,const Transform& transform) noexcept {
         const auto size=r.source.frames,period=r.target.frames;
         const auto q=r.queue;
-        return r.source.nativeLease && r.source.tapTopology &&
-            (r.source.rate==44100 || r.source.rate==48000) && r.source.rate==r.target.rate &&
-            (size==128 || size==256) && (period==128 || period==256) &&
+        const auto b=budget(r,transform);
+        const bool fixture=transform.owner && transform.apply && transform.maxPacket &&
+            transform.maxPacket<=fifo::Bridge::maxPacket && r.target.platform==Platform::softwareFixture &&
+            r.source.rate!=r.target.rate && (r.target.rate==44100 || r.target.rate==48000);
+        const bool ordinary=!transform.maxPacket && !transform.owner && !transform.apply &&
             (r.target.platform==Platform::windows || r.target.platform==Platform::mac) &&
+            r.source.rate==r.target.rate;
+        return r.source.nativeLease && r.source.tapTopology &&
+            (r.source.rate==44100 || r.source.rate==48000) && (fixture || ordinary) &&
+            (size==128 || size==256) && (period==128 || period==256) &&
             r.target.incarnation && r.target.catalogRevision &&
             std::ranges::any_of(r.target.nativeId,[](auto v){return v!=0;}) &&
             q.targetFill>=2*period && q.targetFill<=q.maxFill && q.maxFill<=fifo::Bridge::capacity &&
-            q.maxFill-q.targetFill>=std::max(size,period) && q.maxPpm>0 && q.maxPpm<=250;
+            q.maxFill-q.targetFill>=std::max(b.captureMax,period) && q.maxPpm>0 && q.maxPpm<=250;
     }
-    static fifo::Budget budget(const Request& r) noexcept {
-        return {r.source.rate,r.target.rate,r.source.frames,r.target.frames,
+    static fifo::Budget budget(const Request& r,const Transform& transform) noexcept {
+        return {transform.maxPacket?r.target.rate:r.source.rate,r.target.rate,
+                transform.maxPacket?transform.maxPacket:r.source.frames,r.target.frames,
                 r.queue.targetFill,r.queue.maxFill,r.queue.maxPpm};
     }
     static bool sourceMatches(const Request& w,const SelectionFacts& f) noexcept {
@@ -416,6 +460,7 @@ private:
     Request wanted_{};
     Review review_{};
     Time reviewedAt_{};
+    Transform reviewedTransform_{},transform_{};
     Id bound_{},handle_{},sequence_{},reviewSequence_{};
     bool fifoOwned_{};
     fifo::Metrics lastDrainMetrics_{};

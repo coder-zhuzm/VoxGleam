@@ -1,5 +1,6 @@
 #pragma once
 #include "core/rack/callback.hpp"
+#include "core/rack/four_band_eq.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -186,6 +187,19 @@ public:
     }
     const Snapshot& snapshot() const noexcept { return saved_; }
 
+    // Stopped, narrow commit: only the four peak bands can change. No
+    // plugin slot or external binary is affected, so no new scan is needed;
+    // later explicit prepareBuiltins/recall still checks every occupied slot.
+    [[nodiscard]] Result replacePeakEq(const four_eq::Bands& displayed,
+                                       const four_eq::Bands& proposed) noexcept {
+        if (locked()) return {Error::locked};
+        auto& current=saved_.current;
+        if (displayed!=four_eq::join(current.effects.eq,current.extraEq) || !four_eq::valid(proposed))
+            return {Error::invalid};
+        current.effects.eq={proposed[0],proposed[1]};
+        current.extraEq={proposed[2],proposed[3]};
+        return {};
+    }
     // Edit a copy of current, then commit once. This is the only path for
     // insert, removal, bypass, reordering and recall of factory/custom scenes.
     [[nodiscard]] Result replace(const Scene& draft,Inventory inventory={}) {
