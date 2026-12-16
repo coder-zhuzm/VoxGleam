@@ -4,7 +4,8 @@ param(
   [Parameter(Mandatory=$true)][string]$Juce,
   [Parameter(Mandatory=$true)][string]$Ebur128,
   [Parameter(Mandatory=$true)][string]$Scratch,
-  [switch]$Launch
+  [switch]$Launch,
+  [switch]$ProjectSmoke
 )
 $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Native Windows required; no emulation.' }
@@ -35,7 +36,7 @@ Run-Checked cmake @('--install',$MeterBuild,'--config','Release','--prefix',$Met
 $MeterDll = Join-Path $MeterInstall 'bin/ebur128.dll'
 if (!(Test-Path -LiteralPath $MeterDll -PathType Leaf)) { throw 'Missing native ebur128.dll' }
 Run-Checked cmake (@('-S',$Source,'-B',$Build,'-DBUILD_TESTING=ON','-DVOXGLEAM_TEST_OFFLINE=ON',
-  '-DVOXGLEAM_BUILD_DESKTOP=ON','-DVOXGLEAM_BUILD_VST3=OFF',"-DVOXGLEAM_JUCE_SOURCE_DIR=$Juce") + $Generator)
+  '-DVOXGLEAM_BUILD_DESKTOP=ON','-DVOXGLEAM_BUILD_VST3=OFF',"-DVOXGLEAM_JUCE_SOURCE_DIR=$Juce", "-DVOXGLEAM_ENABLE_DESKTOP_SMOKE=$($ProjectSmoke.IsPresent)") + $Generator)
 Run-Checked cmake @('--build',$Build,'--config','Release','--parallel','2')
 $Desktop = Join-Path $Build 'apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.exe'
 $Cli = Join-Path $Build 'Release/voxgleam.exe'
@@ -85,6 +86,11 @@ if ($Launch) {
   }
 } else {
   Write-Host 'Desktop linked only; native window launch not requested.'
+}
+if ($ProjectSmoke) {
+  $ProjectWav = Join-Path $Fixture 'synthetic-project.wav'
+  Run-Checked python @('-c','import sys,wave; w=wave.open(sys.argv[1],"wb"); w.setparams((1,2,48000,0,"NONE","not compressed")); w.writeframes(b"\x00"*(2*48000*12)); w.close()',$ProjectWav)
+  Run-Checked python @((Join-Path $Source 'tests/desktop/project_smoke.py'),$Desktop,$ProjectWav,(Join-Path $Scratch 'fixture-project'))
 }
 if ((Get-FileHash -LiteralPath $Wav -Algorithm SHA256).Hash -ne $Original) { throw 'Synthetic source changed' }
 Get-FileHash -LiteralPath $Desktop,$MeterDll,$Cli,$Wav -Algorithm SHA256 | Format-Table Algorithm,Hash,Path -AutoSize
