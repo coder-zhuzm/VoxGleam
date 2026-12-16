@@ -2,6 +2,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "core/recommend/suggestion.hpp"
 #include "core/use_case/suggestion_snapshot.hpp"
+#include "core/use_case/suggestion_file.hpp"
 #include <algorithm>
 #include <functional>
 #include <memory>
@@ -10,6 +11,7 @@
 namespace desktop {
 namespace localSuggestion = voxgleam::recommend::suggestion;
 namespace snapshots = voxgleam::app::suggestion_snapshot;
+namespace files = voxgleam::app::suggestion_file;
 
 // A workbench-owned Target, on the message thread, must outlive this panel.
 // Only construct for a real isolated offline draft. Do not derive "stopped"
@@ -74,7 +76,7 @@ public:
         status_.setMinimumHorizontalScale(.76f);
 
         addAndMakeVisible(input_);
-        input_.setTitle(tx("建议 JSON，粘贴后按校验"));
+        input_.setTitle(tx("建议 JSON，粘贴后按校验，也可打开本地参数文件"));
         input_.setComponentID("suggest.input");
         input_.setExplicitFocusOrder(1);
         input_.setMultiLine(true,true);
@@ -90,6 +92,7 @@ public:
         input_.setColour(juce::CaretComponent::caretColourId, mint);
         input_.setTextToShowWhenEmpty(tx("粘贴 JSON…"), quiet);
         input_.onTextChange = [this] {
+            if (fileOpened_) { fileOpened_=false; updateMode(); }
             const auto bytes = input_.getText().getNumBytesAsUTF8();
             count_.setText(String(static_cast<int>(bytes))+" / 4096 B", juce::dontSendNotification);
             if (preview_ && input_.getText()!=reviewedText_) {
@@ -131,13 +134,16 @@ public:
         configureButton(save_,"suggest.save",6,false);
         save_.setTitle(tx("将已确认的离线草稿另外保存为新 JSON；不会覆盖"));
         save_.onClick=[this]{ chooseSave(); };
+        configureButton(open_,"suggest.open",7,false);
+        open_.setTitle(tx("打开一个本地 JSON 建议，仅预览参数差异"));
+        open_.onClick=[this]{ chooseOpen(); };
         validate_.onClick=[this]{ validate(); };
         apply_.onClick=[this]{ apply(); };
         undo_.onClick=[this]{ undo(); };
         refreshTarget();
         if (available()) notice(tx("粘贴后校验；应用前不会写入。"));
     }
-    ~SuggestionPanel() override { cancelSavePick(); table_.setModel(nullptr); }
+    ~SuggestionPanel() override { cancelFilePicks(); table_.setModel(nullptr); }
 
     // Production binds the cheap owner check and an on-demand file revision
     // check. Isolated synthetic drafts may omit them; Review still checks
@@ -149,11 +155,12 @@ public:
     }
     void refreshActions() { updateButtons(); }
     void setFeatureCopyObserved(bool observed) {
-        mode_.setText(observed ? tx("本窗曾复制特征 · 回复来源未核验") :
-                                 tx("手动粘贴 · 来源未核验"),juce::dontSendNotification);
+        featureCopyObserved_=observed;
+        updateMode();
     }
     void revokeReviewContext() {
-        cancelSavePick();
+        cancelFilePicks();
+        fileOpened_=false;
         setFeatureCopyObserved(false);
         if (preview_) clearPreview();
         updateButtons();
@@ -181,7 +188,9 @@ public:
     // Call when leaving this view to discard pending paste and preview. Undo
     // is project-scoped; destroy the panel when the draft context is replaced.
     void clearPaste() {
-        cancelSavePick();
+        cancelFilePicks();
+        fileOpened_=false;
+        updateMode();
         clearPreview();
         rejectedInsertion_=false;
         rejectedText_.clear();
@@ -192,7 +201,7 @@ public:
     }
     void focusPaste() { if (input_.isEnabled()) input_.grabKeyboardFocus(); }
     void visibilityChanged() override {
-        if (!isShowing()) cancelSavePick();
+        if (!isShowing()) cancelFilePicks();
         updateButtons();
     }
 
@@ -229,7 +238,8 @@ public:
         if (stacked) r.removeFromTop(7);
         else { paste.removeFromRight(7); r.removeFromLeft(7); }
         auto caption=paste.removeFromTop(26);
-        count_.setBounds(caption.removeFromRight(106));
+        count_.setBounds(caption.removeFromRight(92));
+        open_.setBounds(caption.removeFromRight(110).reduced(3,1));
         inputLabel_.setBounds(caption);
         input_.setBounds(paste);
         auto diffCaption=r.removeFromTop(26);
@@ -252,6 +262,11 @@ private:
     static inline const auto mint=Colour::fromRGB(177,246,161);
     static inline const auto amber=Colour::fromRGB(247,199,116);
 
+    void updateMode() {
+        mode_.setText(fileOpened_ ? tx("本地参数文件 · 来源未核验") :
+                      featureCopyObserved_ ? tx("本窗曾复制特征 · 回复来源未核验") :
+                                             tx("手动粘贴 · 来源未核验"),juce::dontSendNotification);
+    }
     bool available() const {
         return target_.recording==Transport::stopped && target_.streaming==Transport::stopped;
     }
@@ -324,7 +339,7 @@ private:
     }
     void updateButtons() {
         const auto can=available() && inOwnerReview();
-        const auto canStage=can && !sourceLocked_;
+        const auto canStage=can && !sourceLocked_ && !openPick_;
         const auto bytes=input_.getText().getNumBytesAsUTF8();
         if (rejectedInsertion_ && input_.getText()!=rejectedText_) {
             rejectedInsertion_=false;
@@ -332,8 +347,9 @@ private:
         }
         validate_.setEnabled(canStage && bytes>0 && !rejectedInsertion_);
         apply_.setEnabled(canStage && bool(preview_) && input_.getText()==reviewedText_);
-        undo_.setEnabled(can && bool(applied_));
-        save_.setEnabled(canSave() && !savePick_);
+        undo_.setEnabled(can && !openPick_ && bool(applied_));
+        save_.setEnabled(canSave() && !savePick_ && !openPick_);
+        open_.setEnabled(canOpen() && !openPick_);
     }
 
     bool canSave() const {
@@ -347,7 +363,7 @@ private:
         saveChooser_.reset();
     }
     void chooseSave() {
-        if (savePick_ || !canSave() || !authorizeReviewAction(true)) return;
+        if (savePick_ || openPick_ || !canSave() || !authorizeReviewAction(true)) return;
         try {
             auto shot=snapshots::AcceptedDraft::capture(target_,applied_);
             if (!shot) { notice(tx("草稿无法另存"),true); return; }
@@ -405,17 +421,108 @@ private:
         if (save_.isEnabled()) save_.grabKeyboardFocus();
     }
 
+
+    struct OpenPick { Target draft; String input; };
+    bool canOpen() const {
+        return isShowing() && available() && inOwnerReview() && !sourceLocked_ && !savePick_;
+    }
+    bool sameOpenContext(const OpenPick& pick) const {
+        return canOpen() && pick.draft.revision==target_.revision &&
+               pick.draft.params==target_.params && pick.input==input_.getText();
+    }
+    void cancelOpenPick() {
+        openPick_.reset(); // Cancel late callbacks before dismissing the dialog.
+        openChooser_.reset();
+    }
+    void cancelFilePicks() { cancelSavePick(); cancelOpenPick(); }
+    void chooseOpen() {
+        if (openPick_ || !canOpen() || !authorizeReviewAction(true)) return;
+        try {
+            openPick_=std::make_shared<const OpenPick>(OpenPick{target_,input_.getText()});
+            openChooser_=std::make_unique<juce::FileChooser>(
+                tx("打开参数文件 · 本地 JSON"),
+                juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),"*.json",false);
+            updateButtons();
+            openChooser_->launchAsync(juce::FileBrowserComponent::openMode |
+                                     juce::FileBrowserComponent::canSelectFiles,
+                [safe=SafePointer<SuggestionPanel>(this),pick=openPick_](const juce::FileChooser& dialog) {
+                    if (!safe) return;
+                    const auto selected=dialog.getResults();
+                    const auto oneFile=selected.size()==1 ? selected[0] : juce::File{};
+                    juce::MessageManager::callAsync([safe,pick,oneFile,number=selected.size()] {
+                        if (safe) safe->finishOpen(pick,oneFile,number);
+                    });
+                });
+        } catch (...) {
+            cancelOpenPick();
+            notice(tx("未打开 · 文件选择器不可用"),true);
+            updateButtons();
+        }
+    }
+    void finishOpen(const std::shared_ptr<const OpenPick>& pick,const juce::File& file,int number) {
+        if (!pick || pick!=openPick_) return;
+        cancelOpenPick();
+        if (!isShowing()) return;
+        if (number==0) {
+            // Do not consume a previous draft ticket when the person cancels.
+            notice(tx("已取消 · 草稿未修改"));
+        } else {
+            // A completed but invalid attempt must not leave an old proposal
+            // armed under the new action. Keep the typed text and applied draft.
+            clearPreview();
+            if (number!=1 || file==juce::File()) {
+                notice(tx("请选择一个本地 JSON 文件"),true);
+            } else if (!sameOpenContext(*pick) || !authorizeReviewAction(true)) {
+                notice(tx("干声或草稿已变化 · 未打开"),true);
+            } else {
+                files::Result found;
+                try {
+#if JUCE_WINDOWS
+                    const std::filesystem::path path(file.getFullPathName().toWideCharPointer());
+#else
+                    const std::filesystem::path path(file.getFullPathName().toRawUTF8());
+#endif
+                    found=files::readChosen(path,target_,[this,&pick] {
+                        return sameOpenContext(*pick) && (!sourceStillCurrent_ || sourceStillCurrent_());
+                    });
+                } catch (...) { /* do not log a pathname or the file contents */ }
+                if (found.status==files::Status::loaded) {
+                    input_.setText(String::fromUTF8(found.text.data(),static_cast<int>(found.text.size())),false);
+                    count_.setText(String(static_cast<int>(input_.getText().getNumBytesAsUTF8()))+" / 4096 B",
+                                   juce::dontSendNotification);
+                    rejectedInsertion_=false;
+                    rejectedText_.clear();
+                    fileOpened_=true;
+                    updateMode();
+                    stageProposal(input_.getText(),true); // No confirmation or target mutation from opening a file.
+                    return;
+                }
+                switch (found.status) {
+                    case files::Status::tooLarge: notice(tx("超过 4096 字节 · 未打开"),true); break;
+                    case files::Status::rejected: notice(describe(found.validation)+tx(" · 未打开"),true); break;
+                    case files::Status::stale: notice(tx("干声或草稿已变化 · 未打开"),true); break;
+                    case files::Status::unsafe: notice(tx("请选择普通本地 JSON · 不支持链接"),true); break;
+                    default: notice(tx("文件不可读取 · 未打开"),true); break;
+                }
+            }
+        }
+        updateButtons();
+        if (open_.isEnabled()) open_.grabKeyboardFocus();
+    }
+
     void validate() {
-        if (!authorizeReviewAction(true)) return;
+        if (openPick_ || !authorizeReviewAction(true)) return;
         if (rejectedInsertion_) { notice(tx("请先替换过大的粘贴内容"),true); return; }
-        const auto text=input_.getText();
+        stageProposal(input_.getText(),false);
+    }
+    void stageProposal(const String& text,bool fromFile) {
         const auto bytes=text.getNumBytesAsUTF8();
         if (bytes>4096) { clearPreview(); notice(describe(Error::tooLarge),true); updateButtons(); return; }
         const auto result=review_.stage(std::string_view(text.toRawUTF8(),bytes));
         preview_=result.preview;
         reviewedText_=preview_ ? text : String{};
         showDiff();
-        notice(preview_ ? tx("已校验 · 未应用") : describe(result.error),
+        notice(preview_ ? (fromFile ? tx("已打开 · 未应用") : tx("已校验 · 未应用")) : describe(result.error),
                !preview_ && result.error!=Error::noChange);
         updateButtons();
         if (preview_) {
@@ -425,7 +532,7 @@ private:
         }
     }
     void apply() {
-        if (!authorizeReviewAction(true)) return;
+        if (openPick_ || !authorizeReviewAction(true)) return;
         if (!preview_ || input_.getText()!=reviewedText_) {
             clearPreview(); notice(tx("内容已变更，请重新校验"),true); updateButtons();
             return;
@@ -439,7 +546,7 @@ private:
         if (result==Error::ok) table_.grabKeyboardFocus();
     }
     void undo() {
-        if (!authorizeReviewAction(false)) return;
+        if (openPick_ || !authorizeReviewAction(false)) return;
         const auto result=review_.undo(applied_,localSuggestion::Consent::confirmedLocally);
         applied_.reset();
         clearPreview();
@@ -519,13 +626,15 @@ private:
     Ticket preview_,applied_;
     String reviewedText_,rejectedText_;
     std::function<bool()> ownerAllows_,sourceStillCurrent_;
-    bool wasLocked_{},rejectedInsertion_{},sourceLocked_{};
+    bool wasLocked_{},rejectedInsertion_{},sourceLocked_{},featureCopyObserved_{},fileOpened_{};
     std::vector<Row> rows_;
     PasteEditor input_;
     juce::Label title_,mode_,inputLabel_,count_,resultLabel_,status_;
-    ActionButton validate_{tx("校验")},apply_{tx("应用")},undo_{tx("撤回")},save_{tx("另存参数")};
+    ActionButton validate_{tx("校验")},apply_{tx("应用")},undo_{tx("撤回")},save_{tx("另存参数")},
+                 open_{tx("打开参数文件")};
     std::shared_ptr<const snapshots::AcceptedDraft> savePick_;
-    std::unique_ptr<juce::FileChooser> saveChooser_;
+    std::unique_ptr<juce::FileChooser> saveChooser_,openChooser_;
+    std::shared_ptr<const OpenPick> openPick_;
     juce::TableListBox table_{"suggest-diff",this};
 };
 } // namespace desktop

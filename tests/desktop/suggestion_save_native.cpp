@@ -53,9 +53,9 @@ private:
         button->triggerClick();
         return true;
     }
-    void grabCapture() {
+    void grabCapture(const char* name="save-panel-synthetic.png") {
         const auto picture=panel_.createComponentSnapshot(panel_.getLocalBounds());
-        FileOutputStream out(root_.getChildFile("save-panel-synthetic.png"));
+        FileOutputStream out(root_.getChildFile(name));
         if (out.openedOk()) PNGImageFormat().writeImageToStream(picture,out);
     }
     void timerCallback() override {
@@ -64,14 +64,15 @@ private:
         auto* apply=action("suggest.apply");
         auto* save=action("suggest.save");
         auto* undo=action("suggest.undo");
-        if (!validate || !apply || !save || !undo) return done(false,"missing panel controls");
+        auto* open=action("suggest.open");
+        auto* input=dynamic_cast<TextEditor*>(panel_.findChildWithID("suggest.input"));
+        if (!validate || !apply || !save || !undo || !open || !input)
+            return done(false,"missing panel controls");
         switch (step_) {
             case 0: {
                 if (!panel_.isShowing()) return;
                 panel_.refreshActions();
                 if (save->isEnabled()) return done(false,"blank state must not save");
-                auto* input=dynamic_cast<TextEditor*>(panel_.findChildWithID("suggest.input"));
-                if (!input) return done(false,"missing paste");
                 input->setText(R"({"schemaVersion":1,"params":{"hpfHz":75,"eq[0].db":-1.25}})");
                 ++step_; break;
             }
@@ -102,30 +103,87 @@ private:
                     !file.loadFileAsString().contains("\"hpfHz\": 75.000000")) return done(false,"saved wrong object");
                 approved_=file.loadFileAsString();
                 grabCapture();
-                save->triggerClick(); ++step_; break;
+                if (!root_.getChildFile("old.json").replaceWithText(
+                        R"({"schemaVersion":0,"params":{"hpfHz":88}})")) return done(false,"no synthetic old file");
+                undo->triggerClick(); ++step_; break;
             }
             case 8:
+                if (target_.params.hpfHz!=0 || !open->isEnabled()) return;
+                oldText_=input->getText();
+                beforeOpen_=target_.revision;
+                static_cast<Component*>(open)->keyPressed(KeyPress(KeyPress::spaceKey)); ++step_; break;
+            case 9:
+                if (modalButton(false)) ++step_;
+                break;
+            case 10:
+                if (!status("草稿未修改")) return;
+                if (input->getText()!=oldText_ || target_.revision!=beforeOpen_ || apply->isEnabled())
+                    return done(false,"cancel changed proposal or draft");
+                open->triggerClick(); ++step_; break;
+            case 11:
+                if (modalButton(true,"approved.json")) ++step_;
+                break;
+            case 12:
+                if (!status("已打开")) return;
+                if (target_.params.hpfHz!=0 || target_.revision!=beforeOpen_ || input->getText()!=approved_ ||
+                    !apply->isEnabled()) return done(false,"file open must only stage exact draft bytes");
+                grabCapture("open-review-synthetic.png");
+                open->triggerClick(); ++step_; break;
+            case 13:
+                if (modalButton(true,"old.json")) ++step_;
+                break;
+            case 14:
+                if (!status("未打开")) return;
+                if (apply->isEnabled() || target_.revision!=beforeOpen_ || input->getText()!=approved_)
+                    return done(false,"old file must disarm earlier review without changing the draft/text");
+                open->triggerClick(); ++step_; break;
+            case 15:
+                if (!Component::getCurrentlyModalComponent()) return;
+                if (!advanced_) {
+                    advanced_=true;
+                    ++target_.revision; // Authoritative draft change while this picker was open.
+                    beforeOpen_=target_.revision;
+                }
+                if (modalButton(true,"approved.json")) ++step_;
+                break;
+            case 16:
+                if (!status("草稿已变化")) return;
+                if (target_.params.hpfHz!=0 || apply->isEnabled() || target_.revision!=beforeOpen_)
+                    return done(false,"late chooser result changed the draft");
+                open->triggerClick(); ++step_; break;
+            case 17:
+                if (modalButton(true,"approved.json")) ++step_;
+                break;
+            case 18:
+                if (!status("已打开") || !apply->isEnabled()) return;
+                if (target_.params.hpfHz!=0) return done(false,"unexpected automatic Apply");
+                apply->triggerClick(); ++step_; break;
+            case 19:
+                if (target_.params.hpfHz!=75 || !save->isEnabled()) return;
+                save->triggerClick(); ++step_; break;
+            case 20:
                 if (!Component::getCurrentlyModalComponent()) return;
                 source_=false;
                 if (modalButton(true,"stale.json")) ++step_;
                 break;
-            case 9:
+            case 21:
                 if (!status("未保存")) return;
                 if (root_.getChildFile("stale.json").exists() || save->isEnabled() || target_.params.hpfHz!=75)
                     return done(false,"late source revision should prevent write, not change draft");
                 undo->triggerClick(); ++step_; break;
-            case 10:
+            case 22:
                 if (target_.params.hpfHz!=0) return;
                 if (save->isEnabled() || root_.getChildFile("approved.json").loadFileAsString()!=approved_)
                     return done(false,"undo rewrote previous explicitly saved file");
-                return done(true,"real JUCE choose/cancel/save/stale/undo, synthetic 520px panel");
+                return done(true,"real JUCE save-open round trip; cancel, old/stale refusal, explicit Apply and undo");
         }
     }
     File root_;
     rv::Target target_{{},rv::Transport::stopped,rv::Transport::stopped,1};
     desktop::SuggestionPanel panel_;
-    String approved_;
-    bool source_{true},owner_{true};
+    String approved_,oldText_;
+    std::uint64_t beforeOpen_{};
+    bool source_{true},owner_{true},advanced_{};
     int step_{},ticks_{};
 };
 

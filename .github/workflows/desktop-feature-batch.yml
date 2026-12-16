@@ -1,0 +1,60 @@
+name: Offline desktop features native batch
+on:
+  push:
+    branches: [desktop-feature-batch]
+permissions:
+  contents: read
+concurrency:
+  group: voxgleam-desktop-feature-batch
+  cancel-in-progress: false
+jobs:
+  mac:
+    if: ${{ toJSON(github.event.repository.private) == 'false' && !contains(github.event.head_commit.message, '[windows-only]') }}
+    runs-on: xcode-27
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Build desktop, run file preview and timing tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(sw_vers -productVersion)" == 27.* ]]
+          [[ "$(uname -m)" == arm64 ]]
+          git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/vox-juce"
+          [[ "$(git -C "$RUNNER_TEMP/vox-juce" rev-parse HEAD)" == d6181bde38d858c283c3b7bf699ce6340c050b5d ]]
+          cmake -S . -B "$RUNNER_TEMP/vox-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE=ON -DVOXGLEAM_BUILD_SUGGESTION_FIXTURE=ON -DVOXGLEAM_BUILD_VORBIS_PREVIEW_FIXTURE=ON -DVOXGLEAM_ENABLE_VORBIS_BACKING_PREVIEW=ON -DVOXGLEAM_JUCE_SOURCE_DIR="$RUNNER_TEMP/vox-juce"
+          cmake --build "$RUNNER_TEMP/vox-build" --parallel 2 --target VoxGleamDesktop VGSuggestionSaveFixture vg_suggestion_snapshot vg_device_timing vg_backing_vorbis
+          seed="$RUNNER_TEMP/vorbis-qa"
+          python3 -c 'import base64,io,pathlib,sys,zipfile; z=zipfile.ZipFile(io.BytesIO(base64.b64decode(pathlib.Path(sys.argv[1]).read_bytes()))); z.extractall(sys.argv[2])' .github/fixtures/vorbis-qa.zip.b64 "$seed"
+          "$RUNNER_TEMP/vox-build/apps/desktop/vg_backing_vorbis" "$seed"
+          ctest --test-dir "$RUNNER_TEMP/vox-build" -R '^vg_(suggestion_snapshot|device_timing)$' --no-tests=error --output-on-failure
+  windows:
+    if: ${{ toJSON(github.event.repository.private) == 'false' && !contains(github.event.head_commit.message, '[mac-only]') }}
+    runs-on: windows-2022
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Build desktop, run file preview and timing tests
+        shell: pwsh
+        run: |
+          $j = Join-Path $env:RUNNER_TEMP 'vox-juce'
+          $b = Join-Path $env:RUNNER_TEMP 'vox-build'
+          git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git $j
+          if ($LASTEXITCODE -ne 0 -or (git -C $j rev-parse HEAD) -ne 'd6181bde38d858c283c3b7bf699ce6340c050b5d') { throw 'JUCE pin mismatch' }
+          cmake -S . -B $b -A x64 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE=ON -DVOXGLEAM_VALIDATE_DEVICE_CANDIDATES=ON -DVOXGLEAM_BUILD_SUGGESTION_FIXTURE=ON -DVOXGLEAM_BUILD_VORBIS_PREVIEW_FIXTURE=ON -DVOXGLEAM_ENABLE_VORBIS_BACKING_PREVIEW=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$j"
+          if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
+          cmake --build $b --config Release --parallel 2 --target VoxGleamDesktop VGSuggestionSaveFixture vg_suggestion_snapshot vg_device_timing vg_backing_vorbis vg_win_backing_pane_compile
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          $seed=Join-Path $env:RUNNER_TEMP 'vorbis-qa'
+          python -c 'import base64,io,pathlib,sys,zipfile; z=zipfile.ZipFile(io.BytesIO(base64.b64decode(pathlib.Path(sys.argv[1]).read_bytes()))); z.extractall(sys.argv[2])' .github/fixtures/vorbis-qa.zip.b64 $seed
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture extraction failed' }
+          & (Join-Path $b 'apps/desktop/Release/vg_backing_vorbis.exe') $seed
+          if ($LASTEXITCODE -ne 0) { throw 'Ogg Vorbis functional verification failed' }
+          ctest --test-dir $b -C Release -R '^vg_(suggestion_snapshot|device_timing)$' --no-tests=error --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'File and timing tests failed' }

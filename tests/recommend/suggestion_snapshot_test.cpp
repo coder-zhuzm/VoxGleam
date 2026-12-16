@@ -1,4 +1,5 @@
 #include "core/use_case/suggestion_snapshot.hpp"
+#include "core/use_case/suggestion_file.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -10,6 +11,7 @@
 #include <string>
 
 namespace sv=voxgleam::app::suggestion_snapshot;
+namespace incoming=voxgleam::app::suggestion_file;
 namespace dsp=voxgleam::dsp;
 namespace review=voxgleam::recommend::suggestion;
 namespace fs=std::filesystem;
@@ -51,7 +53,7 @@ private:
 
 int main() try {
     const Scratch scratch;
-    const auto& root=scratch.path();
+    const auto root=fs::canonical(scratch.path()); // macOS /var or /tmp can itself be an alias.
     const auto source=root/"synthetic-original.wav";
     const auto oldLevel=root/"existing-A-B.json";
     constexpr auto bytes="unchanged fixture WAV";
@@ -112,10 +114,74 @@ int main() try {
 
     review::Target fresh{{},stopped,stopped,1};
     review::Review second(fresh);
-    const auto replay=second.stage(get(out));
+    const auto opened=incoming::readChosen(out,fresh,allowed);
+    expect(opened.status==incoming::Status::loaded && opened.text==saved->json() &&
+           fresh.revision==1 && fresh.params==dsp::Params{},"explicit open sees exact portable bytes without mutation");
+    const auto replay=second.stage(opened.text);
     auto expected=target.params; expected.outputDb=0;
     expect(replay.error==review::Error::ok && replay.preview && replay.preview->after==expected &&
            fresh.params==dsp::Params{},"saved JSON can be reviewed again without automatic change");
+
+    using S=incoming::Status;
+    expect(incoming::readChosen({},fresh,allowed).status==S::cancelled &&
+           fresh.params==dsp::Params{} && fresh.revision==1,"cancel does not modify target");
+    expect(incoming::readChosen(out,fresh,[]{return false;}).status==S::stale,"closed owner before read");
+    checks=0;
+    const auto revoked=incoming::readChosen(out,fresh,[&]{return ++checks==1;});
+    expect(revoked.status==S::stale && revoked.text.empty(),"closed owner after read returns no content");
+    fresh.recording=review::Transport::unknown;
+    expect(incoming::readChosen(out,fresh,allowed).status==S::stale,"unknown transport refuses open");
+    fresh.recording=stopped;
+    expect(incoming::readChosen(source,fresh,allowed).status==S::unsafe,"non-JSON name refused");
+    expect(incoming::readChosen(fs::path("relative.json"),fresh,allowed).status==S::unsafe,"relative path refused");
+
+    const auto invalid=root/"invalid-case.json";
+    for (const auto& [body,error]:{
+             std::pair{R"({"schemaVersion":2,"params":{"hpfHz":75}})",review::Error::unsupportedVersion},
+             std::pair{R"({"schemaVersion":1,"params":{"hpfHz":75,"hpfHz":80}})",review::Error::duplicate},
+             std::pair{R"({"schemaVersion":1,"params":{"hpfHz":222}})",review::Error::outOfRange},
+             std::pair{R"({"schemaVersion":1,"params":{"outputDb":5}})",review::Error::forbidden},
+             std::pair{R"({"schemaVersion":1,"params":{"hpfHz":75},"apply":true})",review::Error::forbidden},
+             std::pair{R"({"schemaVersion":1,"params":)",review::Error::syntax},
+         }) {
+        put(invalid,body);
+        const auto refused=incoming::readChosen(invalid,fresh,allowed);
+        expect(refused.status==S::rejected && refused.validation==error && refused.text.empty(),
+               "reject old, duplicate, out-of-range, forbidden or malformed proposal, keep content private");
+    }
+    put(invalid,"not a valid suggestion");
+    expect(incoming::readChosen(invalid,fresh,allowed).status==S::rejected,"not a bare JSON document");
+    std::string nul(saved->json());
+    nul.push_back('\0');
+    put(invalid,nul);
+    expect(incoming::readChosen(invalid,fresh,allowed).status==S::rejected,"NUL payload refused intact");
+    std::string boundary(saved->json());
+    boundary.resize(incoming::maxBytes,' ');
+    put(invalid,boundary);
+    expect(incoming::readChosen(invalid,fresh,allowed).status==S::loaded,"exactly 4096 is permitted");
+    boundary.push_back(' ');
+    put(invalid,boundary);
+    const auto oversized=incoming::readChosen(invalid,fresh,allowed);
+    expect(oversized.status==S::tooLarge && oversized.text.empty(),"no truncation of overlong body");
+    const auto folder=root/"directory.json";
+    fs::create_directory(folder);
+    expect(incoming::readChosen(folder,fresh,allowed).status==S::unsafe,"directory renamed JSON cannot load");
+#ifndef _WIN32
+    expect(incoming::readChosen(link,fresh,allowed).status==S::unsafe &&
+           incoming::readChosen(dangling,fresh,allowed).status==S::unsafe,"both existing and dangling symlinks refused");
+    const auto alias=root/"linked-parent";
+    fs::create_directory_symlink(root,alias);
+    expect(incoming::readChosen(alias/out.filename(),fresh,allowed).status==S::unsafe,
+           "parent symlink not traversed");
+    const auto collisionLink=root/"hard-linked.json";
+    fs::create_hard_link(out,collisionLink);
+    expect(incoming::readChosen(collisionLink,fresh,allowed).status==S::unsafe &&
+           incoming::readChosen(out,fresh,allowed).status==S::unsafe,"hard links refuse all names of shared object");
+    fs::remove(collisionLink); // Own synthetic artifact only.
+#endif
+    expect(fresh.params==dsp::Params{} && fresh.revision==1 && get(out)==saved->json() &&
+           get(source)==bytes && get(oldLevel)=="existing comparison fixture",
+           "all file opens are read only, including the valid re-review");
     target.streaming=review::Transport::active;
     expect(!saved->current(target,unseen) && !sv::AcceptedDraft::capture(target,unseen),
            "transport change revokes eligibility");

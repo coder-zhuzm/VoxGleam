@@ -3,6 +3,7 @@
 #include "core/rack/coreaudio_native.hpp"
 #include "core/rack/mac_device_owner.hpp"
 #include "apps/desktop/mac_backing_strip.hpp"
+#include "apps/desktop/device_timing_labels.hpp"
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -102,7 +103,7 @@ inline Gate accessGate(const Catalog& c,const std::vector<juce::String>& names,
 // Construct/destroy on message thread. All inventory and acquisition work
 // runs on one non-RT owner. Host calls leave() and waits for mayLeave()
 // before hiding/destroying or navigating away from a live workbench.
-class MacRackDevicePanel final : public juce::Component {
+class MacRackDevicePanel final : public juce::Component, private juce::Timer {
     using Monitor=voxgleam::rack::core_audio::MacDuplexMonitor;
     using Owner=voxgleam::rack::core_audio::MacDeviceOwner<Monitor>;
     using View=voxgleam::rack::core_audio::DeviceView;
@@ -117,11 +118,11 @@ public:
     // Host may inject only an approved, non-prompting microphone status
     // provider. Null or unknown never authorizes real capture.
     explicit MacRackDevicePanel(ReadAccess authorization=nullptr) {
-        for (juce::Component* c : std::array<juce::Component*,10>{
-            &refresh_,&devices_,&inputs_,&directOff_,&connect_,&monitorSwitch_,&stop_,&state_,&format_,&backing_})
+        for (juce::Component* c : std::array<juce::Component*,11>{
+            &refresh_,&devices_,&inputs_,&directOff_,&connect_,&monitorSwitch_,&stop_,&state_,&format_,&timing_,&backing_})
             addAndMakeVisible(c);
         refresh_.setButtonText(t("刷新设备"));
-        refresh_.setTitle(t("只读取设备，不打开音频流"));
+        refresh_.setTitle(t("更新设备与名义格式，不打开音频流"));
         devices_.setTextWhenNothingSelected(t("选择声卡"));
         devices_.setTitle(t("选择同一物理设备作为输入和耳返"));
         inputs_.setTextWhenNothingSelected(t("选择物理输入"));
@@ -132,6 +133,8 @@ public:
         stop_.setButtonText(t("停止并断开"));
         state_.setMinimumHorizontalScale(.8f);
         format_.setMinimumHorizontalScale(.8f);
+        timing_.setMinimumHorizontalScale(.8f);
+        timing_.setFont(juce::Font(juce::FontOptions(12.5f)));
         refresh_.onClick=[this] {
             clearConfirmations();
             directOff_.setToggleState(false,juce::dontSendNotification);
@@ -162,8 +165,10 @@ public:
                               authorization](std::stop_token stop) {
             runOwner(stop,safe,authorization);
         });
+        startTimerHz(4); // presentation expiry only; never reads devices
     }
     ~MacRackDevicePanel() override {
+        stopTimer();
         worker_.request_stop();
         wake_.notify_one();
         if (worker_.joinable()) worker_.join();
@@ -193,6 +198,7 @@ public:
         devices_.setBounds(row);
         r.removeFromTop(4);
         format_.setBounds(r.removeFromTop(22));
+        timing_.setBounds(r.removeFromTop(19));
         state_.setBounds(r.removeFromTop(24));
         directOff_.setBounds(r.removeFromTop(28));
         auto actions=r.removeFromTop(31);
@@ -223,6 +229,7 @@ private:
         Id completed{},revision{},connectReview{},monitorReview{};
         Gate gate{Gate::unknown};
         bool replaceRows{},readFailed{};
+        std::optional<device_timing::Time> catalogRead,callbackCheck;
         MacBackingStrip::Workflow::View backing;
         std::vector<Row> rows;
     };
@@ -285,9 +292,11 @@ private:
                         case Action::refresh: {
                             if (owner.view().mayStop) break;
                             const auto rev=owner.beginRefresh();
+                            const auto readBegan=device_timing::Clock::now();
                             catalog=voxgleam::rack::core_audio::readCatalog(stop);
                             report.readFailed=!owner.acceptCatalog(rev,catalog) ||
                                 catalog.summary.status!=voxgleam::rack::InventoryStatus::ok;
+                            report.catalogRead=report.readFailed?std::nullopt:std::optional{readBegan};
                             report.rows.clear(); names.clear(); report.replaceRows=true;
                             report.revision=owner.catalogRevision();
                             report.gate=Gate::unknown;
@@ -296,8 +305,6 @@ private:
                                 auto name=mac_rack_device::verifiedName(catalog.duplex[i-1]);
                                 const auto row=owner.routeRow(report.revision,i);
                                 auto label=name.isNotEmpty()?name:t("名称未确认");
-                                label+=t("  ·  ")+juce::String(static_cast<int>(row.nominalRate))+t(" Hz / ")+
-                                       juce::String(static_cast<int>(row.nominalFrames))+t(" 帧");
                                 if (!row.selectable) label+=t(" · 不可选");
                                 names.push_back(std::move(name));
                                 report.rows.push_back({std::move(label),row.selectable});
@@ -353,8 +360,10 @@ private:
                             break;
                         }
                     }
-                } else if (owner.view().mayStop) owner.service(now);
-                else continue;
+                } else if (owner.view().mayStop) {
+                    owner.service(now);
+                    report.callbackCheck=owner.view().actualFormatVerified?std::optional{now}:std::nullopt;
+                } else continue;
             } catch (...) {
                 media.cancel();
                 owner.disconnect();
@@ -371,6 +380,7 @@ private:
                 report.monitorReview=0;
             }
             report.view=owner.view();
+            if (!report.view.actualFormatVerified) report.callbackCheck.reset();
             media.service(report.view.phase==Phase::monitorRequested?port:nullptr);
             report.backing=media.view();
             juce::MessageManager::callAsync([safe,event=report] { if (safe) safe->receive(event); });
@@ -383,6 +393,7 @@ private:
     void receive(const Update& update) {
         if (update.completed!=nextSerial_) return;
         view_=update.view; gate_=update.gate; readFailed_=update.readFailed; backingView_=update.backing;
+        catalogRead_=update.catalogRead; callbackCheck_=update.callbackCheck;
         if (update.replaceRows) {
             revision_=update.revision;
             devices_.clear(juce::dontSendNotification);
@@ -401,6 +412,25 @@ private:
         if (!view_.mayStop && view_.notice!=Notice::none) directOff_.setToggleState(false,juce::dontSendNotification);
         drawState();
     }
+    [[nodiscard]] bool currentSelectionMatches() const noexcept {
+        return view_.displayedDevice && view_.physicalInput &&
+               static_cast<std::size_t>(devices_.getSelectedId())==view_.displayedDevice &&
+               static_cast<unsigned>(inputs_.getSelectedId())==view_.physicalInput;
+    }
+    void drawTiming() {
+        using namespace device_timing;
+        const auto now=Clock::now();
+        const auto selected=currentSelectionMatches() && !pending_ && !leaving_ && !readFailed_;
+        const auto live=selected && view_.actualFormatVerified;
+        const auto nominal=selected && !view_.mayStop && !view_.refreshing &&
+            (view_.notice==Notice::none || view_.notice==Notice::rejected || view_.notice==Notice::busy);
+        const auto observed=live?callbackCheck_:nominal?catalogRead_:std::nullopt;
+        const auto value=estimate({live?Source::coreAudioVerifiedBlock:nominal?Source::coreAudioCatalog:Source::none,
+                                   view_.rate,view_.frames,revision_,observed},revision_,now);
+        const auto stale=nominal && observed && expired(*observed,now,metadataAge);
+        presentMac(format_,timing_,view_.physicalInput,value,stale,selected);
+    }
+    void timerCallback() override { drawTiming(); }
     void drawState() {
         auto status=t("设备未连接");
         if (pending_) status=leaving_?t("正在停止设备…"):t("正在确认…");
@@ -424,15 +454,9 @@ private:
         if (connectReview_) status=t("复核设备、输入和声卡直通后确认连接");
         if (monitorReview_) status=t("检查耳机音量后另行确认开启耳返");
         state_.setText(status,juce::dontSendNotification);
-        const auto prefix=view_.actualFormatVerified?t("已核验格式  "):t("目录名义配置  ");
-        const auto format=view_.rate?prefix+juce::String(static_cast<int>(view_.rate))+t(" Hz / ")+
-            juce::String(static_cast<int>(view_.frames))+t(" 帧 / 输入 ")+
-            juce::String(static_cast<int>(view_.physicalInput))+t(" / 双声道输出"):
-            t("未选择设备及物理输入");
-        format_.setText(format,juce::dontSendNotification);
+        drawTiming();
         const bool idle=!pending_ && !leaving_ && !view_.mayStop;
-        const bool matching=static_cast<std::size_t>(devices_.getSelectedId())==view_.displayedDevice &&
-                            static_cast<unsigned>(inputs_.getSelectedId())==view_.physicalInput;
+        const bool matching=currentSelectionMatches();
         refresh_.setEnabled(idle);
         devices_.setEnabled(idle && devices_.getNumItems()>0);
         inputs_.setEnabled(idle && devices_.getNumItems()>0);
@@ -450,7 +474,8 @@ private:
     juce::TextButton refresh_,connect_,monitorSwitch_,stop_;
     juce::ComboBox devices_,inputs_;
     juce::ToggleButton directOff_;
-    juce::Label state_,format_;
+    juce::Label state_,format_,timing_;
+    std::optional<device_timing::Time> catalogRead_,callbackCheck_;
     MacBackingStrip backing_;
     MacBackingStrip::Workflow::View backingView_;
     std::mutex mutex_;
