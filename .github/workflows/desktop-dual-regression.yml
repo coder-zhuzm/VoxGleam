@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   mac:
-    if: ${{ toJSON(github.event.repository.private) == 'false' && !contains(github.event.head_commit.message, '[windows-repair-only]') }}
+    if: ${{ toJSON(github.event.repository.private) == 'false' }}
     runs-on: xcode-27
     timeout-minutes: 24
     env:
@@ -40,7 +40,7 @@ jobs:
           cmake -S "$RUNNER_TEMP/vox-meter" -B "$RUNNER_TEMP/vox-meter-build" -G Ninja -DBUILD_SHARED_LIBS=ON -DENABLE_TESTS=OFF -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DCMAKE_POLICY_VERSION_MINIMUM=3.5
           cmake --build "$RUNNER_TEMP/vox-meter-build" --parallel 2
           cmake --install "$RUNNER_TEMP/vox-meter-build" --prefix "$RUNNER_TEMP/vox-meter-install"
-          cmake -S . -B "$RUNNER_TEMP/vox-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_RACK_PROBE=ON -DVOXGLEAM_VALIDATE_NATIVE_COREAUDIO=ON -DVOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE=ON -DVOXGLEAM_VALIDATE_DEVICE_CANDIDATES=ON -DVOXGLEAM_BUILD_LOCAL_REVIEW_TOOLS=ON -DVOXGLEAM_ENABLE_APPLE_AAC_PREVIEW=ON -DVOXGLEAM_ENABLE_DESKTOP_SMOKE=ON -DVOXGLEAM_BUILD_VST3=OFF -DVOXGLEAM_JUCE_SOURCE_DIR="$RUNNER_TEMP/vox-juce"
+          cmake -S . -B "$RUNNER_TEMP/vox-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_RACK_PROBE=ON -DVOXGLEAM_VALIDATE_NATIVE_COREAUDIO=ON -DVOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE=ON -DVOXGLEAM_VALIDATE_DEVICE_CANDIDATES=ON -DVOXGLEAM_BUILD_LOCAL_REVIEW_TOOLS=ON -DVOXGLEAM_ENABLE_APPLE_AAC_PREVIEW=ON -DVOXGLEAM_TEST_OUTPUT_CLOCK_MATRIX=ON -DVOXGLEAM_ENABLE_DESKTOP_SMOKE=ON -DVOXGLEAM_BUILD_VST3=OFF -DVOXGLEAM_JUCE_SOURCE_DIR="$RUNNER_TEMP/vox-juce"
           cmake --build "$RUNNER_TEMP/vox-build" --target all vg_coreaudio_native_link_smoke --parallel 2
           [[ "$(lipo -archs "$RUNNER_TEMP/vox-build/vg_coreaudio_native_link_smoke")" == arm64 ]]
           echo "PASS Core Audio SDK link (compile-only; never started)"
@@ -88,7 +88,7 @@ jobs:
       - name: Build once and verify CLI, rack core, native project and window
         run: |
           $scratch = "$env:RUNNER_TEMP/vox-clean-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
-          ./scripts/windows-desktop-cleanroom.ps1 -Source $PWD.Path -Juce "$env:RUNNER_TEMP/vox-juce" -Ebur128 "$env:RUNNER_TEMP/vox-meter" -Scratch $scratch -Launch -ProjectSmoke -RackProbe -Vst3ScanWorker -WasapiSilentLink -DeviceCandidateSuite -OwnStoppedPluginFixture
+          ./scripts/windows-desktop-cleanroom.ps1 -Source $PWD.Path -Juce "$env:RUNNER_TEMP/vox-juce" -Ebur128 "$env:RUNNER_TEMP/vox-meter" -Scratch $scratch -Launch -ProjectSmoke -RackProbe -Vst3ScanWorker -WasapiSilentLink -DeviceCandidateSuite -OutputClockMatrix
           $gui = Join-Path $scratch "build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.exe"
           $wav = Join-Path $scratch "synthetic/synthetic-project.wav"
           python tests/desktop/rack_roundtrip_smoke.py $gui $wav
