@@ -19,3 +19,7 @@ Linux UI smoke 测试构建开启 `VOXGLEAM_BUILD_DESKTOP=ON`、`VOXGLEAM_ENABLE
 ## Windows 原生构建回归
 
 [MSVC x64 标准 runner](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49756959801)编译带原生机架页的桌面客户端成功。CTest 12/12；合成 CLI 试听、窗口打开/退出、工程重开与 11 类拒绝通过。此轮没有在 Windows 上用鼠标点按机架页签或连接声卡；实际机架交互的点击证据仍来自 Linux Xvfb。
+
+## macOS 27 Apple Silicon 原生机架页
+
+[原生 CI](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49758391048)在 macOS 27.0.1 完成 arm64 编译、CTest 12/12、中文工程原生重开。测试构建从实际 JUCE 窗口内部触发「分析 → 机架 → 分析」同一 UI 回调，默认未连接和合成占用两轮均保留原 576000 帧选区、无输出、禁用监听。此入口是程序触发回调，不是操作系统鼠标或原生文件选择器。Mac 界面的设备探针尚未接入此切片；独立只读 Mac 探针另有验收。
