@@ -6,7 +6,8 @@ param(
   [Parameter(Mandatory=$true)][string]$Scratch,
   [switch]$Launch,
   [switch]$ProjectSmoke,
-  [switch]$RackProbe
+  [switch]$RackProbe,
+  [switch]$Vst3ScanWorker
 )
 $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Native Windows required; no emulation.' }
@@ -37,7 +38,7 @@ Run-Checked cmake @('--install',$MeterBuild,'--config','Release','--prefix',$Met
 $MeterDll = Join-Path $MeterInstall 'bin/ebur128.dll'
 if (!(Test-Path -LiteralPath $MeterDll -PathType Leaf)) { throw 'Missing native ebur128.dll' }
 Run-Checked cmake (@('-S',$Source,'-B',$Build,'-DBUILD_TESTING=ON','-DVOXGLEAM_TEST_OFFLINE=ON',
-  '-DVOXGLEAM_BUILD_DESKTOP=ON','-DVOXGLEAM_BUILD_VST3=OFF',"-DVOXGLEAM_JUCE_SOURCE_DIR=$Juce", "-DVOXGLEAM_ENABLE_DESKTOP_SMOKE=$($ProjectSmoke.IsPresent)", "-DVOXGLEAM_BUILD_RACK_PROBE=$($RackProbe.IsPresent)") + $Generator)
+  '-DVOXGLEAM_BUILD_DESKTOP=ON','-DVOXGLEAM_BUILD_VST3=OFF',"-DVOXGLEAM_JUCE_SOURCE_DIR=$Juce", "-DVOXGLEAM_ENABLE_DESKTOP_SMOKE=$($ProjectSmoke.IsPresent)", "-DVOXGLEAM_BUILD_RACK_PROBE=$($RackProbe.IsPresent)", "-DVOXGLEAM_BUILD_VST3_SCAN_WORKER=$($Vst3ScanWorker.IsPresent)") + $Generator)
 Run-Checked cmake @('--build',$Build,'--config','Release','--parallel','2')
 $Desktop = Join-Path $Build 'apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.exe'
 $Cli = Join-Path $Build 'Release/voxgleam.exe'

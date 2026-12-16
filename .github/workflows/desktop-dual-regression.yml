@@ -40,8 +40,10 @@ jobs:
           cmake -S "$RUNNER_TEMP/vox-meter" -B "$RUNNER_TEMP/vox-meter-build" -G Ninja -DBUILD_SHARED_LIBS=ON -DENABLE_TESTS=OFF -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DCMAKE_POLICY_VERSION_MINIMUM=3.5
           cmake --build "$RUNNER_TEMP/vox-meter-build" --parallel 2
           cmake --install "$RUNNER_TEMP/vox-meter-build" --prefix "$RUNNER_TEMP/vox-meter-install"
-          cmake -S . -B "$RUNNER_TEMP/vox-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_RACK_PROBE=ON -DVOXGLEAM_ENABLE_DESKTOP_SMOKE=ON -DVOXGLEAM_BUILD_VST3=OFF -DVOXGLEAM_JUCE_SOURCE_DIR="$RUNNER_TEMP/vox-juce"
-          cmake --build "$RUNNER_TEMP/vox-build" --parallel 2
+          cmake -S . -B "$RUNNER_TEMP/vox-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_RACK_PROBE=ON -DVOXGLEAM_VALIDATE_NATIVE_COREAUDIO=ON -DVOXGLEAM_ENABLE_DESKTOP_SMOKE=ON -DVOXGLEAM_BUILD_VST3=OFF -DVOXGLEAM_JUCE_SOURCE_DIR="$RUNNER_TEMP/vox-juce"
+          cmake --build "$RUNNER_TEMP/vox-build" --target all vg_coreaudio_native_link_smoke --parallel 2
+          [[ "$(lipo -archs "$RUNNER_TEMP/vox-build/vg_coreaudio_native_link_smoke")" == arm64 ]]
+          echo "PASS Core Audio SDK link (compile-only; never started)"
           gui="$RUNNER_TEMP/vox-build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.app/Contents/MacOS/VoxGleam"
           [[ "$(lipo -archs "$gui")" == arm64 ]]
           [[ "$(lipo -archs "$RUNNER_TEMP/vox-build/voxgleam")" == arm64 ]]
@@ -79,7 +81,7 @@ jobs:
       - name: Build once and verify CLI, rack core, native project and window
         run: |
           $scratch = "$env:RUNNER_TEMP/vox-clean-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
-          ./scripts/windows-desktop-cleanroom.ps1 -Source $PWD.Path -Juce "$env:RUNNER_TEMP/vox-juce" -Ebur128 "$env:RUNNER_TEMP/vox-meter" -Scratch $scratch -Launch -ProjectSmoke -RackProbe
+          ./scripts/windows-desktop-cleanroom.ps1 -Source $PWD.Path -Juce "$env:RUNNER_TEMP/vox-juce" -Ebur128 "$env:RUNNER_TEMP/vox-meter" -Scratch $scratch -Launch -ProjectSmoke -RackProbe -Vst3ScanWorker
           $gui = Join-Path $scratch "build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.exe"
           $wav = Join-Path $scratch "synthetic/synthetic-project.wav"
           python tests/desktop/rack_roundtrip_smoke.py $gui $wav

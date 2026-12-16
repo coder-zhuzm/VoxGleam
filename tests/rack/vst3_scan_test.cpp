@@ -69,6 +69,17 @@ sc::Completed wait(sc::Coordinator& coordinator,sc::Ticket id) {
     throw std::runtime_error("never settled");
 }
 void protocol() {
+    constexpr auto maxTicket=std::numeric_limits<sc::Ticket>::max();
+    expect(sc::wire::ticket("18446744073709551615")==maxTicket &&
+           sc::wire::ticket(L"18446744073709551615")==maxTicket &&
+           sc::wire::ticket(L"73")==73, "valid ASCII integer range");
+    expect(!sc::wire::ticket("18446744073709551616") &&
+           !sc::wire::ticket(L"18446744073709551616") &&
+           !sc::wire::ticket(L"") && !sc::wire::ticket(L"073") &&
+           !sc::wire::ticket(L"+73") && !sc::wire::ticket(L" 73 ") &&
+           !sc::wire::ticket(L"\u0131") && !sc::wire::ticket(L"1\u0132") &&
+           !sc::wire::ticket(L"\uff11") &&
+           !sc::wire::ticket(std::wstring_view{L"7\0",2}), "reject noncanonical or non-ASCII tickets");
     const auto one=record();
     auto bytes=sc::wire::encode(73,{&one,1});
     expect(bytes && sc::wire::decode(73,*bytes)==std::vector{one},"protocol roundtrip");
@@ -149,8 +160,7 @@ void real(const fs::path& worker,const fs::path& ownedFixture) {
 #ifdef _WIN32
 int wmain(int argc,wchar_t** argv) try {
     if (argc==5 && std::wstring_view(argv[1])==L"--scan") {
-        const std::wstring_view raw(argv[2]);
-        auto id=sc::wire::ticket(std::string(raw.begin(),raw.end()));
+        auto id=sc::wire::ticket(std::wstring_view(argv[2]));
         return id?fixture(*id,argv[3],argv[4]):2;
     }
 #else

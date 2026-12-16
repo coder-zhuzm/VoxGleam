@@ -94,3 +94,9 @@ if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_tests_properties(vg_vst3_scan PROPERTIES TIMEOUT 20)
 endif()
 
+
+add_executable(vg_coreaudio_hal_block coreaudio_hal_block_test.cpp)
+target_compile_features(vg_coreaudio_hal_block PRIVATE cxx_std_20)
+target_include_directories(vg_coreaudio_hal_block PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+target_link_libraries(vg_coreaudio_hal_block PRIVATE Threads::Threads)
+add_test(NAME vg_coreaudio_hal_block COMMAND vg_coreaudio_hal_block)
