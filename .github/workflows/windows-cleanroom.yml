@@ -38,6 +38,7 @@ jobs:
             Ebur128 = "$env:RUNNER_TEMP/vox-meter"
             Scratch = "$env:RUNNER_TEMP/vox-clean-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
             Launch = $env:LAUNCH_WINDOW -eq 'true'
+            ProjectSmoke = $true
           }
           .\scripts\windows-desktop-cleanroom.ps1 @Args
 # No cache, artifact upload, release, signing, service credentials, or repo write.

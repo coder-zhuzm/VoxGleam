@@ -1,5 +1,5 @@
 """Exercise the actual native app's project menu handlers behind test args.
-Run inside the authenticated VoxVerify Xvfb. The fixture is copied into a new
+Run in an interactive Windows session or authenticated Xvfb. The fixture is copied into a new
 test directory so intentional revision changes never touch an original WAV.
 """
 import hashlib
@@ -13,8 +13,9 @@ import sys
 import time
 
 app, audio, root = map(lambda x: Path(x).resolve(), sys.argv[1:])
-assert re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{0,3}", os.environ.get("DISPLAY", ""))
-assert Path(os.environ["XAUTHORITY"]).is_file(), "requires authenticated isolated Xvfb"
+if os.name != "nt":
+    assert re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{0,3}", os.environ.get("DISPLAY", ""))
+    assert Path(os.environ["XAUTHORITY"]).is_file(), "requires authenticated isolated Xvfb"
 root.mkdir()
 sources = root / "audio"
 sources.mkdir()
@@ -29,16 +30,16 @@ def run(args, filename, expected, screenshot=False):
         try:
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline and p.poll() is None:
-                body = Path(log.name).read_text()
+                body = Path(log.name).read_text(encoding="utf-8", errors="replace")
                 if expected in body:
-                    if screenshot:
+                    if screenshot and os.name != "nt":
                         tree = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
                         wid = re.search(r'^\s*(0x[0-9a-f]+) "VoxGleam":', tree, re.M)[1]
                         time.sleep(.25)
                         subprocess.check_call(["import", "-window", wid, str(root / (filename + ".png"))])
                     return
                 time.sleep(.08)
-            raise AssertionError(f"expected {expected} for {filename} but got {Path(log.name).read_text()} exit={p.poll()}")
+            raise AssertionError(f"expected {expected} for {filename} but got {Path(log.name).read_text(encoding="utf-8", errors="replace")} exit={p.poll()}")
         finally:
             p.terminate()
             try:
@@ -48,7 +49,7 @@ def run(args, filename, expected, screenshot=False):
                 p.wait()
 
 run(["--project-save-smoke", source, project], "save", "PROJECT_SAVED")
-original = project.read_text()
+original = project.read_text(encoding="utf-8")
 d = json.loads(original)
 assert d["dry"] == "audio/干声 take.wav" and not d["room"]
 assert d["schemaVersion"] == 1 and d["goal"] == "clarity" and d["channel"] == -1
@@ -59,11 +60,11 @@ run(["--project-open-smoke", project], "reopen", "PROJECT_OPENED 72000 504000 2 
 project_history = root / "history.vgproject"
 text = re.sub(r'("priorChoice"\s*:\s*)""', r'\1"natural"', original)
 assert json.loads(text)["priorChoice"] == "natural"
-project_history.write_text(text)
+project_history.write_text(text, encoding="utf-8")
 run(["--project-open-smoke", project_history], "history", "PROJECT_OPENED 72000 504000 2 device=0 preview=0", True)
 
 run(["--project-save-smoke", source, project], "no-overwrite", "PROJECT_SAVE_REFUSED")
-assert project.read_text() == original
+assert project.read_text(encoding="utf-8") == original
 run(["--project-save-smoke", source, sources / "wrong-root.vgproject"], "inside-default", "PROJECT_SAVED")
 outside = root / "elsewhere"
 outside.mkdir()
@@ -82,11 +83,17 @@ invalid = {
     "bad-range": re.sub(r'("frameCount"\s*:\s*)432000', r'\g<1>2000000', original, count=1),
     "linked": original.replace("audio/干声 take.wav", "audio/linked.wav"),
 }
-(sources / "linked.wav").symlink_to(source.name)
+try:
+    (sources / "linked.wav").symlink_to(source.name)
+except OSError as err:
+    if os.name != "nt" or getattr(err, "winerror", None) != 1314:
+        raise
+    invalid.pop("linked")
+    print("SKIP symlink: Windows runner lacks SeCreateSymbolicLinkPrivilege")
 for label, content in invalid.items():
     path = root / (label + ".vgproject")
     assert content != original
-    path.write_text(content)
+    path.write_text(content, encoding="utf-8")
     run(["--project-open-smoke", path], label, "PROJECT_OPEN_REFUSED")
 
 st = source.stat()
@@ -95,4 +102,4 @@ run(["--project-open-smoke", project], "changed-revision", "PROJECT_OPEN_REFUSED
 assert hashlib.sha256(source.read_bytes()).digest() == source_hash
 assert not next(root.glob(".voxgleam-pending-*"), None)
 assert not next(root.glob("VoxGleam-Export-*"), None)
-print("PASS: native project save/reopen, previous vote is read-only, precise 9s range, no device/autoplay, no overwrite, 11 rejection cases; original audio unmodified")
+print(f"PASS: native project save/reopen, previous vote is read-only, precise 9s range, no device/autoplay, no overwrite, {len(invalid)+1} rejection cases; original audio unmodified")
