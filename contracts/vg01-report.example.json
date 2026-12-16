@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "stage": "VG-01",
+  "input": {
+    "channels": 1,
+    "sampleRateHz": 48000,
+    "sampleCount": 48000,
+    "inputBits": 24
+  },
+  "original": {
+    "file": "dry.wav",
+    "samplePeakLinear": 0.15
+  },
+  "candidates": [
+    {
+      "id": "fixed-eq",
+      "file": "eq.wav",
+      "samplePeakLinear": 0.212,
+      "parameters": {
+        "eq.frequencyHz": 2800,
+        "eq.gainDb": 3,
+        "eq.q": 1
+      }
+    }
+  ]
+}

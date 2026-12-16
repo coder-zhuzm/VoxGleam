@@ -1,0 +1,115 @@
+{
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "stage",
+    "input",
+    "original",
+    "candidates"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "stage": {
+      "const": "VG-01"
+    },
+    "input": {
+      "type": "object",
+      "required": [
+        "channels",
+        "sampleRateHz",
+        "sampleCount",
+        "inputBits"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "channels": {
+          "const": 1
+        },
+        "sampleRateHz": {
+          "enum": [
+            44100,
+            48000
+          ]
+        },
+        "sampleCount": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "inputBits": {
+          "enum": [
+            16,
+            24,
+            32
+          ]
+        }
+      }
+    },
+    "original": {
+      "type": "object",
+      "required": [
+        "file",
+        "samplePeakLinear"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "const": "dry.wav"
+        },
+        "samplePeakLinear": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "candidates": {
+      "type": "array",
+      "maxItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "file",
+          "samplePeakLinear",
+          "parameters"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "const": "fixed-eq"
+          },
+          "file": {
+            "const": "eq.wav"
+          },
+          "samplePeakLinear": {
+            "type": "number",
+            "minimum": 0
+          },
+          "parameters": {
+            "type": "object",
+            "required": [
+              "eq.frequencyHz",
+              "eq.gainDb",
+              "eq.q"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "eq.frequencyHz": {
+                "const": 2800
+              },
+              "eq.gainDb": {
+                "const": 3
+              },
+              "eq.q": {
+                "const": 1
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

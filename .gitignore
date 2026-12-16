@@ -1,0 +1,10 @@
+/build*/
+*.user
+CMakeUserPresets.json
+
+/juce-dependency/
+/run*/
+/smoke*/
+
+/examples/input.wav
+/examples/synthetic-run/

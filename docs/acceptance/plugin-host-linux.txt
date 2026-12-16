@@ -1,0 +1,2 @@
+2: PASS: schema, stopped/playing/recording, explicit confirmation, DSP, isolation, restore, undo, automation conflict, 100 cycles, unknown state preservation
+PASS: VST3 VoxGleam 0.1.0, 54 cases, mono + L/R, EQ gain 3.00000..3.00000 dB, 0 reported samples, exact dry, state transfer, two instances, 100 toggles

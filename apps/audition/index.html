@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VoxGleam · 等响盲听</title>
+<style>
+:root{color-scheme:dark;--bg:#11181a;--surface:#1d282b;--text:#edf6f2;--muted:#b5c7c3;--accent:#c7f988;--line:#405253}
+*{box-sizing:border-box}body{background:var(--bg);color:var(--text);margin:0;font:16px/1.6 system-ui,sans-serif}
+main{width:min(100% - 32px,660px);margin:56px auto}h1{line-height:1.2;font-size:clamp(2rem,7vw,3.2rem);margin:4px 0 12px}
+small,.muted{color:var(--muted)}.label{color:var(--accent);font-weight:bold;letter-spacing:.11em}
+section{padding:22px;background:var(--surface);margin:18px 0;border:1px solid var(--line);border-radius:18px}
+button{color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px 13px;cursor:pointer;font:inherit}
+button[aria-pressed="true"]{background:var(--accent);color:#16220d}button:disabled{opacity:.55;cursor:default}button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+#tracks{display:flex;gap:8px;flex-wrap:wrap}audio{width:100%;margin:16px 0 6px}ul{padding-left:21px}code{overflow-wrap:anywhere}
+</style>
+<main>
+  <p class="label">VOXGLEAM / LOCAL AUDITION</p>
+  <h1>先听，再看答案</h1>
+  <p class="muted">用同一段演唱比较等响版本。文件只在此页面读取，不上传，也不改原文件。</p>
+  <section>
+    <label for="pick"><strong>选择本轮文件</strong></label>
+    <p class="muted">在同一个试听输出目录内，同时选择 <code>levels.json</code>、<code>reveal.json</code> 和所有 A–D WAV。</p>
+    <input id="pick" type="file" multiple accept=".wav,.json,audio/wav,application/json">
+    <p id="status" role="status" aria-live="polite">等待文件。</p>
+  </section>
+  <section id="session" hidden>
+    <div id="tracks" aria-label="盲听版本"></div>
+    <audio id="audio" controls preload="metadata"></audio>
+    <p class="muted">切换版本会回到相同播放位置附近；浏览器可能需要再次按播放。</p>
+    <button id="reveal" disabled>记录偏好并揭晓</button>
+    <button id="noPreference" disabled>没有偏好，也揭晓</button>
+    <div id="result" aria-live="polite"></div>
+  </section>
+  <small>试听响度补偿仅用于比较。不要把试听 WAV 当成原始训练干声。</small>
+</main>
+<script src="viewer.js"></script>
+</html>
