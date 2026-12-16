@@ -1,0 +1,10 @@
+# Standalone or add_subdirectory(tests/output_page) inside BUILD_TESTING.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  cmake_minimum_required(VERSION 3.20)
+  project(VoxGleamOutputPage LANGUAGES CXX)
+  include(CTest)
+endif()
+add_executable(vg_output_page output_page_test.cpp)
+target_include_directories(vg_output_page PRIVATE "../../")
+target_compile_features(vg_output_page PRIVATE cxx_std_20)
+add_test(NAME vg_output_page COMMAND vg_output_page)
