@@ -31,7 +31,7 @@ public:
             } else chooseBacking();
         };
         check_.setButtonText(t("刷新设备"));
-        check_.setTitle(t("只读取 Windows 音频端点，不打开设备"));
+        check_.setTitle(t("只读取系统音频端点，不打开设备"));
         check_.onClick = [this] { scan(); };
         notArmed_.setButtonText(t("开始监听"));
         notArmed_.setTitle(t("实时设备尚未接入"));
@@ -372,7 +372,7 @@ private:
                 break;
             case PanelState::unsupported:
                 title=t("未启用设备读取");
-                detail=t("非 Windows 构建只显示机架，不打开音频设备。");
+                detail=t("此构建只显示机架，不打开音频设备。");
                 break;
         }
         state_.setColour(juce::Label::textColourId,state==PanelState::occupied||state==PanelState::fault?caution:paper);

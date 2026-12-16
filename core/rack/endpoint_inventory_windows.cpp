@@ -1,4 +1,4 @@
-#include "endpoint_inventory.hpp"
+#include "wasapi_catalog.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -8,12 +8,11 @@
 #include <mmdeviceapi.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <propidl.h>
-#include <algorithm>
-#include <memory>
-#include <string>
-#include <vector>
 
 namespace {
+using namespace voxgleam::rack;
+namespace ws=wasapi;
+
 struct Release { template<class T> void operator()(T* x) const noexcept { if (x) x->Release(); } };
 template<class T> using Com = std::unique_ptr<T, Release>;
 struct Free { void operator()(wchar_t* s) const noexcept { CoTaskMemFree(s); } };
@@ -25,86 +24,132 @@ struct Prop {
     PROPVARIANT value{};
     ~Prop() { PropVariantClear(&value); }
 };
-struct Entry { std::wstring endpoint; GUID group{}; bool physicalGroup{}; };
 
-bool realGroup(GUID group) {
-    // Refuse NULL and system/container sentinel values. Only an assigned PnP
-    // container with its own GUID can be used to associate endpoints.
-    return group.Data1 != 0 || group.Data2 != 0 || group.Data3 != 0;
+// Windows SDK mmdeviceapi.h, PKEY_AudioEndpoint_StableId. A local constant lets
+// older build SDKs query the optional property without any runtime dependency
+// on a newer import library; an older OS simply may not supply this key.
+constexpr PROPERTYKEY stableKey{{0x1da5d803,0xd492,0x4edd,{0x8c,0x23,0xe0,0xc0,0xff,0xee,0x7f,0x0e}},12};
+
+std::wstring boundedText(const wchar_t* str,std::size_t limit) {
+    if(!str) return {};
+    std::size_t length=0;
+    while(length<=limit && str[length]) ++length;
+    return length<=limit?std::wstring(str,length):std::wstring{};
+}
+ws::ContainerId nativeContainer(GUID g) {
+    ws::ContainerId id{g.Data1,g.Data2,g.Data3,{}};
+    std::copy_n(g.Data4,id.tail.size(),id.tail.begin());
+    return id;
+}
+void readProperties(IPropertyStore& props,ws::RegistryEndpoint& entry) {
+    Prop group;
+    if(SUCCEEDED(props.GetValue(PKEY_Device_ContainerId,&group.value))) {
+        if(group.value.vt==VT_CLSID && group.value.puuid)
+            entry.container=nativeContainer(*group.value.puuid);
+        else if(group.value.vt==VT_LPWSTR && group.value.pwszVal) {
+            const auto raw=boundedText(group.value.pwszVal,40);
+            GUID guid{};
+            if(raw.size()==38 && raw.front()==L'{' && raw.back()==L'}' && SUCCEEDED(CLSIDFromString(raw.c_str(),&guid))) entry.container=nativeContainer(guid);
+        }
+    }
+    Prop name;
+    if(SUCCEEDED(props.GetValue(PKEY_Device_FriendlyName,&name.value)) && name.value.vt==VT_LPWSTR)
+        entry.friendlyName=boundedText(name.value.pwszVal,1024);
+    Prop stable;
+    if(SUCCEEDED(props.GetValue(stableKey,&stable.value))) {
+        if(stable.value.vt==VT_LPWSTR) {
+            entry.stableId=boundedText(stable.value.pwszVal,ws::EndpointCatalog::maxIdentityLength);
+            entry.malformedStableId=entry.stableId.empty();
+        } else if(stable.value.vt!=VT_EMPTY) entry.malformedStableId=true;
+    }
 }
 
-HRESULT inventory(IMMDeviceEnumerator& enumerator, EDataFlow kind, std::vector<Entry>& out,std::stop_token stop) {
+HRESULT inventory(IMMDeviceEnumerator& enumerator,EDataFlow kind,std::vector<ws::RegistryEndpoint>& out,
+                  std::stop_token stop) {
     IMMDeviceCollection* itemsRaw{};
-    const auto start = enumerator.EnumAudioEndpoints(kind, DEVICE_STATE_ACTIVE, &itemsRaw);
+    const auto start=enumerator.EnumAudioEndpoints(kind,DEVICE_STATE_ACTIVE,&itemsRaw);
     Com<IMMDeviceCollection> items(itemsRaw);
-    if (FAILED(start) || !items) return FAILED(start) ? start : E_UNEXPECTED;
+    if(FAILED(start)||!items) return FAILED(start)?start:E_UNEXPECTED;
     UINT count{};
-    const auto size = items->GetCount(&count);
-    if (FAILED(size)) return size;
-    if (count>1024) return E_UNEXPECTED;
-    for (UINT i=0; i<count; ++i) {
-        if (stop.stop_requested()) return E_ABORT;
+    const auto size=items->GetCount(&count);
+    if(FAILED(size)) return size;
+    if(count>ws::EndpointCatalog::maxRecords/2) return E_UNEXPECTED;
+    for(UINT i=0;i<count;++i) {
+        if(stop.stop_requested()) return E_ABORT;
         IMMDevice* raw{};
-        const auto fetched = items->Item(i,&raw);
+        const auto fetched=items->Item(i,&raw);
         Com<IMMDevice> device(raw);
-        if (FAILED(fetched) || !device) return FAILED(fetched) ? fetched : E_UNEXPECTED;
+        if(FAILED(fetched)||!device) return FAILED(fetched)?fetched:E_UNEXPECTED;
+        ws::RegistryEndpoint entry;
+        entry.flow=kind==eCapture?ws::Flow::capture:ws::Flow::playback;
+        DWORD state{};
+        if(FAILED(device->GetState(&state)) || state!=DEVICE_STATE_ACTIVE) continue;
+        entry.active=true;
         LPWSTR text{};
-        const auto extracted = device->GetId(&text);
+        const auto status=device->GetId(&text);
         std::unique_ptr<wchar_t,Free> id(text);
-        if (FAILED(extracted) || !id || !*id) return FAILED(extracted) ? extracted : E_UNEXPECTED;
-        Entry entry{id.get()};
-        IPropertyStore* propertiesRaw{};
-        const auto status = device->OpenPropertyStore(STGM_READ,&propertiesRaw);
-        Com<IPropertyStore> properties(propertiesRaw);
-        if (SUCCEEDED(status) && properties) {
-            Prop prop;
-            if (SUCCEEDED(properties->GetValue(PKEY_Device_ContainerId,&prop.value))) {
-                if (prop.value.vt == VT_CLSID && prop.value.puuid) entry.group = *prop.value.puuid;
-                else if (prop.value.vt == VT_LPWSTR && prop.value.pwszVal) {
-                    GUID parsed{};
-                    if (SUCCEEDED(CLSIDFromString(prop.value.pwszVal,&parsed))) entry.group = parsed;
-                }
-                entry.physicalGroup = realGroup(entry.group);
-            }
-        }
+        if(FAILED(status)) return status;
+        entry.currentId=boundedText(id.get(),ws::EndpointCatalog::maxIdentityLength);
+        if(entry.currentId.empty()) return E_UNEXPECTED;
+        void* roleRaw{};
+        const auto queried=device->QueryInterface(__uuidof(IMMEndpoint),&roleRaw);
+        Com<IMMEndpoint> endpoint(static_cast<IMMEndpoint*>(roleRaw));
+        EDataFlow flow{};
+        if(FAILED(queried)||!endpoint||FAILED(endpoint->GetDataFlow(&flow))||flow!=kind)
+            return FAILED(queried)?queried:E_UNEXPECTED;
+        IPropertyStore* storeRaw{};
+        const auto exposed=device->OpenPropertyStore(STGM_READ,&storeRaw);
+        Com<IPropertyStore> store(storeRaw);
+        if(SUCCEEDED(exposed)&&store) readProperties(*store,entry);
+        if(FAILED(device->GetState(&state)) || state!=DEVICE_STATE_ACTIVE) continue;
         out.push_back(std::move(entry));
     }
     return S_OK;
 }
 }
 
-namespace voxgleam::rack {
-Inventory readEndpointInventory(std::stop_token stop) noexcept {
-    constexpr auto failure = [](const char* phase, HRESULT error) {
-        return Inventory{InventoryStatus::failed,0,0,0,phase,static_cast<std::uint32_t>(error)};
+namespace voxgleam::rack::wasapi {
+CatalogRead readEndpointCatalog(CatalogSession::Lease session,std::stop_token stop) noexcept {
+    constexpr auto failure=[](const char* phase,HRESULT error) {
+        return CatalogRead{{InventoryStatus::failed,0,0,0,phase,static_cast<std::uint32_t>(error)},{}};
     };
     try {
-        if (stop.stop_requested()) return {InventoryStatus::cancelled};
+        if(stop.stop_requested()) return {{InventoryStatus::cancelled},{}};
         const Apartment apartment;
-        if (FAILED(apartment.result)) return failure("COM", apartment.result);
+        if(FAILED(apartment.result)) return failure("COM",apartment.result);
         void* raw{};
-        auto status = CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_INPROC_SERVER,
-                                       __uuidof(IMMDeviceEnumerator),&raw);
+        auto status=CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_INPROC_SERVER,
+                                     __uuidof(IMMDeviceEnumerator),&raw);
         Com<IMMDeviceEnumerator> enumerator(static_cast<IMMDeviceEnumerator*>(raw));
-        if (FAILED(status) || !enumerator) return failure("enumerator", FAILED(status) ? status : E_UNEXPECTED);
-        std::vector<Entry> inputs, outputs;
-        status = inventory(*enumerator,eCapture,inputs,stop);
-        if (status==E_ABORT) return {InventoryStatus::cancelled};
-        if (FAILED(status)) return failure("capture enumeration",status);
-        status = inventory(*enumerator,eRender,outputs,stop);
-        if (status==E_ABORT) return {InventoryStatus::cancelled};
-        if (FAILED(status)) return failure("render enumeration",status);
-        std::size_t pairs{};
-        for (const auto& in : inputs) {
-            if (stop.stop_requested()) return {InventoryStatus::cancelled};
-            if (!in.physicalGroup) continue;
-            pairs += static_cast<std::size_t>(std::count_if(outputs.begin(),outputs.end(),[&](const Entry& out) {
-                return out.physicalGroup && out.endpoint != in.endpoint && IsEqualGUID(in.group,out.group);
-            }));
-        }
-        return {InventoryStatus::ok,inputs.size(),outputs.size(),pairs};
-    } catch (...) {
-        return failure("inventory", E_FAIL);
+        if(FAILED(status)||!enumerator) return failure("enumerator",FAILED(status)?status:E_UNEXPECTED);
+        std::vector<RegistryEndpoint> rows;
+        status=inventory(*enumerator,eCapture,rows,stop);
+        if(status==E_ABORT) return {{InventoryStatus::cancelled},{}};
+        if(FAILED(status)) return failure("capture enumeration",status);
+        status=inventory(*enumerator,eRender,rows,stop);
+        if(status==E_ABORT) return {{InventoryStatus::cancelled},{}};
+        if(FAILED(status)) return failure("render enumeration",status);
+        auto catalog=EndpointCatalog::fromRegistry(rows,std::move(session));
+        if(stop.stop_requested()) return {{InventoryStatus::cancelled},{}};
+        const auto counts=catalog.counts();
+        return {{InventoryStatus::ok,counts.capture,counts.playback,counts.sameContainerPairs},std::move(catalog)};
+    } catch(...) {
+        return failure("inventory",E_FAIL);
     }
+}
+std::optional<MetadataBinding> revalidateSelection(const PairChoice& choice,CatalogSession::Lease session,
+                                                  std::stop_token stop) noexcept {
+    try {
+        auto snapshot=readEndpointCatalog(std::move(session),stop);
+        if(snapshot.inventory.status!=InventoryStatus::ok || stop.stop_requested()) return {};
+        return snapshot.catalog.validateMetadataOnly(choice);
+    } catch(...) {
+        return {};
+    }
+}
+}
+namespace voxgleam::rack {
+Inventory readEndpointInventory(std::stop_token stop) noexcept {
+    return wasapi::readEndpointCatalog({},stop).inventory;
 }
 }
