@@ -1,4 +1,7 @@
 #include "output.hpp"
+#if defined(VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD) && VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD
+#include "startup_guard_entry.hpp"
+#endif
 #include "scene_workspace.hpp"
 #include "mac_rack_workspace.hpp"
 #include "win_rack_workspace.hpp"
@@ -1560,7 +1563,11 @@ void Workbench::loadCheckedProject(const Switch& op) {
 
 class MainWindow final : public DocumentWindow {
 public:
+#if defined(VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD) && VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD
+    MainWindow() : DocumentWindow(voxgleam::desktop::singleton::desktopTitle, bg, DocumentWindow::allButtons) {
+#else
     MainWindow() : DocumentWindow("VoxGleam", bg, DocumentWindow::allButtons) {
+#endif
         setUsingNativeTitleBar(true);
         setContentOwned(new Workbench, false);
         setResizable(true, true);
@@ -1576,6 +1583,14 @@ class App final : public JUCEApplication {
 public:
     const String getApplicationName() override { return "VoxGleam"; }
     const String getApplicationVersion() override { return "0.1.0"; }
+#if defined(VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD) && VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD
+    // Returning false would enable JUCE's lock/broadcast of command-line
+    // payloads before initialise. The outer native guard is the only gate.
+    bool moreThanOneInstanceAllowed() override { return true; }
+    // Finder/Apple Events can call this independently of the JUCE gate.
+    // Reject document/URL payloads: this experiment is activation-only.
+    void anotherInstanceStarted(const String&) override {}
+#endif
     void initialise(const String&) override {
         const auto args = getCommandLineParameterArray();
         const auto cwd = File::getCurrentWorkingDirectory();
@@ -1639,4 +1654,21 @@ private:
     std::unique_ptr<MainWindow> window;
 };
 }
+#if defined(VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD) && VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD
+// Retain the pinned JUCE platform entry signatures, but claim BEFORE
+// JUCE::main: initialiseApp itself fetches the command line before calling
+// App::initialise. A refused launch never crosses that framework boundary.
+JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE ("-Wmissing-prototypes")
+JUCE_CREATE_APPLICATION_DEFINE(desktop::App)
+JUCE_MAIN_FUNCTION
+{
+    using namespace voxgleam::desktop::singleton;
+    return guardedMain(desktopScope,[&] {
+        juce::JUCEApplicationBase::createInstance=&juce_CreateApplication;
+        return juce::JUCEApplicationBase::main(JUCE_MAIN_FUNCTION_ARGS);
+    });
+}
+JUCE_END_IGNORE_WARNINGS_GCC_LIKE
+#else
 START_JUCE_APPLICATION(desktop::App)
+#endif

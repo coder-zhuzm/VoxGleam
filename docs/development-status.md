@@ -1,0 +1,38 @@
+# VoxGleam 开发状态与验证证据
+
+核对基线：[main `d144aef7`，2026-12-16 UTC](https://github.com/coder-zhuzm/VoxGleam/commit/d144aef7dd76bf5ad84e56664fb5972367827bbc)。这是开发与验收记录，不是发布公告。这里只把设备 SDK 编译、合成回归、原生文件操作和真实设备载入按原证据分别列出。项目尚无公开安装包。
+
+## 已进入主线的里程碑（日期为 UTC）
+
+| 日期／提交 | 已验证 | 不能据此认定 |
+| --- | --- | --- |
+| 2026-12-16 · [`07449b1`](https://github.com/coder-zhuzm/VoxGleam/commit/07449b1331c38c8721e0ffcc87d549f585da0c7d) | [原生桌面合批](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49784468059)覆盖 Windows x64 与 Mac Apple Silicon：用合成 WAV 核对中文相对路径工程重开、离线处理及静音机架往返。Linux 实际 Workbench 窗口验证离线建议、同选区等响 A/B、目录选择与取消；换源、改选区或关闭后不会接纳迟到结果，旧盲听与导出文件不变。[资源范围](acceptance/rack-foundations.md) | 不代表本机音频、真人听感或双端原生文件选择器已验证。 |
+| 2026-12-16 · [`f83de77`](https://github.com/coder-zhuzm/VoxGleam/commit/f83de77ececc58f8b63c6fc8f5947067943b32b7) | 本地伴奏波形最长 5 分钟，支持 WAV／AIFF，取消或无效替换保留旧预览。WAV 有 Linux 选择器证据；AIFF 在 Windows、Mac、Linux 有合成文件回归；FLAC 仅可选构建并有 Linux 证据。[Mac 原生 AAC](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49800124073)实际解码合成 M4A／ADTS AAC-LC。 | 波形不等于伴奏实播。默认机架不开麦、不播放伴奏；录音和推流在路由未就绪时锁定。详见[伴奏验收](acceptance/D4-backing-intake.md)。 |
+| 2026-12-16 · [`fb8f1bb`](https://github.com/coder-zhuzm/VoxGleam/commit/fb8f1bb3c4234926067e63d15a170c22aedab353)／[`3b559cf`](https://github.com/coder-zhuzm/VoxGleam/commit/3b559cf08c217110df90b323702b6480f1b1d46d) | 本家 VST3 在 Linux、[Mac](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49802494291/job/153438029945)和 [Windows](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49807830058/job/153456599820)获得离线载入、处理和对齐证据；Mac AUv2 仅构建和检查元数据。场景、录音／输出页已有接线；设备安全、场景状态、分轨、双母线及本地参数审阅有合成回归。 | 未关闭插件原生窗口、DAW 托管或第三方插件验收；未打开真实话筒或推流。 |
+| 2026-12-16 · [`cfb4fd0`](https://github.com/coder-zhuzm/VoxGleam/commit/cfb4fd057d70ccdfcf4f4df45cb9b7120cc94eb1) | [四段 EQ](acceptance/D4-four-band-eq.md)实测 Linux JUCE 离屏控件，修改的是停止态草稿。[录音恢复](acceptance/D6-interrupted-recording-recovery.md)只可选地核验已停止目录的检查点并另存部分副本。合成长录验证断线、重新确认、原始 PCM24 不变；44.1↔48 kHz 转换只用在软件台架外部输出副本。 | 未测实时 EQ 热切换、设备听感、断电恢复、实机长录或 OBS。真实设备路径仍拒绝异率。 |
+| 2026-12-16 · [`ac7c5a8`](https://github.com/coder-zhuzm/VoxGleam/commit/ac7c5a8a3f79b9eb76bb1d05d978e851d5c5d978) | 确认后的建议参数可另存为新的 v1 JSON。Linux 用实际 JUCE 窗口和应用内选择器验证键盘、取消、另存与来源变化拒绝；[Windows、Mac 定向 CI](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49840728341)编译工作台及夹具，文件核心各 1/1。 | Windows、Mac 这批未操作该界面。单独 JSON 不含音频、来源和输出增益，不自动应用；等响 A/B 不等于选择偏好或同意另存。 |
+
+### 源音、盲听和建议 A/B 分开留证
+
+- 匿名盲听是独立会话，先决定偏好再揭晓；没有偏好，不生成所选导出。所选 WAV 从原选区重渲染，不把试听响度补偿写入可复用预设。
+- 本地建议的标注 A/B 用同一条源音、选区和所选声道；**A 是原声参考，B 是已确认草稿的处理版**。试听文件允许各自衰减，最终再检响度差和真峰值；这一对不参与原盲听，不写入原始 WAV，不产生可复用预设。[代码与阈值](../core/use_case/suggestion_draft.hpp#L117-L183) · [另存说明](verification/D7-save-accepted-offline-draft.md)。
+- 云端回归用合成 WAV。离线选段、等响与真峰值可核验；不能据此宣称真人录音听感更好。维护问题优先用合成样本，附提交、系统、采样率和步骤，不提交私有录音、凭据或依赖源码。
+
+### 实验入口和当前证据
+
+- Windows／Mac 可选设备页默认关闭，仅到只读枚举／原生构建；Windows WASAPI 耳返实验仅编译链接，未启动。关闭、拔线、耳返、R2、虚拟线及 Studio One 按[声卡验收单](acceptance/audio-lab-handoff.md)独立测试。
+- 四段 EQ、部分录音恢复及异率这批：[Mac 27 arm64 51/51](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49823457276)，Linux 51/51；[Windows Server 2022 原合批 49/50](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49826799031)，唯一失败的恢复项目修后[专项 1/1](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49831954121)。Windows 恢复内部 5 项通过、符号链接项因权限跳过；不是一次修后全量回归。Windows 10／11 桌面与实际驱动要单列；Mac Intel 和更早系统不在当前目标。
+- [发布预检](acceptance/D8-release-compatibility-manifest.md)只核对候选 ZIP 字节与 DMG 布局；未创建公开安装包、未签名、未公证、未放行分发或自动更新。[验收交接](acceptance/launch-checklist.zh-CN.md)列明实机和授权门槛；不要求现在接设备测试。本项目尚未选定公开发布许可证，[第三方依赖与许可](third-party.md)另列。
+
+## 维护入口
+
+- [桌面指南](desktop.zh-CN.md) · [构建手册](developer-guide.zh-CN.md) · [架构](architecture.md)
+- [桌面工程验收](acceptance/D2-project.md) · [macOS 27 验收](acceptance/D3-macos27-arm64.md) · [Windows CI 验收](acceptance/D3a-windows-cleanroom.md) · [VST3 验收](acceptance/VG-05a.md) · [Windows／Studio One 实机清单](windows-smoke.zh-CN.md)
+- 没有录音也可按[构建手册](developer-guide.zh-CN.md)用 `examples/make_demo.py` 生成合成输入，再用 CLI 生成本地会话；[浏览器本地试听](local-audition.md)与[产品官网](https://coder-zhuzm.github.io/VoxGleam/)是两个独立页面。[静态站源码](../site/index.html) · [产品页发布说明](publish-product-page.md)
+- 已构建后，维护者可分别运行 `ctest --test-dir build --output-on-failure` 与 `node --test tests/viewer/manifest.test.cjs`；这里不新增 CI 或部署步骤。
+
+## 2026-12-17 · 工程重开与离线录音恢复引导
+
+- 同一工作台内重新打开相同工程，保留选区、A/B 和当前位置。切换前有未保存保护，取消或保存副本失败不会切走。Linux 的 Workbench 合成夹具实跑；[Windows x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49845857497/job/153591530593)、[macOS 27 arm64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49854180780/job/153621336248) 实跑原生工程保存／重开及 11 个拒绝场景，不等于系统对话框点击或跨进程单实例验收。
+- `scripts/recording/recover_take.py guided` 为明确选定且已停止的检查点目录展示可恢复时长和音轨，只有人工确认才写部分副本，不覆盖原件。Linux 与 macOS 各 11/11；Windows 定向项内 6 项通过、其余 5 项因平台条件跳过。不是桌面恢复功能，也不保证断电、真声卡或正在写入的录音。
+- Mac 的正式复测等待测试程序输出完整状态行，避免把半行当成工程失败；不改变产品行为。双端覆盖来自分别的定向运行，不是旧全量复跑。

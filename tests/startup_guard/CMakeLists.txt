@@ -1,0 +1,20 @@
+# Standalone deterministic contract tests; no JUCE, OS apps, or native IPC.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  cmake_minimum_required(VERSION 3.20)
+  project(VoxGleamStartupRoutingTest LANGUAGES CXX)
+  include(CTest)
+endif()
+function(vg_startup_fixture target)
+  add_executable(${target} startup_guard_test.cpp)
+  target_compile_features(${target} PRIVATE cxx_std_20)
+  target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+  set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
+  add_test(NAME ${target} COMMAND ${target})
+  set_tests_properties(${target} PROPERTIES TIMEOUT 10)
+endfunction()
+vg_startup_fixture(vg_startup_production)
+# A standalone WASAPI Lab marker is not the desktop's Mac live identity.
+target_compile_definitions(vg_startup_production PRIVATE VOXGLEAM_ENABLE_WASAPI_MONITOR_LAB=1)
+vg_startup_fixture(vg_startup_audio_lab)
+target_compile_definitions(vg_startup_audio_lab PRIVATE VG_EXPECT_AUDIO_LAB=1
+  VOXGLEAM_ENABLE_MAC_LIVE_RACK=1 VOXGLEAM_MAC_COREAUDIO_SDK_GATE=1)

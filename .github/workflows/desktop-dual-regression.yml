@@ -1,4 +1,4 @@
-name: Native project safety and recording recovery verification
+name: Opt-in startup guard compile and pure policy checks
 on:
   push:
     branches: [desktop-dual-regression]
@@ -17,7 +17,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-      - name: Build desktop, run local recovery and project tests
+      - name: Link opt-in desktop without launching; run pure policy tests
         shell: bash
         run: |
           set -euo pipefail
@@ -25,12 +25,13 @@ jobs:
           [[ "$(uname -m)" == arm64 ]]
           git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/vox-juce"
           [[ "$(git -C "$RUNNER_TEMP/vox-juce" rev-parse HEAD)" == d6181bde38d858c283c3b7bf699ce6340c050b5d ]]
-          cmake -S . -B "$RUNNER_TEMP/vox-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_ENABLE_DESKTOP_SMOKE=ON -DVOXGLEAM_JUCE_SOURCE_DIR="$RUNNER_TEMP/vox-juce"
-          cmake --build "$RUNNER_TEMP/vox-build" --parallel 2 --target VoxGleamDesktop vg_recover_take_fixture
-          ctest --test-dir "$RUNNER_TEMP/vox-build" -V -R '^vg_recover_take$' --no-tests=error --output-on-failure
-          gui="$RUNNER_TEMP/vox-build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.app/Contents/MacOS/VoxGleam"
-          python3 -c 'import sys,wave; w=wave.open(sys.argv[1],"wb"); w.setparams((1,2,48000,0,"NONE","not compressed")); w.writeframes(bytes(2*48000*12)); w.close()' "$RUNNER_TEMP/vox-project-source.wav"
-          python3 tests/desktop/project_smoke.py "$gui" "$RUNNER_TEMP/vox-project-source.wav" "$RUNNER_TEMP/vox-project-result"
+          cmake -S . -B "$RUNNER_TEMP/vox-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD=ON -DVOXGLEAM_JUCE_SOURCE_DIR="$RUNNER_TEMP/vox-juce"
+          cmake --build "$RUNNER_TEMP/vox-build" --parallel 2 --target VoxGleamDesktop
+          cmake -S tests/startup_guard -B "$RUNNER_TEMP/vox-startup-tests" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
+          cmake --build "$RUNNER_TEMP/vox-startup-tests" --parallel 2
+          ctest --test-dir "$RUNNER_TEMP/vox-startup-tests" --no-tests=error --output-on-failure
+          c++ -std=c++20 -Wall -Wextra -Werror -I . tests/desktop/startup_guard_macos_policy_test.cpp -o "$RUNNER_TEMP/vox-startup-policy"
+          "$RUNNER_TEMP/vox-startup-policy"
   windows:
     if: ${{ toJSON(github.event.repository.private) == 'false' && !contains(github.event.head_commit.message, '[mac-only]') }}
     runs-on: windows-2022
@@ -40,23 +41,21 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-      - name: Build desktop, run local recovery and project tests
+      - name: Link opt-in desktop without launching; run pure policy tests
         shell: pwsh
         run: |
           $j = Join-Path $env:RUNNER_TEMP 'vox-juce'
           $b = Join-Path $env:RUNNER_TEMP 'vox-build'
           git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git $j
           if ($LASTEXITCODE -ne 0 -or (git -C $j rev-parse HEAD) -ne 'd6181bde38d858c283c3b7bf699ce6340c050b5d') { throw 'JUCE pin mismatch' }
-          cmake -S . -B $b -A x64 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_ENABLE_DESKTOP_SMOKE=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$j"
+          cmake -S . -B $b -A x64 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$j"
           if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
-          cmake --build $b --config Release --parallel 2 --target VoxGleamDesktop vg_recover_take_fixture
+          cmake --build $b --config Release --parallel 2 --target VoxGleamDesktop
           if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
-          ctest --test-dir $b -C Release -V -R '^vg_recover_take$' --no-tests=error --output-on-failure
-          if ($LASTEXITCODE -ne 0) { throw 'Recovery tests failed' }
-          $gui = Join-Path $b "apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.exe"
-          $wav = Join-Path $env:RUNNER_TEMP 'vox-project-source.wav'
-          $out = Join-Path $env:RUNNER_TEMP 'vox-project-result'
-          python -c 'import sys,wave; w=wave.open(sys.argv[1],"wb"); w.setparams((1,2,48000,0,"NONE","not compressed")); w.writeframes(bytes(2*48000*12)); w.close()' $wav
-          if ($LASTEXITCODE -ne 0) { throw 'Synthetic WAV failed' }
-          python tests/desktop/project_smoke.py $gui $wav $out
-          if ($LASTEXITCODE -ne 0) { throw 'Native project smoke failed' }
+          $tests = Join-Path $env:RUNNER_TEMP 'vox-startup-tests'
+          cmake -S tests/startup_guard -B $tests -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture configure failed' }
+          cmake --build $tests --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture build failed' }
+          ctest --test-dir $tests -C Release --no-tests=error --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture tests failed' }
