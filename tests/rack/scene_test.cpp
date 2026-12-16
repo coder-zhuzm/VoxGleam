@@ -51,7 +51,9 @@ void rackAndRecovery() {
     ok(e.saveAs(u8"\u6b4c\u58f0"),"save custom scene");
     require(e.saveAs(u8"\u6b4c\u58f0").error==Error::duplicateName,"duplicate name");
     require(e.saveAs(u8" \t").error==Error::invalid,"invalid name");
-    require(e.saveAs(u8"\xc0\x80").error==Error::invalid,"invalid UTF-8");
+    // Raw malformed bytes, independent of the compiler's interpretation of u8 escapes.
+    constexpr char8_t overlong[] = {static_cast<char8_t>(0xc0), static_cast<char8_t>(0x80)};
+    require(e.saveAs(std::u8string_view(overlong, 2)).error==Error::invalid,"invalid UTF-8");
     sc::Scene full=e.snapshot().current;
     full.slots[0]=sc::Insert{key(1,1),false,{0,1,2,0,255}};
     full.slots[1]=sc::Insert{key(2,2),true,{17,0}};
