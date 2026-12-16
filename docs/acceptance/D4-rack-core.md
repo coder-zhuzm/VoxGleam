@@ -39,3 +39,7 @@ ctest --test-dir build -R '^vg_rack_mixer$' --output-on-failure
 ## macOS 27 arm64 只读端点探针
 
 [标准 xcode-27 runner](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49756344515)确认 macOS 27 / arm64 后构建原生探针，机架混音、会话路由、噪声门和话筒图 CTest 4/4。Core Audio 列出 2 个录音端点、2 个播放端点，没有符合规则的同一设备双向候选、未启动任何音频流。程序只读 [流配置](https://developer.apple.com/documentation/coreaudio/kaudiodevicepropertystreamconfiguration) 和 [设备 UID](https://developer.apple.com/documentation/coreaudio/kaudiodevicepropertydeviceuid)，排除聚合/虚拟设备，不猜默认输出，不记录设备 UID。此验证不能代替 Mac 客户端 GUI、CoreAudio 播放、R2、VST3/AU 或签名分发。
+
+## 机架四段 EQ（DSP 层）
+
+在机架话筒链独立加两段可调峰值 EQ，不改变旧试听预设或 VST3 JSON 格式。合成验证以 125/500/2200/8500 Hz 单独启用四个槽，44.1/48 kHz 每槽 +3 dB 响应在 ±0.06 dB 内；伴奏绕过话筒均衡，非法参数整组拒绝。机架界面的四段拖动控件和实际声卡回调未接。

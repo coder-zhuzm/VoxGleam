@@ -1,6 +1,7 @@
 #include "core/rack/engine.hpp"
 #include <array>
 #include <cstdio>
+#include <numbers>
 #include <stdexcept>
 
 namespace {
@@ -46,6 +47,42 @@ int main() try {
     expect(near(left.back(),.199526f)&&near(right.back(),.299526f),"FX affects only mic, then stereo mix");
     engine.fault(fresh,RouteFault::disconnected);
     expect(run(fresh).status==Status::stopped && left.back()==0.f && right.back()==0.f,"loss clears both outputs");
-    std::puts("PASS rack engine: gate/effects on mic only, backing isolation, disarmed/late/mute/lost silence and alias rejection");
+    const std::array<float,4> centers{125,500,2200,8500};
+    for (auto rate: {44100U,48000U}) {
+        // Each real coefficient slot is controlled and measurable. Enable one
+        // band at a time and compare its center in the fully wired rack graph.
+        for (int band=0;band<4;++band) {
+            Engine trial;
+            auto selected=route; selected.rate=rate;
+            auto actual=check; actual.route=selected;
+            voxgleam::dsp::Params p;
+            std::array<voxgleam::dsp::Eq,2> more{};
+            const auto setting=voxgleam::dsp::Eq{centers[band],1.1,3};
+            if (band<2) p.eq[band]=setting; else more[band-2]=setting;
+            expect(trial.configure({},p,more),"valid four-band controls");
+            const auto before=more;
+            more[1].db=15;
+            expect(!trial.configure({},p,more),"invalid extra band rejected as a unit");
+            more=before;
+            expect(trial.select(selected),"select EQ test route");
+            const auto t=trial.confirm(selected,true);
+            expect(trial.start(t,actual),"start EQ test");
+            backL.fill(0); backR.fill(.04f);
+            double beforePower=0, afterPower=0;
+            for (unsigned block=0;block<160;++block) {
+                for (unsigned i=0;i<mic.size();++i)
+                    mic[i]=static_cast<float>(.09*std::sin(2*std::numbers::pi*centers[band]*(128*block+i)/rate));
+                const auto rendered=trial.process(t,{mic,backL,backR},{left,right},controls);
+                expect(rendered.status==Status::ok,"four-band rendered");
+                if (block<40) continue;
+                for (unsigned i=0;i<mic.size();++i) {
+                    beforePower+=double(mic[i])*mic[i]; afterPower+=double(left[i])*left[i];
+                    expect(near(right[i]-left[i],.04f),"backing avoided four-band EQ");
+                }
+            }
+            expect(std::abs(10*std::log10(afterPower/beforePower)-3)<.06,"all four bands deliver selected gain");
+        }
+    }
+    std::puts("PASS rack engine: gate/effects on mic only, backing isolation, four measured EQ bands, disarmed/late/mute/lost silence and alias rejection");
     return 0;
 } catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}

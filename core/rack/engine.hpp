@@ -22,6 +22,7 @@ public:
         rate_=observed.route.rate;
         block_=observed.route.frames;
         if (!gate_.configure(rate_,gateSettings_) ||
+            !extraEq_.prepare(rate_,extraEqSettings_) ||
             !effects_.prepare(rate_,effectSettings_) || !mixer_.prepare(rate_)) {
             route_.stop(); reset(); return false;
         }
@@ -35,14 +36,16 @@ public:
     void stop() noexcept { route_.stop(); reset(); }
     RouteState state() const noexcept { return route_.state(); }
     RouteFault faultCode() const noexcept { return route_.fault(); }
-    bool configure(GateSettings gate, const dsp::Params& effects) noexcept {
+    bool configure(GateSettings gate, const dsp::Params& effects,
+                   std::array<dsp::Eq,2> additionalBands = {}) noexcept {
         // Never partially commit a bad block of controls.
-        if (!dsp::valid(effects)) return false;
+        dsp::Params extra; extra.eq=additionalBands;
+        if (!dsp::valid(effects) || !dsp::valid(extra)) return false;
         NoiseGate check;
         if (!check.configure(rate_?rate_:48000,gate)) return false;
-        gateSettings_=gate; effectSettings_=effects;
+        gateSettings_=gate; effectSettings_=effects; extraEqSettings_=extra;
         if (rate_) {
-            if (!effects_.setParams(effects)) return false;
+            if (!extraEq_.setParams(extra) || !effects_.setParams(effects)) return false;
             if (!gate_.configure(rate_,gate)) return false;
         }
         return true;
@@ -52,7 +55,7 @@ public:
         if (!allowed.armed || allowed.mainMute) {
             Controls requested; requested.armed=true;
             if (audible_ && route_.gateControls(token,requested).armed) {
-                audible_=false; mixer_.reset(); gate_.reset(); effects_.reset();
+                audible_=false; mixer_.reset(); gate_.reset(); extraEq_.reset(); effects_.reset();
             }
             // No block from a stale epoch may alter the state of a new route.
             // Clear only safe (non-aliasing) output; do not call the live mixer.
@@ -73,6 +76,7 @@ public:
             return std::isfinite(v)?std::clamp(v,-8.f,8.f):0.f;
         });
         gate_.process(work);
+        extraEq_.process(work.data(),work.size());
         effects_.process(work.data(),work.size());
         return mixer_.process({work,in.left,in.right},out,allowed);
     }
@@ -81,9 +85,9 @@ private:
     RouteGate route_;
     Mixer mixer_;
     NoiseGate gate_;
-    dsp::Chain effects_;
+    dsp::Chain extraEq_,effects_;
     GateSettings gateSettings_;
-    dsp::Params effectSettings_;
+    dsp::Params extraEqSettings_,effectSettings_;
     unsigned rate_{}, block_{};
     bool audible_{};
     std::array<float,Mixer::maxFrames> scratch_{};
