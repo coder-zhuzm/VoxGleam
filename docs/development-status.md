@@ -87,3 +87,8 @@
 - 独立开发夹具只启动当前二进制的固定合成子模式。用限长版本回执和任务代次，超时、取消、崩溃、部分或过长回包不能更新结果。尝试发信号前必须确认仍拥有子进程；已无所有权或无法确认时，不发信号或再次回收。
 - Linux/glibc 独立单回收者，严格构建与 UBSan 各 14 项通过；继承自动回收设置的启动器另过 15 项。只覆盖已启动的直接合成子进程，无解码、音频、系统级沙箱、后代或 macOS 运行质量承诺。
 - 维护者在 Linux 可手动运行 `c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread tests/desktop/vg_mp3_worker_lifecycle_proof.cpp -o /tmp/vg-worker-proof && /tmp/vg-worker-proof`。不加入默认 CMake 或用户验收包。
+
+## 2026-12-17 · macOS 子进程超时回收证明（合成）
+
+- 仅在私有本地目录，固定自家测试程序的子模式，核对实际映像与父子两端文件描述符。超时、取消、错代次或不完整回执不提交；确认当前仍拥有直接子进程才发信号。不是对同 UID 路径竞争的保证，也不是 OS 沙箱或后代进程管理。
+- [macOS 27 Apple Silicon 原生运行](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49917056026/job/153845463511)：正常启动 14 项，继承自动回收配置且伪造 argv[0] 的启动 15 项，另验直接调用子模式没有正确描述符时拒绝。仅独立合成夹具，未启动桌面或解码器，也不改变已交 Mac ZIP。
