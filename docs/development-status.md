@@ -103,3 +103,9 @@
 
 - 工作台已有干声时，选择或拖入新 WAV 先校验，再确认；坏文件、取消或另存副本失败，不会丢掉原工程、选区或盲听。新文件在确认期间消失或版本变化也不提交。明确确认或成功另存后才更换，首次导入不弹窗。原录音与已有工程文件不覆盖。
 - Linux：无烟测开关实窗的文件选择、取消和确认替换通过；另验八项 Workbench 回调与异步场景，以及既有工程重开回归。未验证桌面系统拖拽协议或跨平台快捷键。[macOS 27 Apple Silicon](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49926391337/job/153878251754)和 [Windows x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49926391337/job/153878252145)原生编译通过，非两端 GUI 或音频验收。已交的 Mac ZIP 不变。
+
+## 2026-12-17 · 外部试听目录只放匿名 WAV
+
+- Mac 主动点「定位试听目录」时，打开新建的匿名试听子目录，不定位到含揭晓信息的会话上级目录。Linux 手动复制同一类子目录路径。只放校验过的字母 WAV 副本，不改变 CLI 的会话文件、揭晓、预设或原 WAV；副本保留在所选输出位置。不是文件加密或系统访问控制。
+- 同一会话重复点击复用目录；缺档、意外文件、取消、切机架或迟到结果不触发过期的外部动作。Linux 无烟测开关实窗验证了初始无目录、主动创建、重复复用、等响四轨及揭晓／导出；并通过独立队列测试和严格 C++20／UBSan 六组夹具。原合成源未改变。
+- [macOS 27 Apple Silicon](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49934804626/job/153907399084)和 [Windows x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49934804626/job/153907398447)原生编译通过；Mac 也运行同一 helper 的六组合成测试，未打开 Finder 或音频设备。验收 ZIP 保持冻结，不含此改动。
