@@ -433,9 +433,9 @@ pid_t spawnProofChild(const TrustedImage& image,const Fd& input,const Fd& output
     posix_spawnattr_t attr;
     const bool attrReady=::posix_spawnattr_init(&attr)==0;
     sigset_t mask,defaults;
-    ::sigemptyset(&mask);
-    ::sigemptyset(&defaults);
-    ::sigaddset(&defaults,SIGTERM);
+    (void)sigemptyset(&mask);
+    (void)sigemptyset(&defaults);
+    (void)sigaddset(&defaults,SIGTERM);
     const bool signals=attrReady && ::posix_spawnattr_setsigmask(&attr,&mask)==0
         && ::posix_spawnattr_setsigdefault(&attr,&defaults)==0
         && ::posix_spawnattr_setflags(&attr,static_cast<short>(
@@ -606,7 +606,7 @@ int main(int argc,char** argv) try {
     // process before it starts any workers. Never change a host app's policy.
     struct sigaction childPolicy{},previous{},active{};
     childPolicy.sa_handler=SIG_DFL;
-    ::sigemptyset(&childPolicy.sa_mask);
+    (void)sigemptyset(&childPolicy.sa_mask);
     require(::sigaction(SIGCHLD,&childPolicy,&previous)==0 &&
             ::sigaction(SIGCHLD,nullptr,&active)==0 && active.sa_handler==SIG_DFL &&
             !(active.sa_flags&SA_NOCLDWAIT),"could not establish waitable SIGCHLD policy");
@@ -616,7 +616,7 @@ int main(int argc,char** argv) try {
     // Test process only: make unexpected early pipe closure an EPIPE.
     struct sigaction ignore{};
     ignore.sa_handler=SIG_IGN;
-    ::sigemptyset(&ignore.sa_mask);
+    (void)sigemptyset(&ignore.sa_mask);
     require(::sigaction(SIGPIPE,&ignore,nullptr)==0,"could not set proof pipe signal policy");
     expect(Mode::ok,2s,Outcome::ok,"fixed-image child, exact verified FD table, bounded reply");
     expect(Mode::slow,2s,Outcome::ok,"slow but within deadline");
