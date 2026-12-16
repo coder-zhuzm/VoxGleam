@@ -25,3 +25,9 @@ ctest --test-dir build -R '^vg_rack_mixer$' --output-on-failure
 ## 话筒噪声门
 
 独立 mono 噪声门，含阈值、固定 3 dB 开闭滞回、Hold/Range、平滑 Attack/Release。默认直通；Range=0 平滑回到透明。合成测试覆盖 44.1/48 kHz、持续小信号抑制、精确保持、切换和按不同块长处理一致；定向 ASan/UBSan 通过（未跑 LeakSanitizer）。尚未接到实际设备、混音画面或插件链。
+
+## Windows 只读端点探针
+
+构建时启用 `-DVOXGLEAM_BUILD_RACK_PROBE=ON`，运行 `voxgleam-rack-probe`。它用 Windows Core Audio 分开列举活动录音与播放端点，读取 [PnP Container ID](https://learn.microsoft.com/en-us/windows/win32/coreaudio/device-properties) 匹配可能来自同一设备的端点。没有分配容器 ID 或为系统/空值时不配对。不按名称配对，不请求默认设备，不启动麦克风或输出；日志只打印计数。
+
+[原生 Windows CI](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49755142500)：MSVC 编译通过，混音与路由 CTest 2/2；系统枚举调用成功，runner 返回 0 个录音端点、0 个播放端点，因此尚未验证真实声卡上的容器配对和采集/播放。首次 CI 的 Windows SDK 外部 CLSID/IID 链接错误已改为使用 SDK 类型自带 UUID。
