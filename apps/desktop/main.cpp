@@ -15,6 +15,9 @@
 #include "trial_feature_panel.hpp"
 #include "core/use_case/suggestion_draft.hpp"
 #include "core/use_case/export_choice.hpp"
+#include "core/use_case/publish.hpp"
+#include <cstdio>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <thread>
@@ -488,6 +491,110 @@ public:
 };
 } // namespace draftUI
 
+namespace demo {
+namespace dd=api::detail;
+constexpr unsigned rate=48000, frames=12*rate, half=rate/2;
+constexpr char fileName[]="Synthetic-Demo.wav";
+static_assert(frames*2+44<2*1024*1024);
+
+int tone(std::uint32_t phase) noexcept {
+    // Fixed integer lookup and interpolation: no platform math/random state
+    // influences the PCM bytes. The 12-second material is not a human voice.
+    constexpr std::array<int,65> quarter{
+        0,804,1608,2410,3212,4011,4808,5602,6393,7179,7962,8739,9512,
+        10278,11039,11793,12539,13279,14010,14732,15446,16151,16846,17530,18204,18868,
+        19519,20159,20787,21403,22005,22594,23170,23731,24279,24811,25329,25832,26319,
+        26790,27245,27683,28105,28510,28898,29268,29621,29956,30273,30571,30852,31113,
+        31356,31580,31785,31971,32137,32285,32412,32521,32609,32678,32728,32757,32767
+    };
+    const auto one=[&](unsigned at) {
+        const auto step=at&63u;
+        switch (at>>6) {
+            case 0: return quarter[step];
+            case 1: return quarter[64-step];
+            case 2: return -quarter[step];
+            default: return -quarter[64-step];
+        }
+    };
+    const auto head=phase>>24;
+    const auto a=one(head), b=one((head+1)&255u);
+    const auto f=static_cast<int>((phase>>16)&255u);
+    return a+(b-a)*f/256;
+}
+struct Synth {
+    std::uint32_t phase{}, noise=0x7a3d52b1u;
+    int sample(unsigned frame) noexcept {
+        constexpr std::array<unsigned,6> pitch{140,176,220,198,165,118};
+        constexpr std::array<int,4> level{52,90,170,360};
+        const auto phrase=frame/half, pos=frame%half;
+        const auto vibrato=static_cast<std::uint32_t>((std::uint64_t(frame)*5<<32)/rate);
+        const auto step=static_cast<std::int64_t>((std::uint64_t(pitch[phrase%pitch.size()])<<32)/rate);
+        phase+=static_cast<std::uint32_t>(step+step*8*tone(vibrato)/(1000*32767));
+        constexpr unsigned quiet=18000, quietEnd=22320;
+        if (pos>quiet && pos<quietEnd && phrase%3==0) {
+            noise^=noise<<13; noise^=noise>>17; noise^=noise<<5;
+            const auto env=tone(static_cast<std::uint32_t>((std::uint64_t(pos-quiet)<<31)/(quietEnd-quiet)));
+            return static_cast<int>(std::int64_t(static_cast<int>(noise>>16)-32768)*env*180/(32767LL*1000));
+        }
+        const auto edge=std::min(600u,std::min(pos,half-pos));
+        const auto harmonics=100*tone(phase)+27*tone(2u*phase)+13*tone(4u*phase)+7*tone(15u*phase);
+        return static_cast<int>(std::int64_t(harmonics)*level[phrase%level.size()]*edge/(100LL*1000*600));
+    }
+};
+
+File create(const File& folder,const File& destination,std::stop_token stop) {
+    dd::checkpoint(stop);
+    const auto dir=nativePath(folder), dest=nativePath(destination);
+    if (dir.empty() || !dir.is_absolute() || dest.parent_path()!=dir ||
+        !destination.getFileName().startsWith("VoxGleam-Synthetic-") ||
+        !fs::is_directory(fs::symlink_status(dir)) || folder.isSymbolicLink())
+        throw dd::Invalid("expected a real selected output directory");
+    dd::Batch batch(dest,false);
+    const auto path=batch.stage/fileName;
+    // Use exclusive creation inside the fresh stage. Record the file as
+    // ours only after creation, so cleanup never unlinks a preexisting name.
+#if JUCE_WINDOWS
+    auto* handle=::_wfopen(path.c_str(),L"wbx");
+#else
+    auto* handle=std::fopen(path.c_str(),"wbx");
+#endif
+    if (!handle) throw dd::Invalid("cannot create synthetic WAV");
+    const auto closeFile=[](std::FILE* stream) { (void)std::fclose(stream); };
+    std::unique_ptr<std::FILE,decltype(closeFile)> file(handle,closeFile);
+    (void)batch.create(fileName);
+    auto write=[&](const void* data,std::size_t n) {
+        if (std::fwrite(data,1,n,file.get())!=n) throw dd::Invalid("cannot write synthetic WAV");
+    };
+    std::array<unsigned char,44> head{};
+    std::memcpy(head.data(),"RIFF",4);
+    std::memcpy(head.data()+8,"WAVEfmt ",8);
+    std::memcpy(head.data()+36,"data",4);
+    const auto put=[&](std::size_t at,std::uint32_t value,unsigned size) {
+        for (unsigned i=0;i<size;++i) head[at+i]=static_cast<unsigned char>(value>>(8*i));
+    };
+    put(4,36+frames*2,4); put(16,16,4); put(20,1,2); put(22,1,2);
+    put(24,rate,4); put(28,rate*2,4); put(32,2,2); put(34,16,2); put(40,frames*2,4);
+    write(head.data(),head.size());
+    Synth synth;
+    constexpr unsigned block=2048;
+    std::array<unsigned char,block*2> pcm{};
+    for (unsigned at=0;at<frames;) {
+        dd::checkpoint(stop);
+        const auto n=std::min(block,frames-at);
+        for (unsigned i=0;i<n;++i) {
+            const auto sample=static_cast<std::uint16_t>(std::clamp(synth.sample(at+i),-32768,32767));
+            pcm[2*i]=static_cast<unsigned char>(sample);
+            pcm[2*i+1]=static_cast<unsigned char>(sample>>8);
+        }
+        write(pcm.data(),n*2);
+        at+=n;
+    }
+    if (std::fclose(file.release())!=0) throw dd::Invalid("cannot finish synthetic WAV");
+    batch.publish(stop);
+    return destination.getChildFile(fileName);
+}
+} // namespace demo
+
 class Workbench final : public Component, public FileDragAndDropTarget, private Timer {
 public:
     Workbench() {
@@ -506,6 +613,9 @@ public:
         addAndMakeVisible(rackTab);
         addChildComponent(rackPanel);
         addAndMakeVisible(suggestionButton);
+        addAndMakeVisible(demoButton);
+        demoButton.setName(demoButton.getButtonText());
+        demoButton.onClick=[this] { pickDemo(); };
         suggestionButton.setTitle(tr("在本地草稿中审阅参数建议"));
         suggestionButton.onClick=[this]{ openDraft(); };
         wave.startSelection=[this]{ closeDraft(); };
@@ -676,6 +786,7 @@ public:
         auto center = r.reduced(7, 9);
         duration.setBounds(center.removeFromBottom(25));
         wave.setBounds(center);
+        demoButton.setBounds(center.withSizeKeepingCentre(144,32).translated(0,36));
     }
 
     void openLocalFile(const File& file) {
@@ -711,6 +822,7 @@ private:
     std::function<void(const Switch&)> saveForFixture;
 #endif
     void load(const File& input);
+    void createDemo(const File& folder);
     void startRun();
     void startExport(const File&);
     bool saveProjectTo(const File&, const Switch& thenOpen={}, const Quit& thenQuit={});
@@ -738,6 +850,10 @@ private:
         return op && projectSwitch==op && op->phase==phase && !rackVisible;
     }
     bool interactionsLocked() const { return busy || chooser || projectSwitch || quitAttempt; }
+    bool demoEmpty() const {
+        return !rackVisible && !source && dry==File() && room==File() &&
+               activeProject.empty() && session==File();
+    }
     String currentHistory() const {
         return chosen ? chosen->id : revealed ? "none" : previousChoice;
     }
@@ -818,6 +934,7 @@ private:
     void applyRackVisibility(bool next) {
         closeDraft();
         rackVisible = next;
+        if (next && demoPending) worker.request_stop();
         if (next) {
             // Keep source/range/choice and offline work, but stop any explicitly
             // opened Analysis output. The rack never inherits the endpoint.
@@ -949,10 +1066,10 @@ private:
         output.player.setPlaying(!output.player.isPlaying());
     }
     using Picked=std::function<void(Workbench&, File)>;
-    void launchChooser(String title, File initial, String filter, int flags, bool forProject, Picked picked) {
+    void launchChooser(String title, File initial, String filter, int flags, bool forProject, Picked picked, bool useNative=true) {
         if (chooser || chooserEpoch==(std::numeric_limits<std::uint64_t>::max)()) return;
         const auto epoch=++chooserEpoch;
-        chooser=std::make_unique<FileChooser>(std::move(title),std::move(initial),std::move(filter));
+        chooser=std::make_unique<FileChooser>(std::move(title),std::move(initial),std::move(filter),useNative);
         projectChooser=forProject;
         update();
         chooser->launchAsync(flags,[safe=SafePointer<Workbench>(this),epoch,picked=std::move(picked)]
@@ -969,6 +1086,14 @@ private:
                 if (safe) safe->update();
             });
         });
+    }
+    void pickDemo() {
+        if (interactionsLocked() || !demoEmpty()) return;
+        launchChooser(parent==File() ? tr("选择合成示例和试听结果的保存位置") : tr("选择合成示例的保存位置"),File(),String{},
+                      FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
+                      false,[](Workbench& self,File picked) {
+            if (picked!=File()) self.createDemo(picked);
+        },false); // No native helper executable for the synthetic-demo picker.
     }
     void pick(bool isRoom, bool isDir) {
         if (interactionsLocked()) return;
@@ -1125,7 +1250,7 @@ private:
 #else
     RackWithScenes rackPanel{rackScene::TransportBinding::noInAppTransportsInThisBuild};
 #endif
-    TextButton suggestionButton{tr("离线建议")};
+    TextButton suggestionButton{tr("离线建议")}, demoButton{tr("试用合成示例")};
     std::unique_ptr<draftUI::Window> draftWindow_;
     std::uint64_t draftOwnerEpoch_{};
     std::array<TextButton, 4> buttons;
@@ -1152,7 +1277,7 @@ private:
     std::optional<Choice> chosen;
     uint64_t start{}, end{}, generation{};
     size_t selected{}, pendingSeek{};
-    bool busy{}, revealed{}, rackVisible{};
+    bool busy{}, revealed{}, rackVisible{}, demoPending{};
     Output output;
     std::jthread worker;
 };
@@ -1232,6 +1357,8 @@ void Workbench::update() {
     const auto draftAllowed=draftContext();
     const auto locked=interactionsLocked();
     suggestionButton.setEnabled(draftAllowed && !locked);
+    demoButton.setVisible(demoEmpty());
+    demoButton.setEnabled(!locked && demoEmpty());
     if (!draftAllowed && draftWindow_) draftWindow_->revokeOfflineReview();
     open.setEnabled(!locked); openRoom.setEnabled(!locked); clearRoom.setEnabled(!locked && room != File());
     pickOutput.setEnabled(!locked); goal.setEnabled(!locked); cancel.setEnabled(busy);
@@ -1327,6 +1454,46 @@ void Workbench::update() {
     const auto cursor=output.opened() ? output.player.position() : pendingSeek;
     wave.cursor = hasSource ? static_cast<double>(start+cursor) / source->info.totalFrames : -1.0;
     wave.repaint();
+}
+
+void Workbench::createDemo(const File& folder) {
+    if (interactionsLocked() || !demoEmpty() ||
+        generation>=std::numeric_limits<std::uint64_t>::max()-1) return;
+    if (worker.joinable()) worker.join();
+    const auto destination=folder.getChildFile("VoxGleam-Synthetic-"+Uuid().toString());
+    const auto gen=++generation;
+    busy=demoPending=true;
+    statusText(tr("正在生成合成示例…"));
+    update();
+    try {
+        worker=std::jthread([safe=SafePointer<Workbench>(this),folder,destination,gen](std::stop_token token) {
+            File created;
+            try { created=demo::create(folder,destination,token); }
+            catch (const api::detail::Cancelled&) {}
+            catch (const std::exception&) { /* Leave the empty workbench intact. */ }
+            MessageManager::callAsync([safe,gen,folder,created,token] {
+                if (!safe || !safe->demoPending || safe->generation!=gen) return;
+                safe->busy=safe->demoPending=false;
+                if (!safe->demoEmpty()) { safe->update(); return; }
+                // Read the live token: Cancel may arrive after this completion
+                // was queued. A just-published copy stays on disk but won't load.
+                if (token.stop_requested()) {
+                    safe->statusText(created==File() ? tr("已取消生成。") : tr("已取消导入。已保存的示例未删除。"));
+                } else if (!wav(created)) {
+                    safe->statusText(tr("无法创建合成示例。请选择可写的文件夹。"));
+                } else {
+                    if (safe->parent==File()) safe->parent=folder;
+                    safe->load(created);
+                    return;
+                }
+                safe->update();
+            });
+        });
+    } catch (const std::exception&) {
+        busy=demoPending=false;
+        statusText(tr("无法开始生成合成示例。"));
+        update();
+    }
 }
 
 void Workbench::load(const File& input) {
