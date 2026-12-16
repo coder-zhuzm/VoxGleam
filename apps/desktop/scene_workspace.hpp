@@ -1,0 +1,397 @@
+#pragma once
+#include "apps/desktop/rack_panel.hpp"
+#include "apps/desktop/rack_take_controller.hpp"
+#include "apps/desktop/scene_rack_panel.hpp"
+#include "core/rack/scene_assembly.hpp"
+#include <memory>
+#include <optional>
+#include <span>
+#include <stop_token>
+#include <thread>
+
+namespace desktop {
+
+// Message-thread owner of one session bank. SceneRackPanel never does disk
+// I/O or receives writable transport state. No plug-in scan/load or audio
+// path is wired here. Explicit directory selection is the only file entry.
+class SceneWorkspace final : public juce::Component {
+public:
+    explicit SceneWorkspace(rackScene::TransportBinding binding)
+        :assembly_(binding),panel_(assembly_.forOwnedPanel()) {
+        addAndMakeVisible(panel_);
+        for (auto* c:{&backup_,&open_,&restore_,&cancel_}) {
+            addAndMakeVisible(*c);
+            c->setColour(juce::TextButton::buttonColourId,well_);
+            c->setColour(juce::TextButton::textColourOffId,paper_);
+        }
+        addAndMakeVisible(note_);
+        note_.setColour(juce::Label::textColourId,muted_);
+        note_.setFont(juce::Font(juce::FontOptions(12.f)));
+        note_.setMinimumHorizontalScale(.8f);
+        backup_.setTooltip(t("仅写入所选位置；新建备份目录，不覆盖已有数据"));
+        open_.setTooltip(t("选择 VoxGleam 备份目录；不会立即恢复"));
+        restore_.setTooltip(t("替换工作配置和本会话场景库，不启动声音"));
+        cancel_.setTooltip(t("取消本次操作"));
+        backup_.onClick=[this]{ choose(Operation::backup); };
+        open_.onClick=[this]{ choose(Operation::read); };
+        restore_.onClick=[this]{ commit(); };
+        cancel_.onClick=[this] {
+            const auto writing=inFlight_ && *inFlight_==generation_ && operation_==Operation::backup;
+            abandon(writing?t("已请求取消 · 已完成的备份保留"):t("已取消"));
+            refresh();
+        };
+        setTitle(t("场景配置与本地备份"));
+        refresh();
+    }
+    ~SceneWorkspace() override {
+        front_=false;
+        ++generation_;
+        chooser_.reset();
+        worker_.request_stop();
+        // The file worker is not a device callback and never waits for UI.
+        // Final teardown joins it so no JUCE delivery survives app shutdown.
+        if (worker_.joinable()) worker_.join();
+    }
+
+    void setFront(bool open) {
+        if (front_==open) return;
+        front_=open;
+        if (!front_) abandon({});
+        refresh();
+    }
+    [[nodiscard]] bool isFront() const noexcept { return front_; }
+
+    void requireTransportOwners() {
+        const bool wasLocked=assembly_.locked();
+        assembly_.requireTransportOwners();
+        if (wasLocked!=assembly_.locked()) reactTransport();
+    }
+    void acceptTransport(rackScene::TransportOwner which,rackScene::TransportReceipt receipt) {
+        const bool wasLocked=assembly_.locked();
+        assembly_.accept(which,receipt);
+        // Same-phase receipts do not steal a user's open slot picker.
+        if (wasLocked!=assembly_.locked()) reactTransport();
+    }
+
+    [[nodiscard]] std::uint64_t beginCatalogRefresh() {
+        const auto generation=assembly_.beginCatalogRefresh();
+        invalidateStaged(t("插件目录已变动，请重新选择备份"));
+        updateCatalog();
+        return generation;
+    }
+    void revokeCatalog() {
+        assembly_.revokeCatalog();
+        invalidateStaged(t("插件目录已撤销"));
+        updateCatalog();
+    }
+    [[nodiscard]] bool acceptCatalog(std::uint64_t generation,
+                                    std::span<const rackScene::ScannedModule> observed,
+                                    std::span<const rackScene::PluginKey> approved) {
+        const auto accepted=assembly_.acceptCatalog(generation,observed,approved);
+        if (accepted) {
+            invalidateStaged(t("插件目录已更新，请重新选择备份"));
+            updateCatalog();
+        }
+        return accepted;
+    }
+
+    [[nodiscard]] const rackScene::Editor& sceneBank() const noexcept { return assembly_.editor(); }
+
+    void paint(juce::Graphics& g) override { g.fillAll(dark_); }
+    void resized() override {
+        auto r=getLocalBounds().reduced(8,0);
+        auto bar=r.removeFromTop(32).reduced(7,2);
+        backup_.setBounds(bar.removeFromLeft(87));
+        bar.removeFromLeft(4);
+        open_.setBounds(bar.removeFromLeft(87));
+        bar.removeFromLeft(4);
+        if (restore_.isVisible()) {
+            restore_.setBounds(bar.removeFromRight(83));
+            bar.removeFromRight(4);
+        }
+        if (cancel_.isVisible()) {
+            cancel_.setBounds(bar.removeFromRight(48));
+            bar.removeFromRight(4);
+        }
+        note_.setBounds(bar);
+        panel_.setBounds(r);
+    }
+
+private:
+    enum class Operation { backup,read };
+    enum class Detail { written,read,cancelled,badPath,error };
+    struct Reply {
+        Detail detail{Detail::error};
+        std::optional<rackScene::Snapshot> snapshot;
+        std::filesystem::path path;
+    };
+    using Error=rackScene::Error;
+
+    static juce::String t(const char* src) { return juce::String::fromUTF8(src); }
+
+    void refresh() {
+        const auto allow=front_ && !assembly_.locked() && !chooser_ && !inFlight_;
+        panel_.setEnabled(allow && !staged_);
+        backup_.setEnabled(allow && !staged_);
+        open_.setEnabled(allow && !staged_);
+        const auto canShowRestore=front_ && staged_.has_value();
+        const auto canShowCancel=front_ && (staged_ || chooser_ || (inFlight_ && *inFlight_==generation_));
+        restore_.setEnabled(canShowRestore && allow);
+        if (restore_.isVisible()!=canShowRestore || cancel_.isVisible()!=canShowCancel) {
+            restore_.setVisible(canShowRestore);
+            cancel_.setVisible(canShowCancel);
+            resized();
+        }
+        note_.setText(assembly_.locked()?t("录音／推流未确认停止，已锁定"):status_,juce::dontSendNotification);
+        note_.setTooltip(fullNote_.isEmpty()?note_.getText():fullNote_);
+    }
+    void abandon(juce::String reason) {
+        ++generation_;
+        panel_.invalidateInteraction();
+        chooser_.reset();
+        staged_.reset();
+        worker_.request_stop();
+        fullNote_.clear();
+        status_=std::move(reason);
+    }
+    void invalidateStaged(const juce::String& reason) {
+        if (chooser_ || staged_ || (inFlight_ && *inFlight_==generation_)) abandon(reason);
+    }
+    void reactTransport() {
+        if (assembly_.locked()) invalidateStaged(t("运输状态变动 · 已完成的备份保留"));
+        panel_.syncActivity();
+        refresh();
+    }
+    void updateCatalog() {
+        std::vector<SceneRackPanel::Known> rows;
+        for (const auto& row:assembly_.catalog())
+            rows.push_back({row.candidate,t(row.label.c_str())});
+        panel_.setInventory(std::move(rows));
+        refresh();
+    }
+
+    void choose(Operation operation) {
+        if (!front_ || assembly_.locked() || chooser_ || inFlight_ || staged_) return;
+        const auto ticket=++generation_;
+        panel_.invalidateInteraction();
+        fullNote_.clear();
+        chooser_=std::make_unique<juce::FileChooser>(
+            operation==Operation::backup ? t("选本地目录，保存新场景备份"):t("选 VoxGleam 场景备份目录"),
+            juce::File{},juce::String{});
+        refresh();
+        chooser_->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectDirectories,
+            [weak=SafePointer<SceneWorkspace>(this),ticket,operation](const juce::FileChooser& dialog) {
+                if (!weak) return;
+                const auto picked=dialog.getResult();
+                juce::MessageManager::callAsync([weak,ticket,operation,picked] {
+                    if (!weak || weak->generation_!=ticket) return;
+                    weak->chooser_.reset();
+                    if (picked==juce::File{} || !weak->front_ || weak->assembly_.locked()) {
+                        weak->status_=t("已取消");
+                        weak->refresh();
+                        return;
+                    }
+                    weak->startWorker(picked,operation,ticket);
+                });
+            });
+    }
+    void startWorker(const juce::File& picked,Operation operation,std::uint64_t ticket) {
+        if (inFlight_) return;
+        if (worker_.joinable()) worker_.join(); // previous file work already reported completion
+        const auto path=desktop::nativePath(picked);
+        std::optional<rackScene::Snapshot> snap;
+        if (operation==Operation::backup) snap=assembly_.editor().snapshot();
+        const auto key=std::string(juce::Uuid().toString().toRawUTF8());
+        inFlight_=ticket;
+        operation_=operation;
+        status_=operation==Operation::backup?t("正在备份…"):t("正在读取备份…");
+        refresh();
+        worker_=std::jthread([weak=SafePointer<SceneWorkspace>(this),path,key,ticket,operation,
+                              source=std::move(snap)](std::stop_token stop) {
+            auto reply=std::make_shared<Reply>();
+            try {
+                voxgleam::app::detail::checkpoint(stop);
+                if (operation==Operation::backup) {
+                    // No network services; do not accept a network-share path
+                    // expressed as UNC. OS-mapped mounts are outside this policy.
+                    std::error_code pathError;
+                    if (!path.is_absolute() || path.generic_u8string().starts_with(u8"//") ||
+                        std::filesystem::canonical(path,pathError)!=path || pathError) {
+                        reply->detail=Detail::badPath;
+                    } else {
+                        auto destination=rackScene::archive::folder(path,key);
+                        rackScene::archive::backup(path,key,*source,stop);
+                        reply->path=std::move(destination);
+                        reply->detail=Detail::written;
+                    }
+                } else if (auto name=rackScene::backupFolderKey(path)) {
+                    auto snapshot=rackScene::archive::readBackup(path.parent_path(),*name);
+                    voxgleam::app::detail::checkpoint(stop);
+                    reply->snapshot.emplace(std::move(snapshot));
+                    reply->path=path;
+                    reply->detail=Detail::read;
+                } else reply->detail=Detail::badPath;
+            } catch (const voxgleam::app::detail::Cancelled&) {
+                reply->detail=Detail::cancelled;
+            } catch (...) {
+                reply->detail=Detail::error;
+            }
+            juce::MessageManager::callAsync([weak,ticket,reply] {
+                if (weak) weak->complete(ticket,*reply);
+            });
+        });
+    }
+    void complete(std::uint64_t ticket,Reply& reply) {
+        if (!inFlight_ || *inFlight_!=ticket) return;
+        inFlight_.reset();
+        if (!front_ || generation_!=ticket || assembly_.locked()) {
+            refresh();
+            return;
+        }
+        if (reply.detail==Detail::written) {
+            status_=t("已保存新备份");
+            fullNote_=desktop::asFile(reply.path).getFullPathName();
+        } else if (reply.detail==Detail::read && reply.snapshot) {
+            const auto r=assembly_.previewRestore(*reply.snapshot);
+            if (r) {
+                staged_=std::move(reply.snapshot);
+                status_=t("将替换当前配置和场景库 · ")+juce::String(static_cast<int>(staged_->users.size()))+t(" 个自定义场景");
+                fullNote_=status_;
+            } else status_=failure(r);
+        } else if (reply.detail==Detail::badPath) status_=t("请选择有效的本地备份目录");
+        else if (reply.detail==Detail::cancelled) status_=t("已取消");
+        else status_=t("无法读写备份 · 原配置保留");
+        refresh();
+        if (restore_.isVisible() && restore_.isEnabled()) restore_.grabKeyboardFocus();
+    }
+    void commit() {
+        if (!front_ || assembly_.locked() || !staged_ || inFlight_ || chooser_) return;
+        auto candidate=std::move(*staged_);
+        staged_.reset();
+        // Same serialized transport owner; preview does NOT permit the commit.
+        // Resolve the exact catalog again immediately before asking Editor.
+        const auto r=assembly_.previewRestore(candidate);
+        if (!r) status_=failure(r);
+        else {
+            const auto applied=panel_.restoreSnapshot(candidate);
+            status_=applied?t("场景库已恢复 · 不开启声音"):failure(applied);
+        }
+        fullNote_.clear();
+        refresh();
+    }
+    static juce::String failure(rackScene::Result result) {
+        using juce::String;
+        String text;
+        switch (result.error) {
+            case Error::locked: text=t("运输仍锁定"); break;
+            case Error::missing: text=t("插件缺失或版本不匹配"); break;
+            case Error::ambiguous: text=t("存在重复插件身份"); break;
+            case Error::blocked: text=t("插件未获配置批准"); break;
+            default: text=t("不兼容的场景备份"); break;
+        }
+        if (result.slot<rackScene::slotCount)
+            text=t("槽 ")+String(static_cast<int>(result.slot+1))+": "+text;
+        return text+t(" · 原配置保留");
+    }
+
+    rackScene::Assembly assembly_;
+    SceneRackPanel panel_;
+    juce::TextButton backup_{t("备份到…")},open_{t("打开备份…")},restore_{t("确认恢复")},cancel_{t("取消")};
+    juce::Label note_;
+    juce::String status_,fullNote_;
+    std::unique_ptr<juce::FileChooser> chooser_;
+    std::optional<rackScene::Snapshot> staged_;
+    std::optional<std::uint64_t> inFlight_;
+    Operation operation_{Operation::read};
+    std::uint64_t generation_{};
+    bool front_{};
+    std::jthread worker_;
+    inline static const auto dark_=juce::Colour::fromRGB(15,25,28),well_=juce::Colour::fromRGB(11,22,25),
+        paper_=juce::Colour::fromRGB(225,236,231),muted_=juce::Colour::fromRGB(156,175,174);
+};
+
+// Drop-in RackPanel surface for Workbench. The original rack and backing
+// preview stay alive behind the scene tab. Analysis↔Rack still owns native
+// output teardown, source/selection state and RackPanel::leave().
+class RackWithScenes final : public juce::Component, private juce::Timer {
+    enum class View { rack, scenes, take };
+public:
+    using State=voxgleam::rack::PanelState;
+    explicit RackWithScenes(rackScene::TransportBinding binding=rackScene::TransportBinding::requireOwners)
+        :scene_(binding) {
+        addAndMakeVisible(rack_);
+        addChildComponent(scene_);
+        addChildComponent(takePanel_);
+        addAndMakeVisible(rackView_);
+        addAndMakeVisible(sceneView_);
+        addAndMakeVisible(takeView_);
+        for (auto* b:{&rackView_,&sceneView_,&takeView_}) {
+            b->setToggleable(true);
+            b->setColour(juce::TextButton::buttonColourId,juce::Colour::fromRGB(11,22,25));
+            b->setColour(juce::TextButton::buttonOnColourId,juce::Colour::fromRGB(49,79,61));
+        }
+        rackView_.setTitle(tr("显示设备、伴奏和机架"));
+        sceneView_.setTitle(tr("显示配置场景，不接管设备"));
+        takeView_.setTitle(tr("查看分轨与输出，尚未接入可用声卡"));
+        rackView_.onClick=[this]{ show(View::rack); };
+        sceneView_.onClick=[this]{ show(View::scenes); };
+        takeView_.onClick=[this]{ show(View::take); };
+        rack_.onStateChanged=[this](State state) { if (onStateChanged) onStateChanged(state); };
+        show(View::rack);
+    }
+    ~RackWithScenes() override { stopTimer(); }
+    void leave() {
+        show(View::rack);
+        rack_.leave();
+    }
+    void showOccupied() { rack_.showOccupied(); }
+    [[nodiscard]] State state() const { return rack_.state(); }
+    [[nodiscard]] bool armEnabled() const { return rack_.armEnabled(); }
+    [[nodiscard]] SceneWorkspace& sceneControls() noexcept { return scene_; }
+
+    void visibilityChanged() override { refreshFront(); }
+    void resized() override {
+        auto r=getLocalBounds();
+        auto h=r.removeFromTop(33).reduced(10,3);
+        rackView_.setBounds(h.removeFromLeft(96));
+        h.removeFromLeft(5);
+        sceneView_.setBounds(h.removeFromLeft(96));
+        h.removeFromLeft(5);
+        takeView_.setBounds(h.removeFromLeft(104));
+        rack_.setBounds(r);
+        scene_.setBounds(r);
+        takePanel_.setBounds(r);
+    }
+    void paint(juce::Graphics& g) override { g.fillAll(juce::Colour::fromRGB(15,25,28)); }
+    std::function<void(State)> onStateChanged;
+
+private:
+    void show(View next) {
+        front_=next;
+        rackView_.setToggleState(next==View::rack,juce::dontSendNotification);
+        sceneView_.setToggleState(next==View::scenes,juce::dontSendNotification);
+        takeView_.setToggleState(next==View::take,juce::dontSendNotification);
+        rack_.setVisible(next==View::rack);
+        scene_.setVisible(next==View::scenes);
+        takePanel_.setVisible(next==View::take);
+        refreshFront();
+    }
+    void refreshFront() {
+        scene_.setFront(front_==View::scenes && isShowing());
+        if (front_==View::take && isShowing()) {
+            takePanel_.refresh();
+            startTimerHz(6);
+        } else stopTimer();
+    }
+    void timerCallback() override { takePanel_.refresh(); }
+    RackPanel rack_;
+    SceneWorkspace scene_;
+    // This workbench never injects a native lease. Display and explicit
+    // save-folder selection are possible, but record, monitor and stream stay off.
+    RackTakeBridge takeBridge_;
+    RackTakeController takePort_{takeBridge_};
+    TakeOutputPanel takePanel_{takePort_};
+    juce::TextButton rackView_{tr("设备机架")},sceneView_{tr("场景配置")},takeView_{tr("录音与输出")};
+    View front_{View::rack};
+};
+}

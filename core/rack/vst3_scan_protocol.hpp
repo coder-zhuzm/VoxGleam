@@ -1,10 +1,10 @@
 #pragma once
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -21,13 +21,23 @@ constexpr std::size_t maxClasses=64, maxName=256, maxReply=64+maxClasses*(34+2*m
 constexpr char resultName[]="reply";
 
 namespace wire {
-inline std::optional<Ticket> ticket(std::string_view s) {
-    if (s.empty() || s.front()=='0') return {};
+template<class Char>
+inline std::optional<Ticket> ticketDigits(std::basic_string_view<Char> text) {
+    constexpr auto max=std::numeric_limits<Ticket>::max();
+    // Canonical nonzero decimal ASCII. Validate the original code units,
+    // not a narrowed representation of wide command-line arguments.
+    if (text.empty() || text.size()>std::numeric_limits<Ticket>::digits10+1 || text.front()=='0') return {};
     Ticket id{};
-    auto [end,error]=std::from_chars(s.data(),s.data()+s.size(),id);
-    if (error!=std::errc{} || end!=s.data()+s.size() || !id) return {};
+    for (auto ch:text) {
+        if (ch<'0' || ch>'9') return {};
+        const auto digit=static_cast<Ticket>(ch-'0');
+        if (id>(max-digit)/10) return {};
+        id=id*10+digit;
+    }
     return id;
 }
+inline std::optional<Ticket> ticket(std::string_view s) { return ticketDigits(s); }
+inline std::optional<Ticket> ticket(std::wstring_view s) { return ticketDigits(s); }
 inline char hex(unsigned x) { return "0123456789ABCDEF"[x]; }
 inline int nibble(char c) {
     if (c>='0' && c<='9') return c-'0';

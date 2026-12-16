@@ -5,8 +5,7 @@
 // Linked against the pinned VST3 SDK only in the separately launched helper.
 // Enumerate factory metadata, without creating an instance or audio route.
 namespace sc=voxgleam::rack::scan;
-int enumerate(std::string_view ticket,const sc::fs::path& path,const sc::fs::path& reply) {
-    const auto id=sc::wire::ticket(ticket);
+int enumerate(sc::Ticket id,const sc::fs::path& path,const sc::fs::path& reply) {
     if (!id || !sc::wire::explicitModule(path) || !reply.is_absolute() ||
         reply.filename()!=sc::resultName) return 2;
     const auto u8=path.generic_u8string();
@@ -25,18 +24,19 @@ int enumerate(std::string_view ticket,const sc::fs::path& path,const sc::fs::pat
         }
         // Finish SDK teardown before reporting success.
     }
-    return sc::wire::write(reply,*id,found)?0:3;
+    return sc::wire::write(reply,id,found)?0:3;
 }
 
 #ifdef _WIN32
 int wmain(int argc,wchar_t** argv) try {
     if (argc!=5 || std::wstring_view(argv[1])!=L"--scan") return 2;
-    const std::wstring_view raw(argv[2]);
-    return enumerate(std::string(raw.begin(),raw.end()),argv[3],argv[4]);
+    const auto id=sc::wire::ticket(std::wstring_view(argv[2]));
+    return id?enumerate(*id,argv[3],argv[4]):2;
 } catch (...) { return 3; }
 #else
 int main(int argc,char** argv) try {
     if (argc!=5 || std::string_view(argv[1])!="--scan") return 2;
-    return enumerate(argv[2],argv[3],argv[4]);
+    const auto id=sc::wire::ticket(std::string_view(argv[2]));
+    return id?enumerate(*id,argv[3],argv[4]):2;
 } catch (...) { return 3; }
 #endif

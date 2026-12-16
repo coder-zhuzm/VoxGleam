@@ -1,0 +1,418 @@
+#pragma once
+#include "core/rack/scene.hpp"
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <array>
+#include <functional>
+#include <utility>
+#include <vector>
+
+namespace desktop {
+namespace rackScene=voxgleam::rack::scene;
+
+// Owner and inventory are application-controlled, on the JUCE message thread.
+// This panel edits draft data; no process, audio device, plug-in or archive
+// is opened here. A scanned metadata entry is NOT an approved Candidate.
+class SceneRackPanel final : public juce::Component {
+public:
+    struct Known { rackScene::Candidate candidate; juce::String displayName; };
+    explicit SceneRackPanel(rackScene::Editor& owner) : editor_(owner) {
+        using namespace juce;
+        setOpaque(true);
+        setTitle(t("插件机架与场景配置"));
+        setFocusContainerType(FocusContainerType::keyboardFocusContainer);
+        listen(title_,t("插件机架"),paper_,16,true);
+        listen(scope_,t("仅配置 · 不加载第三方"),muted_,12);
+        scope_.setJustificationType(Justification::centredRight);
+        listen(current_,t("工作配置"),muted_,12);
+        listen(status_,{},muted_,12);
+        status_.setComponentID("rackscene.status");
+
+        for (std::size_t i=0;i<rows_.size();++i) {
+            auto& r=rows_[i];
+            listen(r.index,String(static_cast<int>(i+1)).paddedLeft('0',2),muted_,12);
+            listen(r.name,{},paper_,14);
+            listen(r.tag,{},muted_,11);
+            r.tag.setJustificationType(Justification::centredRight);
+            const auto id="rackscene."+String(static_cast<int>(i+1));
+            const auto slot=t("槽 ")+String(static_cast<int>(i+1))+": ";
+            button(r.add,t("添加"),slot+t("从已批准的精确身份添加配置"),id+".add",[this,i]{ pick(i); });
+            button(r.bypass,t("旁通"),slot+t("切换旁通配置"),id+".bypass",[this,i]{ bypass(i); });
+            r.bypass.setToggleable(true);
+            button(r.up,t("↑"),slot+t("上移"),id+".up",[this,i]{ move(i,-1); });
+            button(r.down,t("↓"),slot+t("下移"),id+".down",[this,i]{ move(i,1); });
+            button(r.remove,t("移除"),slot+t("从机架配置移除此槽"),id+".remove",[this,i]{ remove(i); });
+        }
+        addAndMakeVisible(scene_);
+        scene_.setComponentID("rackscene.scene");
+        scene_.setTitle(t("选择场景，不会自动应用"));
+        scene_.setTextWhenNothingSelected(t("选择场景"));
+        scene_.setColour(ComboBox::backgroundColourId,well_);
+        scene_.setColour(ComboBox::textColourId,paper_);
+        scene_.setColour(ComboBox::outlineColourId,rail_);
+        scene_.setColour(ComboBox::arrowColourId,accent_);
+        scene_.setExplicitFocusOrder(++focus_);
+        scene_.onChange=[this]{ refresh(); };
+        button(recall_,t("召回"),t("将所选场景召回到工作配置"),"rackscene.recall",[this]{ recall(); });
+        button(erase_,t("删除"),t("删除所选自定义场景"),"rackscene.erase",[this]{ eraseScene(); });
+
+        addAndMakeVisible(name_);
+        name_.setComponentID("rackscene.name");
+        name_.setTitle(t("本会话保存的场景名称"));
+        name_.setTextToShowWhenEmpty(t("场景名称"),muted_);
+        name_.setInputRestrictions(static_cast<int>(rackScene::maxNameBytes));
+        name_.setSelectAllWhenFocused(true);
+        name_.setExplicitFocusOrder(++focus_);
+        name_.setColour(TextEditor::backgroundColourId,well_);
+        name_.setColour(TextEditor::textColourId,paper_);
+        name_.setColour(TextEditor::outlineColourId,rail_);
+        name_.setColour(TextEditor::focusedOutlineColourId,accent_);
+        name_.onTextChange=[this]{ refresh(); };
+        name_.onReturnKey=[this]{ if (save_.isEnabled()) save(); };
+        button(save_,t("保存副本"),t("另存工作配置，仅本会话"),"rackscene.save",[this]{ save(); });
+
+        button(nativeEditor_,t("插件编辑器"),t("宿主尚未接入，不能打开第三方编辑器"),
+               "rackscene.editor",[]{});
+        nativeEditor_.setEnabled(false);
+
+        rebuildScenes(1);
+        refresh();
+    }
+
+    void setInventory(std::vector<Known> approved) {
+        // Invalidate any menu shown against a prior snapshot before its
+        // callback can bind a now-unrelated index/identity.
+        ++inventoryEpoch_;
+        known_=std::move(approved);
+        inventory_.clear();
+        for (const auto& item:known_) inventory_.push_back(item.candidate);
+        refresh();
+    }
+    void invalidateInteraction() noexcept { ++inventoryEpoch_; }
+    void syncActivity() {
+        ++inventoryEpoch_;
+        if (lastLocked_ && !editor_.locked()) {
+            note_=t("配置已解锁");
+            fault_=false;
+        }
+        refresh();
+    }
+    void syncSnapshot() {
+        ++inventoryEpoch_;
+        active_=t("工作配置");
+        rebuildScenes(1);
+        refresh();
+    }
+    // A future file worker may read/validate a backup, then return through
+    // this message-thread method. It still checks current exact identities
+    // and current independent transport locks, not those from file contents.
+    [[nodiscard]] rackScene::Result restoreSnapshot(const rackScene::Snapshot& snapshot) {
+        auto result=editor_.restore(snapshot,inventory_);
+        if (result) {
+            syncSnapshot();
+            note(t("已恢复快照"),false);
+        } else describe(result);
+        return result;
+    }
+
+    void paint(juce::Graphics& g) override {
+        g.fillAll(dark_);
+        const auto frame=getLocalBounds().reduced(8);
+        g.setColour(face_);
+        g.fillRect(frame);
+        g.setColour(rail_);
+        g.drawRect(frame,1);
+        for (const auto& rect:rails_) {
+            g.setColour(well_);
+            g.fillRect(rect);
+            g.setColour(rail_);
+            g.drawRect(rect,1);
+        }
+    }
+    void resized() override {
+        auto r=getLocalBounds().reduced(18,12);
+        auto header=r.removeFromTop(28);
+        title_.setBounds(header.removeFromLeft(header.getWidth()/3));
+        scope_.setBounds(header);
+        current_.setBounds(r.removeFromTop(19));
+        for (std::size_t i=0;i<rows_.size();++i) {
+            auto& row=rows_[i];
+            rails_[i]=r.removeFromTop(32);
+            r.removeFromTop(3);
+            auto b=rails_[i].reduced(5,3);
+            row.index.setBounds(b.removeFromLeft(32));
+            const auto tool=[&](juce::Component& c,int w) {
+                c.setBounds(b.removeFromRight(w)); b.removeFromRight(3);
+            };
+            tool(row.remove,43);
+            tool(row.down,30);
+            tool(row.up,30);
+            auto shared=b.removeFromRight(50);
+            row.add.setBounds(shared);
+            row.bypass.setBounds(shared);
+            b.removeFromRight(4);
+            row.tag.setBounds(b.removeFromRight((std::min)(124,b.getWidth()/2)));
+            row.name.setBounds(b);
+        }
+        r.removeFromTop(7);
+        auto operations=r.removeFromTop(28);
+        auto left=operations.removeFromLeft(operations.getWidth()/2);
+        erase_.setBounds(left.removeFromRight(44));
+        left.removeFromRight(4);
+        recall_.setBounds(left.removeFromRight(49));
+        left.removeFromRight(4);
+        scene_.setBounds(left);
+        operations.removeFromLeft(10);
+        save_.setBounds(operations.removeFromRight(72));
+        operations.removeFromRight(4);
+        name_.setBounds(operations);
+        r.removeFromTop(6);
+        auto footer=r.removeFromTop(25);
+        nativeEditor_.setBounds(footer.removeFromRight(86));
+        footer.removeFromRight(4);
+        status_.setBounds(footer);
+    }
+
+private:
+    using Error=rackScene::Error;
+    using Result=rackScene::Result;
+    struct KeyButton final : juce::TextButton {
+        bool keyPressed(const juce::KeyPress& key) override {
+            if (isEnabled() && key.isKeyCode(juce::KeyPress::spaceKey) && !key.getModifiers().isAnyModifierKeyDown()) {
+                triggerClick();
+                return true;
+            }
+            return juce::TextButton::keyPressed(key);
+        }
+    };
+    struct SlotRow {
+        juce::Label index,name,tag;
+        KeyButton add,bypass,up,down,remove;
+    };
+    static juce::String t(const char* utf8) { return juce::String::fromUTF8(utf8); }
+    static juce::String label(const std::u8string& s) { return t(reinterpret_cast<const char*>(s.c_str())); }
+    static std::u8string u8(const juce::String& s) {
+        return {reinterpret_cast<const char8_t*>(s.toRawUTF8())};
+    }
+    void listen(juce::Label& dest,const juce::String& text,juce::Colour colour,float size,bool bold=false) {
+        addAndMakeVisible(dest);
+        dest.setText(text,juce::dontSendNotification);
+        dest.setColour(juce::Label::textColourId,colour);
+        dest.setFont(juce::Font(juce::FontOptions(size,bold?juce::Font::bold:juce::Font::plain)));
+        dest.setMinimumHorizontalScale(.84f);
+        dest.setJustificationType(juce::Justification::centredLeft);
+    }
+    void button(juce::TextButton& b,const juce::String& text,const juce::String& title,
+                const juce::String& id,std::function<void()> handler) {
+        addAndMakeVisible(b);
+        b.setButtonText(text);
+        b.setTitle(title);
+        b.setTooltip(title);
+        b.setComponentID(id);
+        b.setExplicitFocusOrder(++focus_);
+        b.setColour(juce::TextButton::buttonColourId,well_);
+        b.setColour(juce::TextButton::buttonOnColourId,accent_.withAlpha(.24f));
+        b.setColour(juce::TextButton::textColourOffId,paper_);
+        b.setColour(juce::TextButton::textColourOnId,accent_);
+        b.setMouseClickGrabsKeyboardFocus(true);
+        b.onClick=std::move(handler);
+    }
+    // Check by full class UID and binary fingerprint. Same display name or
+    // class with a different fingerprint is not a substitute.
+    std::pair<Error,juce::String> lookup(const rackScene::PluginKey& key) const {
+        const Known* matched=nullptr;
+        for (const auto& c:known_) {
+            if (!(c.candidate.key==key)) continue;
+            if (matched) return {Error::ambiguous,t("插件身份冲突")};
+            matched=&c;
+        }
+        if (!matched) return {Error::missing,t("插件缺失")};
+        if (!matched->candidate.allowed) return {Error::blocked,t("插件被禁止")};
+        return {Error::ok,matched->displayName.isEmpty()?t("未命名插件"):matched->displayName};
+    }
+    bool mutableNow() const { return !editor_.locked(); }
+    void refresh() {
+        const auto locked=!mutableNow();
+        lastLocked_=locked;
+        const auto& now=editor_.snapshot().current;
+        bool canAdd=false;
+        for (const auto& k:known_) canAdd|=lookup(k.candidate.key).first==Error::ok;
+        std::size_t occupied=0;
+        for (std::size_t i=0;i<rows_.size();++i) {
+            auto& row=rows_[i];
+            auto selected=bool(now.slots[i]);
+            occupied+=selected;
+            row.add.setVisible(!selected);
+            row.bypass.setVisible(selected);
+            row.add.setEnabled(!locked && !selected && canAdd);
+            row.remove.setEnabled(!locked && selected);
+            row.up.setEnabled(!locked && selected && i>0);
+            row.down.setEnabled(!locked && selected && i+1<rows_.size());
+            row.bypass.setEnabled(!locked && selected);
+            row.bypass.setToggleState(selected && now.slots[i]->bypass,juce::dontSendNotification);
+            if (selected) {
+                const auto [code,name]=lookup(now.slots[i]->key);
+                row.name.setText(name,juce::dontSendNotification);
+                row.tag.setText(code==Error::ok ? (now.slots[i]->bypass?t("旁通配置"):t("未加载")):t("不可用"),
+                                juce::dontSendNotification);
+                row.tag.setColour(juce::Label::textColourId,code==Error::ok?muted_:warn_);
+            } else {
+                row.name.setText(t("空槽"),juce::dontSendNotification);
+                row.tag.setText({},juce::dontSendNotification);
+            }
+        }
+        current_.setText(active_+"  ·  "+juce::String(static_cast<int>(occupied))+"/4",juce::dontSendNotification);
+        recall_.setEnabled(!locked && scene_.getSelectedId()>0);
+        erase_.setEnabled(!locked && scene_.getSelectedId()>4);
+        name_.setEnabled(!locked);
+        save_.setEnabled(!locked && rackScene::detail::validName(u8(name_.getText())));
+        if (locked) {
+            status_.setText(t("配置已锁定：录音／推流进行中或状态未知"),juce::dontSendNotification);
+            status_.setColour(juce::Label::textColourId,warn_);
+        } else {
+            status_.setText(note_.isEmpty()?t("场景只改配置，不启动声音"):note_,juce::dontSendNotification);
+            status_.setColour(juce::Label::textColourId,fault_?warn_:muted_);
+        }
+    }
+    void note(const juce::String& text,bool fault) {
+        note_=text; fault_=fault; refresh();
+    }
+    void describe(Result r) {
+        juce::String why;
+        switch (r.error) {
+            case Error::missing: why=t("插件缺失或版本不同"); break;
+            case Error::ambiguous: why=t("插件身份冲突"); break;
+            case Error::blocked: why=t("插件被禁止"); break;
+            case Error::locked: why=t("传输状态锁定"); break;
+            case Error::duplicateName: why=t("场景名已存在"); break;
+            case Error::tooLarge: why=t("场景数量或参数超限"); break;
+            case Error::notFound: why=t("场景不存在"); break;
+            default: why=t("配置无效"); break;
+        }
+        if (r.slot<rows_.size()) why=t("槽 ")+juce::String(static_cast<int>(r.slot+1))+": "+why;
+        note(why+t("，原配置不变"),true);
+    }
+    void rebuildScenes(int choose) {
+        scene_.clear(juce::dontSendNotification);
+        int index=1;
+        for (const auto& p:factory_) scene_.addItem(label(p.name)+t(" · 内建"),index++);
+        if (!editor_.snapshot().users.empty()) scene_.addSeparator();
+        for (const auto& p:editor_.snapshot().users) scene_.addItem(label(p.name),index++);
+        scene_.setSelectedId(choose,juce::dontSendNotification);
+    }
+    void recall() {
+        const auto id=scene_.getSelectedId();
+        if (id<=0) return;
+        if (id<=4) apply(factory_[static_cast<std::size_t>(id-1)],t(" · 内建"));
+        else {
+            const auto& all=editor_.snapshot().users;
+            const auto i=static_cast<std::size_t>(id-5);
+            if (i<all.size()) apply(all[i],{});
+        }
+    }
+    void apply(const rackScene::NamedScene& scene,const juce::String& suffix) {
+        const auto next=label(scene.name)+suffix;
+        const auto r=editor_.replace(scene.scene,inventory_);
+        if (!r) return describe(r);
+        ++inventoryEpoch_;
+        active_=next;
+        note(t("已召回配置"),false);
+    }
+    void save() {
+        const auto text=u8(name_.getText());
+        const auto r=editor_.saveAs(text);
+        if (!r) return describe(r);
+        name_.setText({},false);
+        rebuildScenes(4+static_cast<int>(editor_.snapshot().users.size()));
+        note(t("已保存副本 · 仅本会话"),false);
+        if (recall_.isShowing() && recall_.isEnabled()) recall_.grabKeyboardFocus();
+    }
+    void eraseScene() {
+        const auto id=scene_.getSelectedId();
+        if (id<=4) return;
+        const auto& all=editor_.snapshot().users;
+        const auto i=static_cast<std::size_t>(id-5);
+        if (i>=all.size()) return;
+        const std::u8string name=all[i].name;
+        if (auto r=editor_.erase(name); !r) return describe(r);
+        active_=t("工作配置");
+        rebuildScenes(1);
+        note(t("已移除副本 · 当前配置保留"),false);
+        if (scene_.isShowing()) scene_.grabKeyboardFocus();
+    }
+    bool commit(rackScene::Scene draft) {
+        const auto r=editor_.replace(draft,inventory_);
+        if (!r) { describe(r); return false; }
+        ++inventoryEpoch_;
+        active_=t("工作配置");
+        note(t("机架配置已更新"),false);
+        return true;
+    }
+    void bypass(std::size_t i) {
+        auto draft=editor_.snapshot().current;
+        if (!draft.slots[i]) return;
+        draft.slots[i]->bypass=!draft.slots[i]->bypass;
+        commit(std::move(draft));
+    }
+    void remove(std::size_t i) {
+        auto draft=editor_.snapshot().current;
+        if (!draft.slots[i]) return;
+        draft.slots[i].reset();
+        if (commit(std::move(draft)) && scene_.isShowing()) scene_.grabKeyboardFocus();
+    }
+    void move(std::size_t i,int delta) {
+        auto draft=editor_.snapshot().current;
+        const auto target=static_cast<std::size_t>(static_cast<int>(i)+delta);
+        if (!draft.slots[i] || !draft.move(i,target)) return;
+        if (commit(std::move(draft)) && rows_[target].bypass.isShowing())
+            rows_[target].bypass.grabKeyboardFocus();
+    }
+    void pick(std::size_t i) {
+        if (!mutableNow() || editor_.snapshot().current.slots[i]) return;
+        juce::PopupMenu menu;
+        std::vector<rackScene::PluginKey> keys;
+        for (const auto& item:known_) {
+            const auto [state,name]=lookup(item.candidate.key);
+            if (state!=Error::ok) continue;
+            keys.push_back(item.candidate.key);
+            // UID/fingerprint distinguishes two legitimately same-name rows.
+            const auto& key=item.candidate.key;
+            juce::String suffix;
+            for (int j=0;j<3;++j) suffix+=juce::String::toHexString(static_cast<int>(key.uid[j])).paddedLeft('0',2);
+            suffix+="/";
+            for (int j=0;j<3;++j) suffix+=juce::String::toHexString(static_cast<int>(key.sha256[j])).paddedLeft('0',2);
+            menu.addItem(static_cast<int>(keys.size()),name+"  ·  "+suffix);
+        }
+        menu.showMenuAsync(juce::PopupMenu::Options{}.withTargetComponent(rows_[i].add),
+            [safe=juce::Component::SafePointer<SceneRackPanel>(this),i,keys=std::move(keys),epoch=inventoryEpoch_](int choice) {
+                if (!safe || choice<=0 || epoch!=safe->inventoryEpoch_ || !safe->isShowing() ||
+                    !safe->isEnabled() || !safe->mutableNow()) return;
+                const auto at=static_cast<std::size_t>(choice-1);
+                if (at>=keys.size() || safe->lookup(keys[at]).first!=Error::ok) return;
+                auto draft=safe->editor_.snapshot().current;
+                if (draft.slots[i]) return;
+                draft.slots[i]=rackScene::Insert{keys[at],false,{}};
+                if (safe->commit(std::move(draft)) && safe->rows_[i].bypass.isShowing())
+                    safe->rows_[i].bypass.grabKeyboardFocus();
+            });
+    }
+
+    rackScene::Editor& editor_;
+    const std::array<rackScene::NamedScene,4> factory_=rackScene::factory();
+    std::vector<Known> known_;
+    std::vector<rackScene::Candidate> inventory_;
+    std::array<SlotRow,rackScene::slotCount> rows_;
+    std::array<juce::Rectangle<int>,rackScene::slotCount> rails_;
+    juce::ComboBox scene_;
+    juce::TextEditor name_;
+    KeyButton recall_,erase_,save_,nativeEditor_;
+    juce::Label title_,scope_,current_,status_;
+    juce::String active_=t("工作配置"),note_;
+    std::uint64_t inventoryEpoch_{};
+    int focus_{};
+    bool fault_{},lastLocked_{};
+    inline static const auto dark_=juce::Colour::fromRGB(15,25,28), face_=juce::Colour::fromRGB(20,32,35),
+        well_=juce::Colour::fromRGB(11,22,25), rail_=juce::Colour::fromRGB(53,72,75),
+        paper_=juce::Colour::fromRGB(225,236,231), muted_=juce::Colour::fromRGB(156,175,174),
+        warn_=juce::Colour::fromRGB(247,199,116), accent_=juce::Colour::fromRGB(177,246,161);
+};
+}

@@ -1,8 +1,12 @@
 #include "output.hpp"
-#include "rack_panel.hpp"
+#include "scene_workspace.hpp"
 #include "project.hpp"
+#include "suggestion_panel.hpp"
+#include "trial_feature_panel.hpp"
+#include "core/use_case/suggestion_draft.hpp"
 #include "core/use_case/export_choice.hpp"
 #include <functional>
+#include <limits>
 #include <thread>
 #include <iostream>
 
@@ -54,6 +58,7 @@ public:
     bool locked{};
     int channel{};
     std::function<void(float,float)> choose;
+    std::function<void()> startSelection;
     std::function<void(float)> seek;
     void paint(Graphics& g) override {
         const auto r = graphBounds();
@@ -121,6 +126,7 @@ public:
     }
     void mouseDown(const MouseEvent& e) override {
         if (!source || locked || !graphBounds().contains(e.getPosition())) return;
+        if (startSelection) startSelection();
         anchor = edge = xAt(e.x); armed = true;
     }
     void mouseDrag(const MouseEvent& e) override {
@@ -147,6 +153,307 @@ private:
     float anchor{}, edge{};
 };
 
+
+namespace draftUI {
+using Draft = api::SuggestionDraft;
+using Transport = Draft::Transport;
+
+// Owns only an approved offline destination and a draft worker. This view has
+// no Output/ClipSet, audio device API, audio callback, blind vote or export.
+class Pane final : public Component, private Timer {
+public:
+    Pane(Draft::Selection selection, std::uint64_t ownerEpoch, trial::Aim aim,
+         const String& section, std::function<bool()> current, bool smoke=false)
+        : draft_(selection),
+          trialSelection_{std::move(selection.input),selection.sourceRevision,selection.range,selection.channel,ownerEpoch},
+          trialAim_(aim), panel_(draft_.editor()), current_(std::move(current)), smoke_(smoke) {
+        addAndMakeVisible(panel_);
+        for (auto* tab : {&pasteTab_,&trialTab_}) {
+            addAndMakeVisible(*tab);
+            tab->setRadioGroupId(0xD7);
+            tab->setColour(TextButton::buttonColourId,face);
+            tab->setColour(TextButton::buttonOnColourId,mint);
+            tab->setColour(TextButton::textColourOffId,fg);
+            tab->setColour(TextButton::textColourOnId,graph);
+        }
+        pasteTab_.setToggleState(true,dontSendNotification);
+        pasteTab_.onClick=[this]{ showTrial(false); };
+        trialTab_.onClick=[this]{ showTrial(true); };
+        addAndMakeVisible(section_);
+        addAndMakeVisible(render_);
+        addAndMakeVisible(reveal_);
+        addAndMakeVisible(note_);
+        section_.setText(section,dontSendNotification);
+        section_.setMinimumHorizontalScale(.74f);
+        for (auto* caption:{&section_,&note_}) caption->setColour(Label::textColourId,muted);
+        note_.setMinimumHorizontalScale(.74f);
+        note_.setText(tr("仅使用已应用草稿 · 不播放"),dontSendNotification);
+        render_.onClick=[this]{ chooseFolder(); };
+        render_.setTitle(tr("生成已应用草稿的等响 WAV"));
+        reveal_.onClick=[this]{ revealFolder(); };
+        reveal_.setEnabled(false);
+
+        // This Workbench exposes no in-app recording or streaming transport:
+        // RackPanel only inventories endpoints and can never arm; the current
+        // authorizing policy comes from Workbench::draftContext, not device
+        // labels or the user's paste. Replace this with actual synchronized
+        // transport observations before introducing live capture/streaming.
+        if (context()) draft_.updateTransport(Transport::stopped,Transport::stopped);
+        panel_.refreshTarget();
+        updateButtons();
+        setSize(764,466);
+        startTimerHz(12);
+    }
+    ~Pane() override {
+        retire();
+        if (worker_.joinable()) worker_.join();
+    }
+    void retire() {
+        if (!active_) return;
+        active_=false;
+        stopTimer();
+        worker_.request_stop();
+        draft_.cancelAudition();
+        draft_.updateTransport(Transport::unknown,Transport::unknown);
+        chooser_.reset();
+        revokeTrial();
+        panel_.clearPaste();
+#if VOXGLEAM_DESKTOP_SMOKE
+        if (smoke_) std::cerr<<"DRAFT_DISABLED"<<std::endl;
+#endif
+    }
+    void revokeTrial() {
+        if (trialPanel_) trialPanel_->invalidateSelection(true);
+    }
+    void focusPage() {
+        if (trialVisible_ && trialPanel_) {
+            if (!trialPanel_->focusMeasure()) trialTab_.grabKeyboardFocus();
+        } else panel_.focusPaste();
+    }
+    void resized() override {
+        auto bounds=getLocalBounds();
+        auto bar=bounds.removeFromTop(43).reduced(10,6);
+        pasteTab_.setBounds(bar.removeFromLeft(82));
+        bar.removeFromLeft(5);
+        trialTab_.setBounds(bar.removeFromLeft(82));
+        bar.removeFromLeft(8);
+        if (!trialVisible_) {
+            reveal_.setBounds(bar.removeFromRight(106));
+            bar.removeFromRight(6);
+            render_.setBounds(bar.removeFromRight(106));
+        }
+        section_.setBounds(bar.reduced(3,0));
+        note_.setBounds(bounds.removeFromBottom(30).reduced(12,1));
+        panel_.setBounds(bounds);
+        if (trialPanel_) trialPanel_->setBounds(bounds);
+    }
+    void paint(Graphics& g) override {
+        g.fillAll(face);
+        g.setColour(line);
+        g.drawHorizontalLine(42,0.f,static_cast<float>(getWidth()));
+        g.drawHorizontalLine(getHeight()-30,0.f,static_cast<float>(getWidth()));
+    }
+private:
+    bool context() const { return active_ && current_ && current_(); }
+
+    // Same inspected WAV/range/channel as the draft, never a pathname from
+    // pasted data. The owner callback must still warrant the offline view.
+    std::optional<trial::Selection> currentTrial() const {
+        const auto& target=draft_.editor();
+        if (!trialVisible_ || !context() || busy_ || chooser_ ||
+            target.recording!=Transport::stopped || target.streaming!=Transport::stopped) return {};
+        return trialSelection_;
+    }
+    void showTrial(bool next) {
+        if (next==trialVisible_ || !context() || chooser_) return;
+        trialVisible_=next;
+        if (next && !trialPanel_) {
+            trialPanel_=std::make_unique<TrialFeaturePanel>(
+                [this] { return currentTrial(); }, [this] { return trialAim_; });
+            addChildComponent(*trialPanel_);
+        }
+        pasteTab_.setToggleState(!next,dontSendNotification);
+        trialTab_.setToggleState(next,dontSendNotification);
+        panel_.setVisible(!next);
+        if (trialPanel_) {
+            trialPanel_->setVisible(next);
+            revokeTrial();
+        }
+        render_.setVisible(!next);
+        reveal_.setVisible(!next);
+        updateButtons();
+        resized();
+        focusPage();
+    }
+    void timerCallback() override {
+        if (!context()) {
+            revokeTrial();
+            worker_.request_stop();
+            draft_.cancelAudition();
+            draft_.updateTransport(Transport::unknown,Transport::unknown);
+            panel_.refreshTarget();
+        }
+        if (receipt_ && receipt_->revision()!=draft_.editor().revision) {
+            receipt_.reset();
+            note_.setText(tr("草稿已修改，请重新生成对比"),dontSendNotification);
+        }
+        updateButtons();
+    }
+    void updateButtons() {
+        const auto allowed=context() && !trialVisible_;
+        const auto& editor=draft_.editor();
+        const bool stopped=editor.recording==Transport::stopped && editor.streaming==Transport::stopped;
+        render_.setEnabled(allowed && stopped && !busy_ && !chooser_ &&
+                           editor.params!=voxgleam::dsp::Params{});
+        reveal_.setEnabled(allowed && stopped && !busy_ && receipt_ &&
+                           receipt_->revision()==editor.revision);
+    }
+    void chooseFolder() {
+        if (!render_.isEnabled() || busy_ || chooser_ || !context()) return;
+        const auto shownRevision=draft_.editor().revision;
+        chooser_=std::make_unique<FileChooser>(tr("选择本地对比保存位置"), File(), String{});
+        updateButtons();
+        chooser_->launchAsync(FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
+            [safe=SafePointer<Pane>(this),shownRevision](const FileChooser& dialog) {
+                if (!safe) return;
+                const auto directory=dialog.getResult();
+                MessageManager::callAsync([safe,shownRevision,directory] {
+                    if (!safe) return;
+                    safe->chooser_.reset();
+                    if (directory != File() && safe->context() &&
+                        safe->draft_.editor().revision==shownRevision)
+                        safe->render(directory);
+                    else safe->updateButtons();
+                });
+            });
+    }
+    void render(const File& directory) {
+        if (busy_ || !context() || !directory.isDirectory()) { updateButtons(); return; }
+        if (worker_.joinable()) worker_.join();
+        const auto target=directory.getNonexistentChildFile("VoxGleam-Draft-A-B",{},false);
+        auto job=draft_.authorize(nativePath(target),Draft::Consent::confirmedLocally);
+        if (!job) { updateButtons(); return; }
+        busy_=true;
+        receipt_.reset();
+        note_.setText(tr("正在生成等响对比…"),dontSendNotification);
+        updateButtons();
+#if VOXGLEAM_DESKTOP_SMOKE
+        if (smoke_) std::cerr<<"DRAFT_RENDER_REQUEST"<<std::endl;
+#endif
+        worker_=std::jthread([safe=SafePointer<Pane>(this),request=std::move(*job)](std::stop_token stop) mutable {
+            std::shared_ptr<Draft::Prepared> prepared;
+            try { prepared=std::make_shared<Draft::Prepared>(Draft::prepare(std::move(request),stop)); }
+            catch(...) { /* let the UI report the failed work if still relevant */ }
+            MessageManager::callAsync([safe,prepared,stop] {
+#if VOXGLEAM_DESKTOP_SMOKE
+                if (safe && safe->smoke_) {
+                    std::cerr<<"DRAFT_STAGED"<<std::endl;
+                    if (++safe->proofResults_==2) {
+                        Timer::callAfterDelay(4200,[safe,prepared,stop] {
+                            if (safe) safe->finish(prepared,stop);
+                        });
+                        return;
+                    }
+                }
+#endif
+                if (safe) safe->finish(prepared,stop);
+            });
+        });
+    }
+    void finish(const std::shared_ptr<Draft::Prepared>& prepared,std::stop_token stop) {
+        busy_=false;
+        if (!context()) { draft_.cancelAudition(); return; }
+        auto result=prepared ? draft_.publish(std::move(*prepared),stop) : Draft::Result{};
+        receipt_=std::move(result.receipt);
+        if (receipt_) {
+            note_.setText(tr("已生成：A 原声／B 草稿 · 未播放"),dontSendNotification);
+        } else {
+            const auto prefix=result.outcome.status==api::Status::unsuitable ? tr("没有可比差异") : tr("未生成");
+            const auto reason=String::fromUTF8(result.outcome.message.c_str());
+            note_.setText(reason.isEmpty() ? prefix : prefix+" · "+reason,dontSendNotification);
+        }
+#if VOXGLEAM_DESKTOP_SMOKE
+        if (smoke_) std::cerr << (receipt_ ? "DRAFT_READY " : "DRAFT_REFUSED ")
+                              << static_cast<int>(result.outcome.status) << " audio=0"<<std::endl;
+#endif
+        updateButtons();
+    }
+    void revealFolder() {
+        if (!reveal_.isEnabled() || !context() || !receipt_ || !draft_.isCurrent(*receipt_)) {
+            receipt_.reset();
+            note_.setText(tr("选区或草稿已变化，请重新生成"),dontSendNotification);
+            updateButtons();
+            return;
+        }
+        const auto directory=asFile(receipt_->path());
+        if (!directory.isDirectory() || directory.isSymbolicLink()) {
+            receipt_.reset();
+            note_.setText(tr("对比目录不可用"),dontSendNotification);
+            updateButtons();
+            return;
+        }
+#if JUCE_WINDOWS || JUCE_MAC
+        directory.revealToUser(); // Native Finder/Explorer directory, never a WAV.
+#else
+        // The generic JUCE Linux reveal launches an external opener. Keep
+        // this app analysis-only and give the user the directory path instead.
+        SystemClipboard::copyTextToClipboard(directory.getFullPathName());
+        note_.setText(tr("已复制目录 · 未播放"),dontSendNotification);
+ #if VOXGLEAM_DESKTOP_SMOKE
+        if (smoke_ && SystemClipboard::getTextFromClipboard()==directory.getFullPathName())
+            std::cerr<<"DRAFT_LOCATION_COPIED"<<std::endl;
+ #endif
+#endif
+    }
+
+    Draft draft_;
+    const trial::Selection trialSelection_;
+    const trial::Aim trialAim_;
+    SuggestionPanel panel_;
+    std::unique_ptr<TrialFeaturePanel> trialPanel_;
+    std::function<bool()> current_;
+    const bool smoke_;
+#if VOXGLEAM_DESKTOP_SMOKE
+    unsigned proofResults_{};
+#endif
+    Label section_,note_;
+    TextButton pasteTab_{tr("粘贴建议")},trialTab_{tr("试音特征")};
+    TextButton render_{tr("生成对比")};
+#if JUCE_WINDOWS || JUCE_MAC
+    TextButton reveal_{tr("打开位置")};
+#else
+    TextButton reveal_{tr("复制位置")};
+#endif
+    std::unique_ptr<FileChooser> chooser_;
+    std::optional<Draft::Receipt> receipt_;
+    std::jthread worker_;
+    bool active_{true},busy_{},trialVisible_{};
+};
+
+class Window final : public DocumentWindow {
+public:
+    Window(Draft::Selection selection,std::uint64_t ownerEpoch,trial::Aim aim,
+           const String& section,std::function<bool()> current,bool smoke)
+        : DocumentWindow(tr("VoxGleam · 离线建议"),bg,DocumentWindow::closeButton) {
+        setUsingNativeTitleBar(false);
+        setResizable(true,false);
+        setResizeLimits(520,430,1050,850);
+        setContentOwned(new Pane(std::move(selection),ownerEpoch,aim,section,std::move(current),smoke),true);
+        centreWithSize(764,488);
+    }
+    void activate() {
+        setVisible(true);
+        toFront(true);
+        static_cast<Pane*>(getContentComponent())->focusPage();
+    }
+    void revokeTrial() { static_cast<Pane*>(getContentComponent())->revokeTrial(); }
+    void closeButtonPressed() override {
+        static_cast<Pane*>(getContentComponent())->retire();
+        setVisible(false);
+    }
+};
+} // namespace draftUI
+
 class Workbench final : public Component, public FileDragAndDropTarget, private Timer {
 public:
     Workbench() {
@@ -164,6 +471,10 @@ public:
         tab.setToggleState(true, dontSendNotification);
         addAndMakeVisible(rackTab);
         addChildComponent(rackPanel);
+        addAndMakeVisible(suggestionButton);
+        suggestionButton.setTitle(tr("在本地草稿中审阅参数建议"));
+        suggestionButton.onClick=[this]{ openDraft(); };
+        wave.startSelection=[this]{ closeDraft(); };
         tab.onClick = [this] { showRack(false); };
         rackTab.onClick = [this] { showRack(true); };
 #if VOXGLEAM_DESKTOP_SMOKE
@@ -230,6 +541,7 @@ public:
         startTimerHz(15);
     }
     ~Workbench() override {
+        closeDraft();
         worker.request_stop();
         if (worker.joinable()) worker.join();
         stopOutput();
@@ -303,7 +615,9 @@ public:
         goal.setBounds(actions.removeFromLeft(62).reduced(0, 2));
         analyze.setBounds(actions.removeFromLeft(115).reduced(4, 2));
         cancel.setBounds(actions.reduced(0, 2));
-        right.removeFromBottom(5);
+        right.removeFromBottom(4);
+        suggestionButton.setBounds(right.removeFromBottom(31).reduced(0,2));
+        right.removeFromBottom(4);
         diag.setBounds(right);
         auto center = r.reduced(7, 9);
         duration.setBounds(center.removeFromBottom(25));
@@ -316,8 +630,58 @@ public:
     void saveProjectTo(const File&);
     void restoreProject(const File&);
 private:
+    bool draftContext() const {
+        // The shipping rack in this revision has inventory/backing preview
+        // only and no recorder/streamer. Never authorize from the rack; adding
+        // realtime I/O requires this gate to use its trusted transport owner.
+        return !rackVisible && !busy && !chooser && !rackPanel.armEnabled() &&
+               rackPanel.state() == voxgleam::rack::PanelState::disconnected &&
+               source.has_value() && start < end && end <= source->info.totalFrames &&
+               (source->info.channels==1 || channel.getSelectedId()>0) && dry != File();
+    }
+    void closeDraft() { draftWindow_.reset(); }
+    void openDraft() {
+        if (!draftContext()) return;
+        if (draftWindow_ && draftWindow_->isVisible()) { draftWindow_->activate(); return; }
+        closeDraft();
+        if (draftOwnerEpoch_==(std::numeric_limits<std::uint64_t>::max)()) return;
+        const auto epoch=++draftOwnerEpoch_;
+        const auto aim=goal.getSelectedId()==2 ? trial::Aim::clarity :
+                       goal.getSelectedId()==3 ? trial::Aim::warmth : trial::Aim::natural;
+        const auto origin=dry;
+        const auto revision=source->info.revision;
+        const auto range=api::SampleRange{start,end-start};
+        const auto lane=source->info.channels==1 ? std::optional<unsigned>{} :
+                                                   std::optional<unsigned>(static_cast<unsigned>(channel.getSelectedId()-1));
+        const auto sourceName=origin.getFileName();
+        const auto rr=source->info.sampleRate;
+        const auto text=sourceName+"  ·  "+timeAt(static_cast<double>(start)/rr)+" – "+timeAt(static_cast<double>(end)/rr);
+        const auto current=[safe=SafePointer<Workbench>(this),epoch,origin,revision,range,lane] {
+            if (!safe || safe->draftOwnerEpoch_!=epoch || !safe->draftContext() ||
+                safe->dry!=origin || safe->source->info.revision!=revision ||
+                safe->start!=range.startFrame || safe->end-safe->start!=range.frameCount) return false;
+            return lane ? safe->channel.getSelectedId()==static_cast<int>(*lane)+1 : safe->source->info.channels==1;
+        };
+        bool smoke=false;
+#if VOXGLEAM_DESKTOP_SMOKE
+        smoke=draftProof_;
+        if (smoke) SystemClipboard::copyTextToClipboard(
+            R"({"schemaVersion":1,"params":{"hpfHz":75,"eq[0].hz":2200,"eq[0].db":-3}})");
+#endif
+        try {
+            draftWindow_=std::make_unique<draftUI::Window>(api::SuggestionDraft::Selection{
+                nativePath(origin),revision,range,lane},epoch,aim,text,current,smoke);
+            draftWindow_->activate();
+#if VOXGLEAM_DESKTOP_SMOKE
+            if (smoke) std::cerr<<"DRAFT_OPEN "<<start<<" "<<end<<" output="<<output.opened()<<std::endl;
+#endif
+        } catch (const std::exception& e) {
+            statusText(tr("无法打开离线建议：")+String::fromUTF8(e.what()));
+        }
+    }
     void showRack(bool next) {
         if (next == rackVisible || chooser) return;
+        closeDraft();
         rackVisible = next;
         if (next) {
             // Keep source/range/choice and offline work, but stop any explicitly
@@ -378,6 +742,7 @@ private:
     }
     void stopOutput() { output.close(); pendingSeek = 0; }
     void invalidate() {
+        closeDraft();
         stopOutput(); clipsReady.reset(); session = File(); exported = File(); diagnostics = var(); previousChoice.clear(); revealed = false; chosen.reset(); selected = 0;
     }
     void statusText(const String& s) { status.setText(s, dontSendNotification); }
@@ -540,6 +905,10 @@ public:
         load(input);
     }
     void smoke(File input, File outParent) { smokeParent = parent = outParent; autoRun = true; load(input); }
+    void smokeDraft(File input,File parent) {
+        draftProof_=true;
+        smoke(input,parent);
+    }
 private:
 public:
     void smokeSave(File input, File target) {
@@ -554,7 +923,7 @@ public:
 private:
     bool proofProject{}, rackProof_{}, rackProofOccupied_{}, rackProofRoundTrip_{};
     File proofTarget;
-    bool autoRun{};
+    bool autoRun{},draftProof_{};
     File smokeParent;
 #endif
     Theme theme;
@@ -563,7 +932,12 @@ private:
                refresh{tr("刷新输出设备")}, play{tr("播放")}, stop{tr("归零")}, loop{tr("循环")},
                reveal{tr("选择并揭晓")}, noVote{tr("无偏好")}, tab{tr("分析")};
     TextButton openProject{tr("打开工程")}, saveProject{tr("保存工程")}, rackTab{tr("机架")};
-    RackPanel rackPanel;
+    // The visible recorder has no production lease and this build cannot
+    // start either transport. Switch to requireOwners before binding them.
+    RackWithScenes rackPanel{rackScene::TransportBinding::noInAppTransportsInThisBuild};
+    TextButton suggestionButton{tr("离线建议")};
+    std::unique_ptr<draftUI::Window> draftWindow_;
+    std::uint64_t draftOwnerEpoch_{};
     std::array<TextButton, 4> buttons;
     ComboBox goal, devices, channel;
     Label name, dryLine, roomLine, rate, duration, status, clock;
@@ -587,6 +961,9 @@ private:
 void Workbench::update() {
     const bool hasSource = source.has_value();
     const bool ready = clipsReady != nullptr;
+    const auto draftAllowed=draftContext();
+    suggestionButton.setEnabled(draftAllowed);
+    if (!draftAllowed && draftWindow_) draftWindow_->revokeTrial();
     open.setEnabled(!busy); openRoom.setEnabled(!busy); clearRoom.setEnabled(!busy && room != File());
     pickOutput.setEnabled(!busy); goal.setEnabled(!busy); cancel.setEnabled(busy);
     const bool stereo = hasSource && source->info.channels == 2;
@@ -968,6 +1345,10 @@ public:
         }
         if (args.size() == 2 && args[0] == "--project-open-smoke") {
             window->workbench().smokeOpen(cwd.getChildFile(args[1]));
+            return;
+        }
+        if (args.size() == 3 && args[0] == "--draft-smoke") {
+            window->workbench().smokeDraft(cwd.getChildFile(args[1]),cwd.getChildFile(args[2]));
             return;
         }
         if (args.size() == 3 && args[0] == "--smoke") {
