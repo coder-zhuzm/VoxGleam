@@ -533,9 +533,10 @@ private:
     void update();
 #if VOXGLEAM_DESKTOP_SMOKE
 public:
-    void smokeRack(File input, bool occupied) {
+    void smokeRack(File input, bool occupied, bool roundTrip = false) {
         rackProof_ = true;
         rackProofOccupied_ = occupied;
+        rackProofRoundTrip_ = roundTrip;
         load(input);
     }
     void smoke(File input, File outParent) { smokeParent = parent = outParent; autoRun = true; load(input); }
@@ -551,7 +552,7 @@ public:
         restoreProject(target);
     }
 private:
-    bool proofProject{}, rackProof_{}, rackProofOccupied_{};
+    bool proofProject{}, rackProof_{}, rackProofOccupied_{}, rackProofRoundTrip_{};
     File proofTarget;
     bool autoRun{};
     File smokeParent;
@@ -693,6 +694,13 @@ void Workbench::load(const File& input) {
             safe->update();
 #if VOXGLEAM_DESKTOP_SMOKE
             if (safe->rackProof_) std::cerr << "RACK_SOURCE " << bool(safe->source) << std::endl;
+            if (safe->rackProofRoundTrip_ && safe->source) {
+                safe->rackProofRoundTrip_ = false;
+                safe->rackTab.onClick();
+                Timer::callAfterDelay(80, [safe] {
+                    if (safe) safe->tab.onClick();
+                });
+            }
             if (safe->proofTarget != File()) {
                 const auto file = safe->proofTarget;
                 safe->proofTarget = File();
@@ -946,6 +954,10 @@ public:
         const auto args = getCommandLineParameterArray();
         const auto cwd = File::getCurrentWorkingDirectory();
 #if VOXGLEAM_DESKTOP_SMOKE
+        if (args.size() == 2 && (args[0]=="--rack-roundtrip-smoke" || args[0]=="--rack-occupied-roundtrip-smoke")) {
+            window->workbench().smokeRack(cwd.getChildFile(args[1]),args[0]=="--rack-occupied-roundtrip-smoke",true);
+            return;
+        }
         if (args.size() == 2 && (args[0]=="--rack-smoke" || args[0]=="--rack-occupied-smoke")) {
             window->workbench().smokeRack(cwd.getChildFile(args[1]),args[0]=="--rack-occupied-smoke");
             return;
