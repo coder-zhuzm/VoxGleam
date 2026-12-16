@@ -1,0 +1,22 @@
+# Rack foundations · acceptance
+
+Verified source: [162dc74](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49770602159). The shared workflow built once per OS. Windows x64: 24/24; macOS 27 arm64: 25/25; Linux Release: 25/25. The extra POSIX case detects a short disk write. Both native applications reopened the Chinese-relative-path project without changing the source or arming output. The JUCE Rack handler round trip kept the 576000-frame selection and output disarmed for disconnected and simulated occupied states.
+
+- **Device:** read-only Windows enumeration found 0 capture / 0 playback endpoints; macOS found 2 / 2, no safe duplex candidate. Route, negotiation, stale callbacks, unplug and stop-failure tests use simulated endpoints. No native audio stream opened and no hardware was changed.
+- **Scenes:** four slot state, exact plugin identity, atomic recovery and recording/stream locks; no third-party plugin host or scene UI.
+- **Recording:** synchronized PCM24 stems, raw mono kept separate, queue/short write failures do not publish a partial take. Synthetic aligned input; no actual microphone, monitoring, drift correction or workbench recording.
+- **Local suggestions:** strict JSON allowlist, preview, explicit apply and undo; no remote models or integration with the production workbench.
+
+Separate work in progress is not on this release path. No install package, Studio One 6, Routist R2 or OBS validation.
+
+## Second validation batch
+
+[Native Windows 27/27 and macOS 27 arm64 28/28](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49774796870); Linux 28/28. Native desktop builds, Chinese-path project reopen and disarmed Rack round trip passed. Synthetic scanner process faults/timeouts, separate monitor/stream buses, and the injectable HAL duplex contract passed. Linux only: the helper enumerated the project's own VST3 factory; the local suggestion panel passed native keyboard, clipboard and compact-layout tests in its separate fixture. This is not a security sandbox or a claim about third-party hosting. The real scanner worker is opt-in, currently Linux/Windows only, not loaded into the main UI. No actual audio device or model was used.
+
+## Consolidated desktop validation
+
+[Windows x64 35/35, macOS 27 arm64 36/36](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49784468059); Linux 36/36. Native projects and disarmed Rack round trips passed. Core Audio and the silent WASAPI target were compiled and linked against each native SDK; adapter smoke targets were not run and no audio stream was opened. Linux Workbench was operated with an actual native window and synthetic PCM: paste/review/apply, directory cancel and confirm, loudness-matched A/B output, selection invalidation, source modification rejection, and late completion. The prior blind session and export bytes stayed unchanged. Scene and take pages are wired; no native device authorization/lease is connected to recording or live output. Five-second feature and clock bridge checks use synthetic PCM or virtual clocks. No hardware, third-party runtime, physical latency, installer, DAW or OBS is certified.
+
+## Device workspace validation
+
+[Windows x64 35/35 and macOS 27 arm64 36/36](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49789614976); Linux 36/36 on `433775d`. The optional read-only native device workspaces compiled, and the synthetic native project/Rack round trips passed without opening a stream. The Windows WASAPI monitor lab linked but never started; the separate Mac live lab was not enabled or built as a live app. Linux also verified the explicit read-only suggestion CLI with a local synthetic file. The optional MCP executable was compiled only; it was not run or registered. Backing transport, dry/wet alignment and external stream ownership in this batch are source/compile contracts, not certification of audible playback, DAW latency or OBS. See the [remaining physical audio checks](audio-lab-handoff.md).

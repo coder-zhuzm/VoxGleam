@@ -4,9 +4,9 @@
 
 从一段干声开始，在同一响度下比较原声与 EQ、压缩、去齿候选。先凭耳朵选，再看参数。喜欢就导出 WAV 和适用预设；没听到改善，点「无偏好」。原录音不覆盖、不上传。
 
-[产品页源码](site/index.html) · [桌面使用指南](docs/desktop.zh-CN.md) · [构建与开发](docs/developer-guide.zh-CN.md) · [发布产品页](docs/publish-product-page.md)
+[产品官网](https://coder-zhuzm.github.io/VoxGleam/) · [官网源码](site/index.html) · [桌面使用指南](docs/desktop.zh-CN.md) · [构建与开发](docs/developer-guide.zh-CN.md) · [发布产品页](docs/publish-product-page.md)
 
-> **开发预览** · Windows x64 已在 CI 完成原生构建、窗口开关与合成音频测试；macOS 27 / Apple Silicon 已过 arm64 构建和工程重开。尚未提供安装包，声卡、Studio One 6 和 Routist R2 未实机验收。
+> **开发预览** · Windows x64 与 macOS 27 Apple Silicon 原生工作台已在 CI 验证。尚无安装包，真实声卡、Studio One 6 和 Routist R2 未验收。Intel Mac 和更早的 macOS 不是当前验证目标。
 
 ## 工作方式
 
@@ -14,7 +14,7 @@
 2. **盲听**：选自然、清晰或温暖；生成与原声对齐的匿名版本。先选偏好（或无偏好），再揭晓处理。
 3. **交回 DAW**：重新渲染所选 WAV，导出适用预设。也可保存本地工程，下次恢复原选区，不自动播放。
 
-VoxGleam 做干声分析和效果对比。实时麦克风机架未交付；不做换声、修音或人声分离。
+「机架」已可导入最长 5 分钟的单声道或立体声 WAV 并预览波形。无效替换或取消不会清掉已有伴奏。场景配置与录音输出页已接入；录音、推流在路由未准备时锁定。**机架还不能用麦克风或播放伴奏**。分析页可审阅本地建议、手动生成同选区的等响 A/B 文件，不改变已有盲听或导出，也不自动播放。VoxGleam 不做换声、修音或人声分离。
 
 ## 快速开始
 
@@ -35,9 +35,12 @@ python3 examples/make_demo.py run-demo
 
 | 入口 | 已验证 | 尚未验证 |
 | --- | --- | --- |
-| 原生桌面 | Linux 实际窗口；Windows x64 原生构建、开关窗口和工程恢复；macOS 27 arm64 构建和工程恢复 | Windows/Mac 实际设备和原生文件选择器；Mac 机架界面 |
+| 原生桌面 | [Windows x64 35/35、macOS 27 arm64 36/36](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49789614976)：原生构建、中文工程重开、机架页往返及保持静音；Linux 36/36（实际窗口和盲听导出见前轮记录） | Windows/Mac 真实声卡、系统文件选择器 |
+| 实验设备页 | Mac 与 Windows 可选只读页已通过原生构建，默认关闭；Windows 耳返实验目标只编译、未启动 | 实际耳返、断线静音与释放重开，见[声卡验收清单](docs/acceptance/audio-lab-handoff.md) |
+| 机架伴奏 | Linux 实际选择器：WAV 导入、左右波形、错误或取消保留上一份；[验收记录](docs/acceptance/D4-backing-intake.md) | 机架实际播放、话筒输入、录音和推流 |
+| 机架内核 | 设备安全检查、场景状态、24-bit 分轨、双母线及本地参数审阅完成合成回归；Linux 隔离扫描验过自家 VST3；[运行范围](docs/acceptance/rack-foundations.md) | 连接声卡、托管第三方插件或在工作台用这些功能 |
 | 离线处理 | 合成 WAV、44.1/48 kHz、等响与真峰值 | 真人录音的听感与偏好 |
-| 可选 VST3 | Linux 与 Windows x64：原生编译和隔离宿主 | Windows 插件原生窗口、Studio One 6、Routist R2 |
+| 可选 VST3 | Linux 与 Windows x64：原生编译和隔离宿主 | Windows 插件原生窗口、Mac VST3/AU、Studio One 6、Routist R2 |
 
 ```bash
 ctest --test-dir build --output-on-failure

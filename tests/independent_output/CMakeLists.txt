@@ -1,0 +1,11 @@
+# Standalone or add_subdirectory(tests/independent_output) inside BUILD_TESTING.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  cmake_minimum_required(VERSION 3.20)
+  project(VoxGleamIndependentOutputTest LANGUAGES CXX)
+  include(CTest)
+endif()
+add_executable(vg_independent_output_e2e independent_output_e2e.cpp)
+target_include_directories(vg_independent_output_e2e PRIVATE "../../")
+target_compile_features(vg_independent_output_e2e PRIVATE cxx_std_20)
+add_test(NAME vg_independent_output_e2e COMMAND vg_independent_output_e2e)
+set_tests_properties(vg_independent_output_e2e PROPERTIES TIMEOUT 40)

@@ -58,7 +58,9 @@ public:
         setTitle(tx("离线参数建议"));
         setFocusContainerType(FocusContainerType::focusContainer);
         configureLabel(title_, tx("离线建议"), paper, 17.f);
-        configureLabel(mode_, tx("本地 · 不联网"), quiet);
+        configureLabel(mode_, tx("手动粘贴 · 来源未核验"), quiet);
+        mode_.setTitle(tx("手动输入；不验证外部回复来源，也不请求模型"));
+        mode_.setMinimumHorizontalScale(.74f);
         mode_.setJustificationType(juce::Justification::centredRight);
         configureLabel(inputLabel_, tx("建议 JSON"), quiet);
         configureLabel(count_, {}, quiet);
@@ -130,6 +132,25 @@ public:
         if (available()) notice(tx("粘贴后校验；应用前不会写入。"));
     }
     ~SuggestionPanel() override { table_.setModel(nullptr); }
+
+    // Production binds the cheap owner check and an on-demand file revision
+    // check. Isolated synthetic drafts may omit them; Review still checks
+    // explicit transport state, revision, typed fields, and local confirmation.
+    void bindReviewGuards(std::function<bool()> ownerAllows, std::function<bool()> sourceStillCurrent) {
+        ownerAllows_=std::move(ownerAllows);
+        sourceStillCurrent_=std::move(sourceStillCurrent);
+        updateButtons();
+    }
+    void refreshActions() { updateButtons(); }
+    void setFeatureCopyObserved(bool observed) {
+        mode_.setText(observed ? tx("本窗曾复制特征 · 回复来源未核验") :
+                                 tx("手动粘贴 · 来源未核验"),juce::dontSendNotification);
+    }
+    void revokeReviewContext() {
+        setFeatureCopyObserved(false);
+        if (preview_) clearPreview();
+        updateButtons();
+    }
 
     // Called on the same control thread after authoritative changes. Do not
     // infer original values or restore a snapshot over a later owner edit.
@@ -264,19 +285,42 @@ private:
             default: return tx("未修改任何参数");
         }
     }
+    bool inOwnerReview() const { return !ownerAllows_ || ownerAllows_(); }
+    bool authorizeReviewAction(bool needsCurrentSource) {
+        if (!available()) { refreshTarget(); return false; }
+        if (!inOwnerReview()) {
+            clearPreview();
+            notice(tx("当前不能审阅草稿"),true);
+            updateButtons();
+            return false;
+        }
+        // Sticky per pane. Once the inspected WAV changed, reopen it instead
+        // of silently accepting another revision. Undo is only an in-memory
+        // revert of the same last application; it needs no source read.
+        if (needsCurrentSource && (sourceLocked_ || (sourceStillCurrent_ && !sourceStillCurrent_()))) {
+            sourceLocked_=true;
+            setFeatureCopyObserved(false);
+            clearPreview();
+            notice(tx("干声已变化，请重新打开"),true);
+            updateButtons();
+            return false;
+        }
+        return true;
+    }
     void updateButtons() {
-        const auto can=available();
+        const auto can=available() && inOwnerReview();
+        const auto canStage=can && !sourceLocked_;
         const auto bytes=input_.getText().getNumBytesAsUTF8();
         if (rejectedInsertion_ && input_.getText()!=rejectedText_) {
             rejectedInsertion_=false;
             rejectedText_.clear();
         }
-        validate_.setEnabled(can && bytes>0 && !rejectedInsertion_);
-        apply_.setEnabled(can && bool(preview_) && input_.getText()==reviewedText_);
+        validate_.setEnabled(canStage && bytes>0 && !rejectedInsertion_);
+        apply_.setEnabled(canStage && bool(preview_) && input_.getText()==reviewedText_);
         undo_.setEnabled(can && bool(applied_));
     }
     void validate() {
-        if (!available()) { refreshTarget(); return; }
+        if (!authorizeReviewAction(true)) return;
         if (rejectedInsertion_) { notice(tx("请先替换过大的粘贴内容"),true); return; }
         const auto text=input_.getText();
         const auto bytes=text.getNumBytesAsUTF8();
@@ -295,7 +339,7 @@ private:
         }
     }
     void apply() {
-        if (!available()) { refreshTarget(); return; }
+        if (!authorizeReviewAction(true)) return;
         if (!preview_ || input_.getText()!=reviewedText_) {
             clearPreview(); notice(tx("内容已变更，请重新校验"),true); updateButtons();
             return;
@@ -309,11 +353,12 @@ private:
         if (result==Error::ok) table_.grabKeyboardFocus();
     }
     void undo() {
-        if (!available()) { refreshTarget(); return; }
+        if (!authorizeReviewAction(false)) return;
         const auto result=review_.undo(applied_,localSuggestion::Consent::confirmedLocally);
         applied_.reset();
         clearPreview();
-        notice(result==Error::ok ? tx("已撤回 · 已恢复原参数") : describe(result),result!=Error::ok);
+        notice(result==Error::ok ? (sourceLocked_ ? tx("已撤回 · 干声需重开") : tx("已撤回 · 已恢复原参数"))
+                                 : describe(result),result!=Error::ok);
         updateButtons();
         focusPaste();
     }
@@ -387,7 +432,8 @@ private:
     localSuggestion::Review review_;
     Ticket preview_,applied_;
     String reviewedText_,rejectedText_;
-    bool wasLocked_{},rejectedInsertion_{};
+    std::function<bool()> ownerAllows_,sourceStillCurrent_;
+    bool wasLocked_{},rejectedInsertion_{},sourceLocked_{};
     std::vector<Row> rows_;
     PasteEditor input_;
     juce::Label title_,mode_,inputLabel_,count_,resultLabel_,status_;

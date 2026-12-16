@@ -15,9 +15,12 @@ class TrialFeaturePanel final : public juce::Component, private juce::Timer {
 public:
     using Current = std::function<std::optional<trial::Selection>()>;
     using Aim = std::function<trial::Aim()>;
+    // This reports only an explicit local copy event. It never receives the
+    // copied text, introduces response trust, or tells a host to send it.
+    using CopyObserved = std::function<void(std::uint64_t ownerEpoch)>;
 
-    TrialFeaturePanel(Current current,Aim aim)
-        : current_(std::move(current)), aim_(std::move(aim)) {
+    TrialFeaturePanel(Current current,Aim aim,CopyObserved copied={})
+        : current_(std::move(current)), aim_(std::move(aim)), copyObserved_(std::move(copied)) {
         setTitle(tx("本地试音特征"));
         setFocusContainerType(FocusContainerType::focusContainer);
         label(head_,tx("前 5 秒 · 本地特征"),paper);
@@ -218,10 +221,12 @@ private:
         }
         // Only this deliberate control event can modify the clipboard.
         juce::SystemClipboard::copyTextToClipboard(String::fromUTF8(approved->c_str()));
-        note_.setText(tx("已复制特征 JSON"),juce::dontSendNotification);
+        note_.setText(tx("已复制特征 JSON · 未发送"),juce::dontSendNotification);
+        if (copyObserved_) copyObserved_(current->ownerEpoch);
     }
     Current current_;
     Aim aim_;
+    CopyObserved copyObserved_;
     bool busy_{};
     std::optional<trial::Selection> bound_;
     std::shared_ptr<const trial::Selection> activeRequest_;

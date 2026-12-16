@@ -348,6 +348,8 @@ public:
     [[nodiscard]] State state() const { return rack_.state(); }
     [[nodiscard]] bool armEnabled() const { return rack_.armEnabled(); }
     [[nodiscard]] SceneWorkspace& sceneControls() noexcept { return scene_; }
+    [[nodiscard]] auto selectedBackingPreview() const noexcept { return rack_.selectedBackingPreview(); }
+    [[nodiscard]] bool selectingBackingPreview() const noexcept { return rack_.selectingBackingPreview(); }
 
     void visibilityChanged() override { refreshFront(); }
     void resized() override {

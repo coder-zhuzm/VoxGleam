@@ -307,6 +307,7 @@ public:
     bool publish(Id lease,CallbackControls c) noexcept override { return monitor_.publish(lease,c); }
     StreamState stop() noexcept override { return monitor_.stop(); }
     StreamState state() const noexcept override { return monitor_.state(); }
+    CoreAudioBackingPort& backingPort() noexcept override { return monitor_; }
 private:
     NativeHal hal_;
     DuplexMonitor monitor_{hal_}; // destroy first, revoking before NativeHal

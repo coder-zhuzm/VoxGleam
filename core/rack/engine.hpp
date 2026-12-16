@@ -1,4 +1,5 @@
 #pragma once
+#include "core/rack/backing_duck.hpp"
 #include "core/rack/gate.hpp"
 #include "core/rack/mixer.hpp"
 #include "core/rack/route.hpp"
@@ -31,6 +32,7 @@ public:
         rate_=observed.route.rate;
         block_=observed.route.frames;
         if (!gate_.configure(rate_,gateSettings_) ||
+            !duck_.configure(rate_,duckSettings_) ||
             !extraEq_.prepare(rate_,extraEqSettings_) ||
             !effects_.prepare(rate_,effectSettings_) || !mixer_.prepare(rate_) ||
             (sends_ && !sends_->prepare(rate_,sendConfig_))) {
@@ -60,12 +62,17 @@ public:
         }
         return true;
     }
+    bool configureBackingDuck(BackingDuckSettings settings) noexcept {
+        if (!BackingDuck::valid(settings) || (rate_ && !duck_.configure(rate_,settings))) return false;
+        duckSettings_=settings;
+        return true;
+    }
     Result process(Id token, Inputs in, Output out, const Controls& controls, SendAmounts amounts={}) noexcept {
         const auto allowed=route_.gateControls(token,controls);
         if (!allowed.armed || allowed.mainMute) {
             Controls requested; requested.armed=true;
             if (audible_ && route_.gateControls(token,requested).armed) {
-                audible_=false; mixer_.reset(); gate_.reset(); extraEq_.reset(); effects_.reset();
+                audible_=false; mixer_.reset(); gate_.reset(); duck_.reset(); extraEq_.reset(); effects_.reset();
                 if (sends_) sends_->stop();
             }
             // No block from a stale epoch may alter the state of a new route.
@@ -87,9 +94,18 @@ public:
             return std::isfinite(v)?std::clamp(v,-8.f,8.f):0.f;
         });
         gate_.process(work);
+        // Mic audibility and stereo transport are independent. Remove stale
+        // duck envelopes on removal and do not re-detect a mute/soloed mic.
+        auto backingL=in.left, backingR=in.right;
+        if (duck_.needsProcessing() && !backingL.empty()) {
+            auto l=std::span(ducked_[0]).first(block_), r=std::span(ducked_[1]).first(block_);
+            const bool micAudible=!allowed.mic.mute && (allowed.mic.solo || !allowed.backing.solo);
+            duck_.apply(work,backingL,backingR,l,r,micAudible?allowed.mic.gain:0.f);
+            backingL=l; backingR=r;
+        } else duck_.reset();
         extraEq_.process(work.data(),work.size());
         effects_.process(work.data(),work.size());
-        if (!sends_) return mixer_.process({work,in.left,in.right},out,allowed);
+        if (!sends_) return mixer_.process({work,backingL,backingR},out,allowed);
         auto delayL=std::span(wet_[0]).first(block_), delayR=std::span(wet_[1]).first(block_);
         auto roomL=std::span(wet_[2]).first(block_), roomR=std::span(wet_[3]).first(block_);
         SendLevels info;
@@ -104,13 +120,15 @@ public:
             return {Status::invalidControls,{}};
         }
         for (std::size_t i=0;i<block_;++i) { delayL[i]+=roomL[i]; delayR[i]+=roomR[i]; }
-        return mixer_.process({work,in.left,in.right,delayL,delayR},out,allowed);
+        return mixer_.process({work,backingL,backingR,delayL,delayR},out,allowed);
     }
 private:
-    void reset() noexcept { rate_=0; block_=0; audible_=false; mixer_.reset(); gate_.reset(); if (sends_) sends_->stop(); }
+    void reset() noexcept { rate_=0; block_=0; audible_=false; mixer_.reset(); gate_.reset(); duck_.reset(); if (sends_) sends_->stop(); }
     RouteGate route_;
     Mixer mixer_;
     NoiseGate gate_;
+    BackingDuck duck_;
+    BackingDuckSettings duckSettings_;
     dsp::Chain extraEq_,effects_;
     GateSettings gateSettings_;
     dsp::Params extraEqSettings_,effectSettings_;
@@ -118,6 +136,7 @@ private:
     bool audible_{};
     std::array<float,Mixer::maxFrames> scratch_{};
     std::array<std::array<float,Mixer::maxFrames>,4> wet_{};
+    std::array<std::array<float,Mixer::maxFrames>,2> ducked_{};
     Sends* sends_{};
     SendSettings sendConfig_;
 };

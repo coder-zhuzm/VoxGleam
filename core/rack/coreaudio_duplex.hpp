@@ -1,5 +1,6 @@
 #pragma once
 #include "core/rack/coreaudio_catalog.hpp"
+#include "core/rack/coreaudio_backing_port.hpp"
 #include "core/rack/stream_session.hpp"
 #include <atomic>
 #include <chrono>
@@ -73,7 +74,7 @@ public:
     [[nodiscard]] virtual CloseReceipt close(std::uint32_t,const CycleReceiver&) noexcept=0;
 };
 
-class DuplexMonitor final {
+class DuplexMonitor final : public CoreAudioBackingPort {
 public:
     using Time = std::chrono::steady_clock::time_point;
     static constexpr auto proofTimeout=std::chrono::seconds(2);
@@ -151,11 +152,43 @@ public:
         return state();
     }
     [[nodiscard]] bool publish(Id lease,CallbackControls controls) noexcept {
-        return current_ && lease && lease==generation_ &&
-            current_->session.publish(current_->ticket,controls);
+        if (!current_ || !lease || lease!=generation_) return false;
+        // Backing inherits the separately reviewed speaker/earphone output;
+        // it cannot arm the microphone or change the reviewed device.
+        const bool accepted=current_->session.publish(current_->ticket,controls);
+        current_->outputReviewed=accepted && controls.mix.armed && !controls.mix.mainMute;
+        if (!current_->outputReviewed) current_->backing->stop(current_->confirmed());
+        return accepted;
+    }
+    [[nodiscard]] BackingState backingState() noexcept override {
+        if (!hasBackingAuthority()) return {};
+        (void)current_->backing->collectRetired();
+        return {{generation_,current_->route.rate},current_->backing->position(),current_->backingFrames};
+    }
+    [[nodiscard]] bool mountBacking(BackingKey key,PreparedRackBacking& pcm) override {
+        if (!hasBackingAuthority() || key!=BackingKey{generation_,current_->route.rate}) return false;
+        const auto frames=pcm.audio.left.size();
+        if (!current_->backing->mount(current_->confirmed(),pcm)) return false;
+        current_->backingFrames=frames;
+        return true;
+    }
+    [[nodiscard]] bool controlBacking(BackingKey key,BackingCommand cmd) noexcept override {
+        if (!hasBackingAuthority() || key!=BackingKey{generation_,current_->route.rate}) return false;
+        auto& lane=*current_->backing;
+        const auto route=current_->confirmed();
+        switch (cmd.action) {
+            case BackingAction::play: return lane.play(route);
+            case BackingAction::stop: lane.stop(route); return true;
+            case BackingAction::seek: return lane.seek(route,cmd.frame);
+            case BackingAction::loop: return lane.loop(route,0,current_->backingFrames,cmd.enabled);
+            case BackingAction::remove:
+                lane.unmount(route); current_->backingFrames=0; return true;
+        }
+        return false;
     }
     [[nodiscard]] StreamState stop() noexcept {
         if (!current_) return StreamState::idle;
+        current_->backing->revoke(current_->confirmed());
         current_->session.stop();
         return finish();
     }
@@ -167,7 +200,9 @@ private:
         bool prepare() noexcept {
             if (!session.select(route)) return false;
             ticket=session.begin(route,check());
-            return ticket!=0;
+            if (!ticket) return false;
+            backing.emplace(session,confirmed()); // before any HAL callback registration
+            return true;
         }
         StreamCheck check() const noexcept {
             // Prospectively same IOProc after strict metadata preflight. This
@@ -177,7 +212,11 @@ private:
                       facts.input.layout==Layout::interleavedFloat32},
                     Monitoring::reviewedSoftwareOnly};
         }
-        void fault(RouteFault reason) noexcept override { (void)session.signalFault(ticket,reason); }
+        ConfirmedRackOutput confirmed() const noexcept { return {ticket,route}; }
+        void fault(RouteFault reason) noexcept override {
+            backing->revoke(confirmed());
+            (void)session.signalFault(ticket,reason);
+        }
 
         Disposition cycle(Cycle io) noexcept override {
             if (rendering.test_and_set(std::memory_order_acquire)) {
@@ -211,7 +250,7 @@ private:
             }
             const std::array<float*,2> outputs=interleaved?std::array{left.data(),right.data()}:
                 std::array{io.output[0].samples.data(),io.output[1].samples.data()};
-            const auto rendered=session.process(ticket,std::span(inputs).first(facts.input.channels),outputs,n);
+            const auto rendered=backing->process(confirmed(),std::span(inputs).first(facts.input.channels),outputs,n);
             if (rendered.status!=Status::ok || session.state()!=StreamState::live) return hush();
             if (interleaved) {
                 for (unsigned i=0;i<n;++i) {
@@ -222,6 +261,9 @@ private:
         }
         const DeviceFacts facts;
         StreamSession session;
+        std::optional<RackBackingPlayback> backing;
+        bool outputReviewed{}; // serialized owner only
+        std::size_t backingFrames{};
         const DeviceRoute route;
         const Time opened;
         Id ticket{};
@@ -268,6 +310,9 @@ private:
         double lastInput{},lastOutput{};
     };
 
+    [[nodiscard]] bool hasBackingAuthority() const noexcept {
+        return current_ && current_->outputReviewed && current_->session.state()==StreamState::live;
+    }
     [[nodiscard]] bool unchanged() noexcept {
         const auto next=hal_.read(current_->facts.binding);
         return canUse(current_->facts.binding,current_->route.monoChannel,next) && next.device==current_->facts;
@@ -279,7 +324,10 @@ private:
     [[nodiscard]] StreamState finish() noexcept {
         const auto failure=state();
         const auto receipt=hal_.close(current_->facts.binding.objectId,*current_);
-        if (current_->session.closed(current_->ticket,receipt)) current_.reset();
+        if (current_->session.closed(current_->ticket,receipt)) {
+            (void)current_->backing->closed(current_->confirmed(),receipt);
+            current_.reset();
+        }
         return failure; // report diagnosed fault for this owner tick
     }
     DuplexHal& hal_;
