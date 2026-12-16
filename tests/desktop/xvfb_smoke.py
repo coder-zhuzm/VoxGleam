@@ -34,6 +34,9 @@ def wait_for(fn, process, context, timeout=18):
         time.sleep(0.08)
     raise AssertionError(f"{context} timed out, process status={process.poll()}")
 
+def wait_log(marker, log, runner):
+    wait_for(lambda: marker in Path(log.name).read_text(), runner, marker)
+
 def screenshot(wid, name):
     subprocess.check_call(["import", "-window", wid, str(snapshots / (name + ".png"))])
 
@@ -46,20 +49,24 @@ def button(wid, x, y):
     x11.XOpenDisplay.argtypes = [c.c_char_p]
     x11.XFlush.argtypes = [c.c_void_p]
     x11.XCloseDisplay.argtypes = [c.c_void_p]
+    x11.XSetInputFocus.argtypes = [c.c_void_p, c.c_ulong, c.c_int, c.c_ulong]
+    x11.XSync.argtypes = [c.c_void_p, c.c_int]
     xtst.XTestFakeMotionEvent.argtypes = [c.c_void_p, c.c_int, c.c_int, c.c_int, c.c_ulong]
     xtst.XTestFakeButtonEvent.argtypes = [c.c_void_p, c.c_uint, c.c_int, c.c_ulong]
     d = x11.XOpenDisplay(None)
     assert d
     try:
+        x11.XSetInputFocus(d, int(wid, 16), 1, 0)
+        x11.XSync(d, 0)
         xtst.XTestFakeMotionEvent(d, -1, ox + x, oy + y, 0)
-        x11.XFlush(d)
+        x11.XSync(d, 0)
         time.sleep(.07)
         xtst.XTestFakeButtonEvent(d, 1, 1, 0)
-        x11.XFlush(d)
+        x11.XSync(d, 0)
         time.sleep(.10)
         xtst.XTestFakeButtonEvent(d, 1, 0, 0)
-        x11.XFlush(d)
-        time.sleep(.34)
+        x11.XSync(d, 0)
+        time.sleep(.46)
     finally:
         x11.XCloseDisplay(d)
 
@@ -95,12 +102,14 @@ with (snapshots / "native.log").open("w") as log:
             else:
                 raise AssertionError("missing data chunk")
         assert hashlib.sha256(audio.read_bytes()).hexdigest() == before
-        time.sleep(.4)
+        wait_log("AUDITION_UI_READY", log, runner)
         screenshot(window, "01-blind")
         # Native A/B and no-preference actions, fixed initial Workbench bounds.
         button(window, 821, 666)
+        wait_log("AUDITION_LANE 1", log, runner)
         screenshot(window, "02-switch")
         button(window, 972, 666)
+        wait_log("AUDITION_VOTE none", log, runner)
         screenshot(window, "03-revealed")
         assert (snapshots / "02-switch.png").read_bytes() != (snapshots / "01-blind.png").read_bytes()
         assert (snapshots / "03-revealed.png").read_bytes() != (snapshots / "02-switch.png").read_bytes()
@@ -126,11 +135,30 @@ with (snapshots / "chosen.log").open("w") as log:
         index = next(i for i, candidate in enumerate(tracks) if candidate["id"] != "dry")
         vote = tracks[index]
         lane_x = (775, 821, 868, 914)
-        time.sleep(.4)
+        wait_log("AUDITION_UI_READY", log, runner)
         button(window, lane_x[index], 666)
+        wait_log(f"AUDITION_LANE {index}", log, runner)
         button(window, 1068, 666)
-        button(window, lane_x[(index + 1) % len(tracks)], 666)
-        button(window, 1091, 26)
+        wait_log(f"AUDITION_VOTE {index}", log, runner)
+        screenshot(window, "reveal-voted")
+        switched = (index + 1) % len(tracks)
+        button(window, lane_x[switched], 666)
+        wait_log(f"AUDITION_LANE {switched}", log, runner)
+        # Large Xvfb pointer jumps occasionally fail to dispatch to the native
+        # peer without a WM. Retry only a click not observed by the UI thread.
+        for _ in range(3):
+            button(window, 1091, 26)
+            try:
+                wait_for(lambda: "AUDITION_EXPORT_CLICK" in Path(log.name).read_text(),
+                         runner, "export button dispatch", timeout=1.25)
+                break
+            except AssertionError:
+                pass
+        try:
+            wait_log("AUDITION_EXPORTED", log, runner)
+        except AssertionError:
+            screenshot(window, "export-failure")
+            raise
         exported = wait_for(lambda: next(second.glob("VoxGleam-Export-*/export.json"), None), runner, "chosen export")
         export = json.loads(exported.read_text())
         assert export["choice"] == vote["id"]

@@ -1,7 +1,9 @@
 #include "output.hpp"
+#include "project.hpp"
 #include "core/use_case/export_choice.hpp"
 #include <functional>
 #include <thread>
+#include <iostream>
 
 namespace desktop {
 const auto bg = Colour::fromRGB(15, 25, 28);
@@ -148,9 +150,9 @@ class Workbench final : public Component, public FileDragAndDropTarget, private 
 public:
     Workbench() {
         setLookAndFeel(&theme);
-        for (auto* c : std::array<Component*, 26>{&open, &openRoom, &clearRoom, &pickOutput, &analyze,
+        for (auto* c : std::array<Component*, 28>{&open, &openRoom, &clearRoom, &pickOutput, &analyze,
                  &cancel, &exportFolder, &refresh, &play, &stop, &loop, &reveal, &noVote, &goal, &devices,
-                 &name, &dryLine, &roomLine, &rate, &duration, &diag, &status, &clock, &wave, &tab, &channel})
+                 &name, &dryLine, &roomLine, &rate, &duration, &diag, &status, &clock, &wave, &tab, &channel, &openProject, &saveProject})
             addAndMakeVisible(*c);
         for (size_t i = 0; i < buttons.size(); ++i) {
             auto& button = buttons[i];
@@ -180,6 +182,8 @@ public:
         channel.setTextWhenNothingSelected(tr("选择声道…"));
         channel.onChange = [this] { invalidate(); statusText(tr("已切换声道，请生成新的盲听。")); update(); };
         open.onClick = [this] { pick(false, false); };
+        openProject.onClick = [this] { chooseProject(false); };
+        saveProject.onClick = [this] { chooseProject(true); };
         openRoom.onClick = [this] { pick(true, false); };
         clearRoom.onClick = [this] { room = File(); invalidate(); update(); };
         pickOutput.onClick = [this] { pick(false, true); };
@@ -194,6 +198,10 @@ public:
         reveal.onClick = [this] { revealSession(false); };
         noVote.onClick = [this] { revealSession(true); };
         exportFolder.onClick = [this] {
+#if VOXGLEAM_DESKTOP_SMOKE
+            if (smokeParent.isDirectory() && chosen && !exported.isDirectory() && !busy)
+                std::cerr << "AUDITION_EXPORT_CLICK" << std::endl;
+#endif
             if (!busy && exported.isDirectory()) exported.getChildFile("selected.wav").revealToUser();
             else if (!busy && chosen && !chooser) pickExport();
             else if (!busy && !clipsReady && session.isDirectory())
@@ -266,6 +274,9 @@ public:
         openRoom.setBounds(roomControls.removeFromLeft(114).reduced(0, 2));
         clearRoom.setBounds(roomControls.reduced(4, 2));
         channel.setBounds(left.removeFromTop(35).reduced(0, 2));
+        auto projectRow = left.removeFromTop(34);
+        openProject.setBounds(projectRow.removeFromLeft(projectRow.getWidth() / 2).reduced(0, 2));
+        saveProject.setBounds(projectRow.reduced(4, 2));
         refresh.setBounds(left.removeFromBottom(26).reduced(0, 1));
         devices.setBounds(left.removeFromBottom(33).reduced(0, 2));
         auto right = r.removeFromRight(252).reduced(11, 10);
@@ -284,6 +295,8 @@ public:
     void load(const File& input);
     void startRun();
     void startExport(const File&);
+    void saveProjectTo(const File&);
+    void restoreProject(const File&);
 private:
     void timerCallback() override {
         if (output.deviceListStale() && devices.getNumItems() > 0) {
@@ -313,7 +326,7 @@ private:
     }
     void stopOutput() { output.close(); pendingSeek = 0; }
     void invalidate() {
-        stopOutput(); clipsReady.reset(); session = File(); exported = File(); diagnostics = var(); revealed = false; chosen.reset(); selected = 0;
+        stopOutput(); clipsReady.reset(); session = File(); exported = File(); diagnostics = var(); previousChoice.clear(); revealed = false; chosen.reset(); selected = 0;
     }
     void statusText(const String& s) { status.setText(s, dontSendNotification); }
     void selectLane(size_t lane) {
@@ -321,6 +334,9 @@ private:
         selected = lane;
         if (output.opened()) output.player.select(lane);
         update();
+#if VOXGLEAM_DESKTOP_SMOKE
+        if (smokeParent.isDirectory()) std::cerr << "AUDITION_LANE " << lane << std::endl;
+#endif
     }
     void playPause() {
         if (!clipsReady) return;
@@ -370,6 +386,30 @@ private:
                     } else safe->load(picked);
                 });
             });
+    }
+    void chooseProject(bool write) {
+        if (busy || chooser || (write && !source)) return;
+        auto initial = write ? dry.getSiblingFile("VoxGleam.vgproject") :
+                        dry != File() ? dry.getParentDirectory() : File();
+        const String title = write ? tr("保存新工程（不会覆盖已有文件）") : tr("打开本地 VoxGleam 工程");
+        chooser = std::make_unique<FileChooser>(title, initial, "*.vgproject");
+        chooser->launchAsync((write ? FileBrowserComponent::saveMode : FileBrowserComponent::openMode)
+                             | FileBrowserComponent::canSelectFiles,
+          [safe = SafePointer<Workbench>(this), write](const FileChooser& fc) {
+            if (!safe) return;
+            const auto picked = fc.getResult();
+            MessageManager::callAsync([safe, picked, write] {
+                if (!safe) return;
+                safe->chooser.reset();
+                if (picked == File()) return;
+                if (write) {
+                    auto target = picked.hasFileExtension("vgproject") ? picked : picked.withFileExtension("vgproject");
+                    safe->saveProjectTo(target);
+                } else {
+                    safe->restoreProject(picked);
+                }
+            });
+          });
     }
     void pickExport() {
 #if VOXGLEAM_DESKTOP_SMOKE
@@ -433,12 +473,29 @@ private:
         }
         revealed = true; revealedText = desc;
         statusText(tr("已揭晓。本次偏好不修改原文件。")); update();
+#if VOXGLEAM_DESKTOP_SMOKE
+        if (smokeParent.isDirectory())
+            std::cerr << "AUDITION_VOTE " << (noPreference ? "none" : std::to_string(selected)) << std::endl;
+#endif
     }
     void update();
 #if VOXGLEAM_DESKTOP_SMOKE
 public:
     void smoke(File input, File outParent) { smokeParent = parent = outParent; autoRun = true; load(input); }
 private:
+public:
+    void smokeSave(File input, File target) {
+        proofProject = true;
+        proofTarget = target;
+        load(input);
+    }
+    void smokeOpen(File target) {
+        proofProject = true;
+        restoreProject(target);
+    }
+private:
+    bool proofProject{};
+    File proofTarget;
     bool autoRun{};
     File smokeParent;
 #endif
@@ -447,6 +504,7 @@ private:
                analyze{tr("分析与盲听")}, cancel{tr("取消")}, exportFolder{tr("打开结果")},
                refresh{tr("刷新输出设备")}, play{tr("播放")}, stop{tr("归零")}, loop{tr("循环")},
                reveal{tr("选择并揭晓")}, noVote{tr("无偏好")}, tab{tr("分析")};
+    TextButton openProject{tr("打开工程")}, saveProject{tr("保存工程")};
     std::array<TextButton, 4> buttons;
     ComboBox goal, devices, channel;
     Label name, dryLine, roomLine, rate, duration, status, clock;
@@ -457,7 +515,7 @@ private:
     std::unique_ptr<ClipSet> clipsReady;
     std::unique_ptr<FileChooser> chooser;
     var diagnostics;
-    String revealedText;
+    String revealedText, previousChoice;
     struct Choice { size_t lane; String id; voxgleam::dsp::Params preset; };
     std::optional<Choice> chosen;
     uint64_t start{}, end{}, generation{};
@@ -476,6 +534,8 @@ void Workbench::update() {
     const bool channelReady = !stereo || channel.getSelectedId() > 0;
     channel.setVisible(stereo); channel.setEnabled(stereo && !busy);
     analyze.setEnabled(!busy && hasSource && channelReady && end > start);
+    openProject.setEnabled(!busy);
+    saveProject.setEnabled(!busy && hasSource && channelReady && end > start);
     wave.locked = busy || !channelReady;
     wave.channel = channelReady ? (stereo ? channel.getSelectedId() - 1 : 0) : -1;
     play.setEnabled(ready); stop.setEnabled(ready); loop.setEnabled(ready);
@@ -537,6 +597,11 @@ void Workbench::update() {
     } else {
         info = busy ? tr("正在处理，结果将显示在此。") : tr("打开干声后，拖拉选区，再生成等响盲听。\n\n仅处理本地音频。不访问麦克风。");
     }
+    if (previousChoice.isNotEmpty()) {
+        const auto label = previousChoice == "dry" ? tr("原声") : previousChoice == "natural" ? tr("自然") :
+                           previousChoice == "clear" ? tr("清晰") : previousChoice == "warm" ? tr("温暖") : tr("无偏好");
+        info += "\n\n" + tr("上次记录：") + label + tr("。需重新盲听后才可导出。");
+    }
     diag.setText(info, false);
     wave.source = hasSource ? &source.value() : nullptr;
     wave.a = start; wave.b = end; wave.cursor = hasSource ? static_cast<double>(start) / source->info.totalFrames : -1.0;
@@ -569,6 +634,15 @@ void Workbench::load(const File& input) {
             }
             safe->update();
 #if VOXGLEAM_DESKTOP_SMOKE
+            if (safe->proofTarget != File()) {
+                const auto file = safe->proofTarget;
+                safe->proofTarget = File();
+                if (safe->source) {
+                    safe->changeRange(0.125f, 0.875f);
+                    safe->goal.setSelectedId(2, dontSendNotification);
+                    safe->saveProjectTo(file);
+                }
+            }
             if (safe->autoRun) {
                 safe->autoRun = false;
                 if (safe->source) safe->startRun();
@@ -635,6 +709,9 @@ void Workbench::startRun() {
                 safe->statusText(tr("没有可用自动预设。请看诊断或重录。"));
             } else safe->statusText(result->msg.isEmpty() ? tr("无法生成盲听。") : result->msg);
             safe->update();
+#if VOXGLEAM_DESKTOP_SMOKE
+            if (safe->smokeParent.isDirectory() && safe->clipsReady) std::cerr << "AUDITION_UI_READY" << std::endl;
+#endif
         });
     });
 }
@@ -665,12 +742,124 @@ void Workbench::startExport(const File& destParent) {
             if (outcome.status == api::Status::success) {
                 safe->statusText(tr("已导出：") + selectedDir.getFileName());
                 safe->exported = selectedDir;
+#if VOXGLEAM_DESKTOP_SMOKE
+                if (safe->smokeParent.isDirectory()) std::cerr << "AUDITION_EXPORTED" << std::endl;
+#endif
             } else if (cancelled || outcome.status == api::Status::cancelled) {
                 safe->statusText(tr("已取消导出。"));
             } else {
                 safe->statusText(String::fromUTF8(outcome.message.c_str()));
+#if VOXGLEAM_DESKTOP_SMOKE
+                if (safe->smokeParent.isDirectory()) std::cerr << "AUDITION_EXPORT_ERROR " << outcome.message << std::endl;
+#endif
             }
             safe->update();
+        });
+    });
+}
+
+void Workbench::saveProjectTo(const File& target) {
+    if (busy || !source || end <= start || (source->info.channels == 2 && channel.getSelectedId() == 0)) return;
+    if (worker.joinable()) worker.join();
+    project::Project p;
+    p.range={start,end-start};
+    p.goal=goal.getSelectedId()==2?"clarity":goal.getSelectedId()==3?"warmth":"natural";
+    if (source->info.channels==2) p.channel=static_cast<unsigned>(channel.getSelectedId()-1);
+    if (chosen) p.history=chosen->id;
+    else if (revealed) p.history="none";
+    else p.history=previousChoice;
+    p.dryRevision=project::token(source->info.revision);
+    const auto gen=++generation;
+    const auto input=dry, ambience=room;
+    const auto dryHeader=source->info;
+    busy=true; statusText(tr("正在保存工程…")); update();
+    worker=std::jthread([safe=SafePointer<Workbench>(this), gen, input, ambience, target, dryHeader,
+                         p=std::move(p)](std::stop_token token) mutable {
+        String message;
+        bool ok=false;
+        try {
+            api::detail::checkpoint(token);
+            p.dryPath=project::relative(target,input);
+            if (ambience!=File()) {
+                p.roomPath=project::relative(target,ambience);
+                p.roomRevision=project::token(api::inspectWav(nativePath(ambience)).revision);
+            }
+            const auto exact=api::inspectWav(nativePath(input));
+            if (exact.revision!=dryHeader.revision) throw api::detail::Invalid("dry file changed since import");
+            project::validateAudio(p,project::resolved(target,p),Source{exact},token);
+            project::save(target,p,token);
+            message=tr("已保存工程：")+target.getFileName();
+            ok=true;
+        } catch (const api::detail::Cancelled&) {
+            message=tr("已取消保存工程。");
+        } catch (const std::exception& e) {
+            message=tr("未保存：请用新文件名，并存于音频目录或其上级。") + " · " + String::fromUTF8(e.what());
+        }
+        MessageManager::callAsync([safe, gen, message, ok] {
+            if (!safe || safe->generation!=gen) return;
+            safe->busy=false;
+            safe->statusText(message);
+            safe->update();
+#if VOXGLEAM_DESKTOP_SMOKE
+            if (safe->proofProject) std::cerr << (ok ? "PROJECT_SAVED" : "PROJECT_SAVE_REFUSED") << std::endl;
+#endif
+        });
+    });
+}
+
+void Workbench::restoreProject(const File& file) {
+    if (busy) return;
+    if (worker.joinable()) worker.join();
+    stopOutput();
+    const auto gen=++generation;
+    busy=true; statusText(tr("正在校验工程与源 WAV…")); update();
+    struct Restore { project::Project manifest; project::Resolved files; Source source; };
+    worker=std::jthread([safe=SafePointer<Workbench>(this), gen, file](std::stop_token token) {
+        std::shared_ptr<Restore> opened;
+        String message;
+        try {
+            auto result=std::make_shared<Restore>();
+            api::detail::checkpoint(token);
+            result->manifest=project::read(file);
+            result->files=project::resolved(file,result->manifest);
+            auto metadata=api::inspectWav(nativePath(result->files.dry));
+            project::validateAudio(result->manifest,result->files,Source{metadata},token);
+            result->source=scan(result->files.dry,token);
+            project::validateAudio(result->manifest,result->files,result->source,token);
+            api::detail::checkpoint(token);
+            opened=std::move(result);
+            message=tr("工程已恢复。未恢复输出设备或旧的盲听。");
+        } catch (const api::detail::Cancelled&) {
+            message=tr("已取消打开工程。");
+        } catch (const std::exception& e) {
+            message=tr("无法打开工程：") + String::fromUTF8(e.what());
+        }
+        const auto cancelled=token.stop_requested();
+        MessageManager::callAsync([safe, gen, opened, message, cancelled] {
+            if (!safe || safe->generation!=gen) return;
+            safe->busy=false;
+            if (opened && !cancelled) {
+                safe->invalidate();
+                safe->dry=opened->files.dry; safe->room=opened->files.room;
+                safe->source=opened->source;
+                const auto& p=opened->manifest;
+                safe->start=p.range.startFrame;
+                safe->end=p.range.startFrame+p.range.frameCount;
+                safe->goal.setSelectedId(p.goal=="clarity"?2:p.goal=="warmth"?3:1,dontSendNotification);
+                safe->channel.setSelectedId(p.channel?static_cast<int>(*p.channel)+1:0,dontSendNotification);
+                safe->devices.setSelectedId(0,dontSendNotification);
+                safe->loop.setToggleState(false,dontSendNotification);
+                safe->previousChoice=p.history;
+                // Ask for a new output folder before the next render.
+                safe->parent=File();
+            }
+            safe->statusText(cancelled ? tr("已取消打开工程。") : message); safe->update();
+#if VOXGLEAM_DESKTOP_SMOKE
+            if (safe->proofProject && opened && !cancelled)
+                std::cerr << "PROJECT_OPENED " << safe->start << ' ' << safe->end << ' ' << safe->goal.getSelectedId()
+                          << " device=" << safe->devices.getSelectedId() << " preview=" << bool(safe->clipsReady) << std::endl;
+            else if (safe->proofProject) std::cerr << "PROJECT_OPEN_REFUSED" << std::endl;
+#endif
         });
     });
 }
@@ -698,6 +887,14 @@ public:
         const auto args = getCommandLineParameterArray();
         const auto cwd = File::getCurrentWorkingDirectory();
 #if VOXGLEAM_DESKTOP_SMOKE
+        if (args.size() == 3 && args[0] == "--project-save-smoke") {
+            window->workbench().smokeSave(cwd.getChildFile(args[1]), cwd.getChildFile(args[2]));
+            return;
+        }
+        if (args.size() == 2 && args[0] == "--project-open-smoke") {
+            window->workbench().smokeOpen(cwd.getChildFile(args[1]));
+            return;
+        }
         if (args.size() == 3 && args[0] == "--smoke") {
             window->workbench().smoke(cwd.getChildFile(args[1]), cwd.getChildFile(args[2]));
             return;

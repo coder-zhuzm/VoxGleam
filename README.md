@@ -8,7 +8,7 @@
 |---|---|
 | WAV 读取、原声/固定 EQ、报告 (VG‑00/01) | Linux 云端测试通过 |
 | 干声诊断、共享 DSP、候选生成、等响渲染 (VG‑02/03/04) | Linux 两采样率自动验收通过；合成夹具，不代表真人音质 |
-| 原生桌面工作台 (D1/D2) | Linux GUI 已测实际导入、匿名候选、揭晓、无偏好与选择导出；项目重开恢复和 Windows 仍未通过验收。详见 [桌面说明](docs/desktop.zh-CN.md) |
+| 原生桌面工作台 (D1/D2) | Linux GUI 已测实际导入、匿名候选、揭晓、无偏好、选择导出与本地工程重开；Windows 仍未通过验收。详见 [桌面说明](docs/desktop.zh-CN.md) |
 | 本地盲听页 | 已接 CLI 会话文件；清单、错误边界、揭晓映射已测 |
 | 最小 VST3 与宿主验证 | Linux VST3 已链接；pluginval 10 级、54 组宿主矩阵、预设应用/撤回测试通过。见 [记录](docs/acceptance/VG-05a.md) |
 | Windows / Studio One 6 / R2 | 尚未实机验证。详见 [真机清单](docs/windows-smoke.zh-CN.md) |
