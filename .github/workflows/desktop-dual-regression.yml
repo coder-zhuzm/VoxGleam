@@ -66,7 +66,7 @@ jobs:
           /usr/bin/afconvert -f adts -d aac "$aac/seed/synthetic-mono.wav" "$aac/synthetic.aac"
           "$fixture" "$aac/synthetic.m4a" "$aac/synthetic.aac"
   windows:
-    if: ${{ toJSON(github.event.repository.private) == 'false' && !contains(github.event.head_commit.message, '[mac-only]') }}
+    if: ${{ toJSON(github.event.repository.private) == 'false' && !contains(github.event.head_commit.message, '[mac-only]') && !contains(github.event.head_commit.message, '[recovery-only]') }}
     runs-on: windows-2022
     timeout-minutes: 24
     env:
@@ -95,3 +95,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Rack round trip failed" }
           python tests/desktop/backing_codec_smoke.py $gui
           if ($LASTEXITCODE -ne 0) { throw "Backing codec fixture failed" }
+  windows-recovery:
+    if: ${{ toJSON(github.event.repository.private) == 'false' && contains(github.event.head_commit.message, '[recovery-only]') }}
+    runs-on: windows-2022
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Build and verify only interrupted recording recovery
+        shell: pwsh
+        run: |
+          $b = Join-Path $env:RUNNER_TEMP 'vox-recovery-build'
+          cmake -S . -B $b -A x64 -DVOXGLEAM_BUILD_DESKTOP=OFF -DVOXGLEAM_BUILD_VST3=OFF
+          if ($LASTEXITCODE -ne 0) { throw "Configure failed" }
+          cmake --build $b --config Release --target vg_recover_take_fixture --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw "Fixture build failed" }
+          ctest --test-dir $b -C Release --no-tests=error --output-on-failure -V -R "^vg_recover_take$"
+          if ($LASTEXITCODE -ne 0) { throw "Recovery test failed" }

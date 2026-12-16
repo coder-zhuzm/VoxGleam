@@ -1,5 +1,6 @@
 """Inspect an explicitly selected VoxGleam PCM24 checkpoint or copy its reviewed prefix."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -55,17 +56,32 @@ def key(s):
     return s.st_dev, s.st_ino, s.st_mode, s.st_size, s.st_mtime_ns, s.st_ctime_ns
 
 
+def path_handle_key(s, *, windows):
+    snapshot = key(s)
+    if windows:
+        # CPython's Windows pathname stat exposes creation as legacy ctime,
+        # while fstat can expose FileBasicInfo.ChangeTime. Compare the
+        # documented birth time only across those two metadata sources.
+        return snapshot[:-1] + (getattr(s, "st_birthtime_ns", s.st_ctime_ns),)
+    return snapshot
+
+
+@contextmanager
 def open_checked(path, s):
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     flags |= getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags)
-    stream = os.fdopen(fd, "rb")
-    try:
-        require(key(os.fstat(fd)) == key(s), "source_changed")
-    except Exception:
-        stream.close()
-        raise
-    return stream
+    with os.fdopen(fd, "rb") as stream:
+        opened = os.fstat(fd)
+        windows = os.name == "nt"
+        require(stat.S_ISREG(opened.st_mode) and opened.st_nlink == 1
+                and not getattr(opened, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                and path_handle_key(opened, windows=windows) == path_handle_key(s, windows=windows),
+                "source_changed")
+        yield stream
+        # Keep the full native handle-to-handle fingerprint, including
+        # ChangeTime on Windows, across the actual byte read.
+        require(key(os.fstat(fd)) == key(opened), "source_changed")
 
 
 def fingerprint(path, s):
