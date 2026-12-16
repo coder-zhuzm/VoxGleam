@@ -1,0 +1,48 @@
+name: Windows x64 VST3 validation
+on:
+  push:
+    branches: [windows-vst3-validation]
+permissions:
+  contents: read
+concurrency:
+  group: voxgleam-windows-vst3
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: ${{ toJSON(github.event.repository.private) == 'false' }}
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Get pinned JUCE
+        run: |
+          git clone --branch 8.0.8 --depth 1 https://github.com/juce-framework/JUCE.git "$env:RUNNER_TEMP/vox-juce"
+          if ($LASTEXITCODE -ne 0) { throw "JUCE clone failed" }
+      - name: Native build and plugin controller tests
+        run: |
+          $build = "$env:RUNNER_TEMP/vox-vst3-build"
+          ./scripts/build-vst3.ps1 -JuceDir "$env:RUNNER_TEMP/vox-juce" -BuildDir $build
+          $bundle = "$build/plugins/vst3/VoxGleamPlugin_artefacts/Release/VST3/VoxGleam.vst3"
+          $binary = "$bundle/Contents/x86_64-win/VoxGleam.vst3"
+          if (!(Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Missing native bundle binary" }
+          Get-FileHash -Algorithm SHA256 -LiteralPath $binary
+      - name: Load actual VST3 and test synthetic signals
+        run: |
+          python -c 'import sys,struct; assert sys.version_info[:2]==(3,12) and struct.calcsize("P")==8,sys.version'
+          if ($LASTEXITCODE -ne 0) { throw "Expected CPython 3.12 x64" }
+          python -m venv "$env:RUNNER_TEMP/vox-vst3-host"
+          if ($LASTEXITCODE -ne 0) { throw "Could not create test environment" }
+          $py = "$env:RUNNER_TEMP/vox-vst3-host/Scripts/python.exe"
+          & $py -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple --require-hashes --only-binary=:all: --no-deps -r .github/validation/windows-vst3-requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw "Pinned host dependencies failed" }
+          & $py ./tests/plugin/host_smoke.py "$env:RUNNER_TEMP/vox-vst3-build/plugins/vst3/VoxGleamPlugin_artefacts/Release/VST3/VoxGleam.vst3"
+          if ($LASTEXITCODE -ne 0) { throw "VST3 host validation failed" }
+# No device access, app installation, artifact upload, cache, signing, or release.

@@ -1,0 +1,2 @@
+pedalboard==0.9.19 --hash=sha256:45de4f08f1269e52899d04f2df28860a534630beecf9dfceaa3bd108afc7cfc9
+numpy==2.3.5 --hash=sha256:86945f2ee6d10cdfd67bcb4069c1662dd711f7e2a4343db5cecec06b87cf31aa
