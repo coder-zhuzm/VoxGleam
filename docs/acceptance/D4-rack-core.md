@@ -35,3 +35,7 @@ ctest --test-dir build -R '^vg_rack_mixer$' --output-on-failure
 ## 便携机架音频图
 
 话筒噪声门 → 复用的高通/两段 EQ/压缩/去齿与输出增益 → 居中混音；伴奏保持立体声、绕过话筒效果。会话验证不通过、关输出或失联时不得输出；旧回调不能改变当前会话的斜坡和状态。原始输入只读、FX 用固定工作缓冲区；错误或重叠缓冲区需要宿主接收失败并丢块。Linux CTest 11/11，合成图专项 ASan/UBSan 通过（未测 LeakSanitizer）。这不包含真实设备回调线程桥接、四段 EQ、发送、母线真峰限幅或完整客户端界面。
+
+## macOS 27 arm64 只读端点探针
+
+[标准 xcode-27 runner](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49756344515)确认 macOS 27 / arm64 后构建原生探针，机架混音、会话路由、噪声门和话筒图 CTest 4/4。Core Audio 列出 2 个录音端点、2 个播放端点，没有符合规则的同一设备双向候选、未启动任何音频流。程序只读 [流配置](https://developer.apple.com/documentation/coreaudio/kaudiodevicepropertystreamconfiguration) 和 [设备 UID](https://developer.apple.com/documentation/coreaudio/kaudiodevicepropertydeviceuid)，排除聚合/虚拟设备，不猜默认输出，不记录设备 UID。此验证不能代替 Mac 客户端 GUI、CoreAudio 播放、R2、VST3/AU 或签名分发。
