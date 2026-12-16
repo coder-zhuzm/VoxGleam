@@ -1,0 +1,29 @@
+name: Windows read-only rack probe
+on:
+  push:
+    branches: [windows-rack-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: ${{ toJSON(github.event.repository.private) == 'false' }}
+    runs-on: windows-2022
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build native probe and portable rack tests
+        run: |
+          $dst = "$env:RUNNER_TEMP/vox-rack-probe"
+          cmake -S . -B $dst -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON -DVOXGLEAM_TEST_OFFLINE=OFF -DVOXGLEAM_BUILD_RACK_PROBE=ON
+          if ($LASTEXITCODE -ne 0) { throw "Configure failed" }
+          cmake --build $dst --config Release --target voxgleam-rack-probe vg_rack_mixer vg_rack_route --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+          ctest --test-dir $dst -C Release --output-on-failure --no-tests=error -R "^vg_rack_(mixer|route)$"
+          if ($LASTEXITCODE -ne 0) { throw "Rack tests failed" }
+          & "$dst/Release/voxgleam-rack-probe.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Read-only Core Audio inventory failed" }
