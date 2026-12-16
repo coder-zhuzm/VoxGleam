@@ -35,12 +35,14 @@ python3 examples/make_demo.py run-demo
 
 | 入口 | 已验证 | 尚未验证 |
 | --- | --- | --- |
-| 原生桌面 | [Windows x64 45/45](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49807830058)、[macOS 27 arm64 45/45](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49805846704)：原生构建、中文工程重开、机架页往返及保持静音；Linux 44/44＋1 个独立合成录停专项 | Windows/Mac 真实声卡、系统文件选择器 |
+| 原生桌面 | [Windows x64 46/46、macOS 27 arm64 47/47](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49810607693)，Linux 47/47。原生构建、中文工程重开与本地软件回归 | 真实声卡、系统文件选择器 |
 | 实验设备页 | Mac 与 Windows 可选只读页已通过原生构建，默认关闭；Windows 耳返实验目标只编译、未启动 | 实际耳返、断线静音与释放重开，见[声卡验收清单](docs/acceptance/audio-lab-handoff.md) |
 | 机架伴奏 | Linux 实际选择器验过 WAV；AIFF 读取通过 Windows、Mac 和 Linux 回归，可选 FLAC 通过 Linux 回归，Mac 可选 M4A/ADTS 通过原生合成样本；[验收记录](docs/acceptance/D4-backing-intake.md) | 机架实际播放、话筒输入、录音和推流 |
 | 机架内核 | 设备安全检查、场景状态、24-bit 分轨、双母线及本地参数审阅完成合成回归；Linux、Mac 与 Windows 验过自家 VST3 的离线对齐；Mac AUv2 仍只验构建和元数据；[运行范围](docs/acceptance/rack-foundations.md) | 连接声卡、托管第三方插件或在工作台用这些功能 |
+| 录音与外部输出 | 合成长录、断开静音、重审重开、原始 PCM24 逐字节一致；44.1/48 kHz 不匹配仍拒绝 | 真机长录、OBS、真实输出设备 |
+| 发布预检 | [本地兼容性清单](docs/acceptance/D8-release-compatibility-manifest.md)，校验候选 ZIP 字节和 DMG 布局 | 安装包、签名、公证、发布 |
 | 离线处理 | 合成 WAV、44.1/48 kHz、等响与真峰值 | 真人录音的听感与偏好 |
-| 可选 VST3 | Linux 与 Windows x64：原生编译和隔离宿主 | Windows 插件原生窗口、Mac VST3/AU、Studio One 6、Routist R2 |
+| 可选插件 | 本家 VST3 已验 Windows、Mac 与 Linux 的离线处理；Mac AUv2 仅验构建和元数据 | 插件原生窗口、DAW 托管、AUv2 实际加载 |
 
 ```bash
 ctest --test-dir build --output-on-failure

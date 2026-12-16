@@ -10,7 +10,8 @@ param(
   [switch]$Vst3ScanWorker,
   [switch]$WasapiSilentLink,
   [switch]$DeviceCandidateSuite,
-  [switch]$OwnStoppedPluginFixture
+  [switch]$OwnStoppedPluginFixture,
+  [switch]$OutputClockMatrix
 )
 $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Native Windows required; no emulation.' }
@@ -49,6 +50,7 @@ Run-Checked cmake (@('-S',$Source,'-B',$Build,'-DBUILD_TESTING=ON','-DVOXGLEAM_T
   "-DVOXGLEAM_VALIDATE_DEVICE_CANDIDATES=$($DeviceCandidateSuite.IsPresent)",
   "-DVOXGLEAM_BUILD_LOCAL_REVIEW_TOOLS=$($DeviceCandidateSuite.IsPresent)",
   "-DVOXGLEAM_TEST_OWN_WIN_VST3_HOST=$($OwnStoppedPluginFixture.IsPresent)",
+  "-DVOXGLEAM_TEST_OUTPUT_CLOCK_MATRIX=$($OutputClockMatrix.IsPresent)",
   "-DVOXGLEAM_VALIDATE_WASAPI_MONITOR_LAB=$($DeviceCandidateSuite.IsPresent)") + $Generator)
 if ($WasapiSilentLink) {
   $Targets = @('ALL_BUILD','vg_wasapi_silent_link_smoke')
