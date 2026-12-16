@@ -791,7 +791,7 @@ public:
 
     void openLocalFile(const File& file) {
         if (file.hasFileExtension("vgproject")) restoreProject(file);
-        else load(file);
+        else openDry(file);
     }
 private:
     struct ProjectEdits {
@@ -806,7 +806,9 @@ private:
         File selection;
         ProjectEdits original;
         ProjectPhase phase{ProjectPhase::inspect};
+        bool replacingDry{};
         std::optional<project::Inspection> checked;
+        std::shared_ptr<Source> checkedDry;
     };
     using Switch=std::shared_ptr<ProjectSwitch>;
     enum class QuitPhase { review, chooseSave, saving };
@@ -821,6 +823,7 @@ private:
     std::function<void(std::function<void(int)>)> reviewForFixture;
     std::function<void(const Switch&)> saveForFixture;
 #endif
+    void openDry(const File& input);
     void load(const File& input,const File& demoFolder={});
     void createDemo(const File& folder);
     void startRun();
@@ -1114,7 +1117,7 @@ private:
                     self.statusText(tr("请选择与干声不同的环境声 WAV。")); return;
                 }
                 self.room=picked; self.invalidate(); self.statusText(tr("已添加环境声。"));
-            } else self.load(picked);
+            } else self.openDry(picked);
         });
     }
     void chooseProject(bool write, const Switch& thenOpen={}, const Quit& thenQuit={}) {
@@ -1753,6 +1756,21 @@ void Workbench::finishSwitch(const Switch& op, const String& message) {
     update();
 }
 
+void Workbench::openDry(const File& input) {
+    if (rackVisible || interactionsLocked()) return;
+    if (!wav(input)) { statusText(tr("请选择可读取的 WAV 文件。")); return; }
+    if (!source && dry==File() && activeProject.empty() && session==File()) {
+        load(input);
+        return;
+    }
+    auto op=std::make_shared<ProjectSwitch>();
+    op->selection=input;
+    op->original=projectEdits();
+    op->replacingDry=true;
+    projectSwitch=op;
+    inspectProject(op);
+}
+
 void Workbench::restoreProject(const File& file) {
     if (rackVisible || interactionsLocked()) return;
     if (!file.hasFileExtension("vgproject")) { statusText(tr("请选择 .vgproject 工程。")); return; }
@@ -1769,24 +1787,33 @@ void Workbench::inspectProject(const Switch& op) {
     const auto gen=++generation;
     const auto file=op->selection;
     const auto active=activeProject;
-    busy=true; statusText(tr("正在校验工程…")); update();
-    worker=std::jthread([safe=SafePointer<Workbench>(this),gen,op,file,active](std::stop_token token) {
+    const auto replacingDry=op->replacingDry;
+    busy=true; statusText(replacingDry ? tr("正在校验新干声…") : tr("正在校验工程…")); update();
+    worker=std::jthread([safe=SafePointer<Workbench>(this),gen,op,file,active,replacingDry](std::stop_token token) {
         std::optional<project::Inspection> checked;
+        std::shared_ptr<Source> checkedDry;
         String error;
         bool same=false;
         try {
-            checked=project::inspect(file,token);
-            same=project::sameManifestPath(active,checked->identity);
+            if (replacingDry) {
+                checkedDry=std::make_shared<Source>(scan(file,token));
+            } else {
+                checked=project::inspect(file,token);
+                same=project::sameManifestPath(active,checked->identity);
+            }
         } catch (const api::detail::Cancelled&) {}
-        catch (const std::exception& e) { error=tr("无法打开工程：")+String::fromUTF8(e.what()); }
-        MessageManager::callAsync([safe,gen,op,checked=std::move(checked),error,token,same]() mutable {
+        catch (const std::exception& e) {
+            error=(replacingDry ? tr("无法打开干声：") : tr("无法打开工程："))+String::fromUTF8(e.what());
+        }
+        MessageManager::callAsync([safe,gen,op,checked=std::move(checked),checkedDry,error,token,same]() mutable {
             if (!safe || safe->generation!=gen || !safe->owns(op,ProjectPhase::inspect)) return;
             safe->busy=false;
-            if (token.stop_requested() || !checked || error.isNotEmpty()) {
+            if (token.stop_requested() || (!checked && !checkedDry) || error.isNotEmpty()) {
 #if VOXGLEAM_DESKTOP_SMOKE
                 if (safe->proofProject) std::cerr << "PROJECT_OPEN_REFUSED" << std::endl;
 #endif
-                safe->finishSwitch(op,token.stop_requested()?tr("已取消打开工程。"):error);
+                safe->finishSwitch(op,token.stop_requested() ?
+                    (op->replacingDry ? tr("已取消打开干声。") : tr("已取消打开工程。")) : error);
                 return;
             }
             if (same) {
@@ -1804,9 +1831,10 @@ void Workbench::inspectProject(const Switch& op) {
                 return;
             }
             op->checked=std::move(checked);
+            op->checkedDry=std::move(checkedDry);
             const auto dirty=safe->projectDirty();
             const auto hasPreview=bool(safe->clipsReady) || safe->session!=File() || safe->diagnostics.isObject();
-            if (!dirty && !hasPreview) { safe->loadCheckedProject(op); return; }
+            if (!op->replacingDry && !dirty && !hasPreview) { safe->loadCheckedProject(op); return; }
             const auto offerSave=dirty && safe->canSaveProject();
             op->phase=ProjectPhase::review;
             safe->statusText(tr("等待确认切换。"));
@@ -1819,13 +1847,15 @@ void Workbench::inspectProject(const Switch& op) {
 #endif
             // Use explicit JUCE command IDs. The platform NativeMessageBox
             // fallback can map a dismissal to the last button on Linux.
-            auto review=std::make_unique<AlertWindow>(tr("切换工程？"),
+            auto review=std::make_unique<AlertWindow>(
+                op->replacingDry ? tr("替换干声？") : tr("切换工程？"),
                 dirty ? tr("当前工程有未保存更改。切换后不会保留当前盲听。")
                       : tr("切换后不会保留当前盲听。"),
                 MessageBoxIconType::WarningIcon,safe.getComponent());
             review->addButton(tr("取消"),0,KeyPress(KeyPress::escapeKey),KeyPress(KeyPress::returnKey));
-            review->addButton(tr("直接切换"),1);
-            if (offerSave) review->addButton(tr("保存副本再切换"),2);
+            review->addButton(op->replacingDry ? tr("直接替换") : tr("直接切换"),1);
+            if (offerSave)
+                review->addButton(op->replacingDry ? tr("保存副本再替换") : tr("保存副本再切换"),2);
             review.release()->enterModalState(true,ModalCallbackFunction::create(std::move(answer)),true);
         });
     });
@@ -1848,35 +1878,57 @@ void Workbench::chooseSwitch(const Switch& op, bool offerSave, int button) {
 }
 
 void Workbench::loadCheckedProject(const Switch& op) {
-    if (projectSwitch!=op || !op->checked || rackVisible || busy ||
+    if (!op || projectSwitch!=op || (!op->checked && !op->checkedDry) || rackVisible || busy ||
         (op->phase!=ProjectPhase::inspect && op->phase!=ProjectPhase::review && op->phase!=ProjectPhase::saving)) return;
     if (projectEdits()!=op->original || hasOpenDraft()) {
         finishSwitch(op,tr("当前工程已变化，未切换。")); return;
     }
     if (worker.joinable()) worker.join();
     const auto gen=++generation;
-    const auto expected=*op->checked;
+    const auto expected=op->checked;
+    const auto checkedDry=op->checkedDry;
     const auto file=op->selection;
     op->phase=ProjectPhase::load;
-    busy=true; statusText(tr("正在打开工程…")); update();
-    worker=std::jthread([safe=SafePointer<Workbench>(this),gen,op,file,expected](std::stop_token token) {
+    busy=true; statusText(checkedDry ? tr("正在确认新干声…") : tr("正在打开工程…")); update();
+    worker=std::jthread([safe=SafePointer<Workbench>(this),gen,op,file,expected,checkedDry](std::stop_token token) {
         std::shared_ptr<Source> opened;
         String message;
         try {
-            const auto now=project::inspect(file,token);
-            if (!project::sameInspection(now,expected)) throw project::Invalid("project changed while opening");
-            auto fresh=scan(now.files.dry,token);
-            project::validateAudio(now.manifest,now.files,fresh,token);
-            if (!project::sameInspection(project::inspect(file,token),now))
-                throw project::Invalid("project changed while reading the waveform");
-            opened=std::make_shared<Source>(std::move(fresh));
+            if (checkedDry) {
+                api::detail::checkpoint(token);
+                if (api::inspectWav(nativePath(file)).revision!=checkedDry->info.revision)
+                    throw project::Invalid("WAV changed while opening");
+                opened=checkedDry;
+            } else {
+                const auto now=project::inspect(file,token);
+                if (!project::sameInspection(now,*expected)) throw project::Invalid("project changed while opening");
+                auto fresh=scan(now.files.dry,token);
+                project::validateAudio(now.manifest,now.files,fresh,token);
+                if (!project::sameInspection(project::inspect(file,token),now))
+                    throw project::Invalid("project changed while reading the waveform");
+                opened=std::make_shared<Source>(std::move(fresh));
+            }
         } catch (const api::detail::Cancelled&) {}
-        catch (const std::exception& e) { message=tr("无法打开工程：")+String::fromUTF8(e.what()); }
+        catch (const std::exception& e) {
+            message=(checkedDry ? tr("无法打开干声：") : tr("无法打开工程："))+String::fromUTF8(e.what());
+        }
         MessageManager::callAsync([safe,gen,op,opened,message,token] {
             if (!safe || safe->generation!=gen || !safe->owns(op,ProjectPhase::load)) return;
             const auto apply=opened && !token.stop_requested() && !safe->hasOpenDraft() &&
                              safe->projectEdits()==op->original;
-            if (apply) {
+            if (apply && op->replacingDry) {
+                // Keep the old project and its preview until the replacement commits.
+                safe->invalidate();
+                safe->activeProject.clear();
+                safe->savedEdits.reset();
+                safe->dry=op->selection;
+                if (safe->room==safe->dry) safe->room=File();
+                safe->channel.setSelectedId(0,dontSendNotification);
+                safe->source=std::move(*opened);
+                safe->start=0;
+                safe->end=std::min<uint64_t>(safe->source->info.totalFrames,
+                                             safe->source->info.sampleRate*30ULL);
+            } else if (apply) {
                 const auto& next=*op->checked;
                 const auto& p=next.manifest;
                 // Preserve the current A/B and output until commit.
@@ -1894,7 +1946,9 @@ void Workbench::loadCheckedProject(const Switch& op) {
                 safe->activeProject=next.identity;
                 safe->savedEdits=safe->projectEdits();
             }
-            safe->finishSwitch(op,apply ? tr("工程已打开。") : token.stop_requested() ? tr("已取消打开工程。") :
+            safe->finishSwitch(op,apply ? (op->replacingDry ? tr("干声已替换。") : tr("工程已打开。")) :
+                               token.stop_requested() ?
+                                   (op->replacingDry ? tr("已取消打开干声。") : tr("已取消打开工程。")) :
                                message.isNotEmpty() ? message : tr("当前工程已变化，未切换。"));
 #if VOXGLEAM_DESKTOP_SMOKE
             if (safe->proofProject && apply)
