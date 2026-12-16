@@ -55,7 +55,7 @@ jobs:
           python3 -B scripts/release/stage_macos.py verify --stage "$q/stage" --meter-commit "$ms" --meter-sha256 "$msha" --source-commit "$src" > "$q/recheck.json"
           cmp "$q/receipt.json" "$q/recheck.json"
           python3 -B scripts/release/preflight.py --target macos27-arm64 --stage "$q/stage" --source-commit "$src" > "$q/preflight.json"
-          python3 -B scripts/release/archive_candidate.py --target macos27-arm64 --component desktop --stage "$q/stage" --receipt "$q/preflight.json" --write-zip-to "$q/archive"
+          python3 -B scripts/release/archive_candidate.py --target macos27-arm64 --component desktop --stage "$q/stage" --receipt "$q/receipt.json" --write-zip-to "$q/archive"
           candidate="$(find "$q/archive" -maxdepth 1 -type f -name '*.zip' -print)"
           [[ -f "$candidate" ]]
           unzip -tq "$candidate"
