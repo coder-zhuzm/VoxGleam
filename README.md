@@ -6,7 +6,7 @@
 
 [产品页源码](site/index.html) · [桌面使用指南](docs/desktop.zh-CN.md) · [构建与开发](docs/developer-guide.zh-CN.md) · [发布产品页](docs/publish-product-page.md)
 
-> **开发预览** · Windows x64 已在 CI 完成原生构建、窗口开关与合成音频测试；尚未提供安装包，声卡、Studio One 6 和 Routist R2 未实机验收。
+> **开发预览** · Windows x64 已在 CI 完成原生构建、窗口开关与合成音频测试；macOS 27 / Apple Silicon 已过 arm64 构建和工程重开。尚未提供安装包，声卡、Studio One 6 和 Routist R2 未实机验收。
 
 ## 工作方式
 
@@ -35,7 +35,7 @@ python3 examples/make_demo.py run-demo
 
 | 入口 | 已验证 | 尚未验证 |
 | --- | --- | --- |
-| 原生桌面 | Linux 窗口：选区、匿名候选、所选导出、本地工程重开；Windows CI：原生构建与窗口开关 | 实际设备播放、Windows 窗口内完整流程与原生文件选择器 |
+| 原生桌面 | Linux 实际窗口；Windows x64 原生构建、开关窗口和工程恢复；macOS 27 arm64 构建和工程恢复 | Windows/Mac 实际设备和原生文件选择器；Mac 机架界面 |
 | 离线处理 | 合成 WAV、44.1/48 kHz、等响与真峰值 | 真人录音的听感与偏好 |
 | 可选 VST3 | Linux 与 Windows x64：原生编译和隔离宿主 | Windows 插件原生窗口、Studio One 6、Routist R2 |
 
@@ -44,7 +44,7 @@ ctest --test-dir build --output-on-failure
 node --test tests/viewer/manifest.test.cjs
 ```
 
-[架构](docs/architecture.md) · [桌面验收](docs/acceptance/D2-project.md) · [Windows CI 验收](docs/acceptance/D3a-windows-cleanroom.md) · [VST3 验收](docs/acceptance/VG-05a.md) · [Windows 清单](docs/windows-smoke.zh-CN.md)
+[架构](docs/architecture.md) · [桌面验收](docs/acceptance/D2-project.md) · [macOS 验收](docs/acceptance/D3-macos27-arm64.md) · [Windows CI 验收](docs/acceptance/D3a-windows-cleanroom.md) · [VST3 验收](docs/acceptance/VG-05a.md) · [Windows 清单](docs/windows-smoke.zh-CN.md)
 
 报告问题时，请带上提交号、系统、采样率和可复现步骤。优先附合成样本，不提交私人录音、日志凭据或供应商依赖源码。
 

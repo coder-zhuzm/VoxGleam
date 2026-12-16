@@ -69,7 +69,7 @@ inline std::string report(const Wav& w,const std::string& id,const Result& a,boo
          <<",\"frameCount\":"<<r.frameCount<<",\"sourceFrames\":"<<source.totalFrames
          <<",\"sourceChannels\":"<<source.channels<<",\"channel\":"<<channel.value_or(0)
          <<",\"sourceFileBytes\":"<<source.revision.fileBytes
-         <<",\"sourceTimeTick\":\""<<source.revision.lastWrite.time_since_epoch().count()<<"\"}";
+         <<",\"sourceTimeTick\":\""<<fileTimeTick(source.revision.lastWrite)<<"\"}";
     }
     s<<",\"events\":[";
     for(size_t i=0;i<a.events.size();++i) {

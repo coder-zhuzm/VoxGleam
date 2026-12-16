@@ -15,3 +15,7 @@
 - **未实现**：实际麦克风、伴奏播放/监听、效果联动、录音、推流/虚拟声卡、真实占用检测和设备热插拔恢复。保持 Windows 和 macOS 后端各自验收。
 
 Linux UI smoke 测试构建开启 `VOXGLEAM_BUILD_DESKTOP=ON`、`VOXGLEAM_ENABLE_DESKTOP_SMOKE=ON`，从隔离 Xvfb 运行 `tests/desktop/rack_panel_smoke.py APP SYNTHETIC_WAV NEW_ARTIFACT_DIR`。正式构建默认关闭测试入口。
+
+## Windows 原生构建回归
+
+[MSVC x64 标准 runner](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49756959801)编译带原生机架页的桌面客户端成功。CTest 12/12；合成 CLI 试听、窗口打开/退出、工程重开与 11 类拒绝通过。此轮没有在 Windows 上用鼠标点按机架页签或连接声卡；实际机架交互的点击证据仍来自 Linux Xvfb。
