@@ -821,7 +821,7 @@ private:
     std::function<void(std::function<void(int)>)> reviewForFixture;
     std::function<void(const Switch&)> saveForFixture;
 #endif
-    void load(const File& input);
+    void load(const File& input,const File& demoFolder={});
     void createDemo(const File& folder);
     void startRun();
     void startExport(const File&);
@@ -934,7 +934,7 @@ private:
     void applyRackVisibility(bool next) {
         closeDraft();
         rackVisible = next;
-        if (next && demoPending) worker.request_stop();
+        if (next && (demoPending || demoLoading)) worker.request_stop();
         if (next) {
             // Keep source/range/choice and offline work, but stop any explicitly
             // opened Analysis output. The rack never inherits the endpoint.
@@ -1277,7 +1277,7 @@ private:
     std::optional<Choice> chosen;
     uint64_t start{}, end{}, generation{};
     size_t selected{}, pendingSeek{};
-    bool busy{}, revealed{}, rackVisible{}, demoPending{};
+    bool busy{}, revealed{}, rackVisible{}, demoPending{}, demoLoading{};
     Output output;
     std::jthread worker;
 };
@@ -1474,16 +1474,17 @@ void Workbench::createDemo(const File& folder) {
             MessageManager::callAsync([safe,gen,folder,created,token] {
                 if (!safe || !safe->demoPending || safe->generation!=gen) return;
                 safe->busy=safe->demoPending=false;
-                if (!safe->demoEmpty()) { safe->update(); return; }
                 // Read the live token: Cancel may arrive after this completion
                 // was queued. A just-published copy stays on disk but won't load.
-                if (token.stop_requested()) {
+                if (token.stop_requested() || safe->rackVisible) {
                     safe->statusText(created==File() ? tr("已取消生成。") : tr("已取消导入。已保存的示例未删除。"));
+                } else if (!safe->demoEmpty()) {
+                    safe->update();
+                    return;
                 } else if (!wav(created)) {
                     safe->statusText(tr("无法创建合成示例。请选择可写的文件夹。"));
                 } else {
-                    if (safe->parent==File()) safe->parent=folder;
-                    safe->load(created);
+                    safe->load(created,folder);
                     return;
                 }
                 safe->update();
@@ -1496,7 +1497,7 @@ void Workbench::createDemo(const File& folder) {
     }
 }
 
-void Workbench::load(const File& input) {
+void Workbench::load(const File& input,const File& demoFolder) {
     if (interactionsLocked() || rackVisible) return;
     if (!wav(input)) { statusText(tr("请选择可读取的 WAV 文件。")); return; }
     if (worker.joinable()) worker.join();
@@ -1504,21 +1505,27 @@ void Workbench::load(const File& input) {
     invalidate(); source.reset(); start = end = 0;
     dry = input; channel.setSelectedId(0, dontSendNotification); if (room == dry) room = File();
     const auto gen = ++generation;
+    demoLoading=demoFolder!=File();
     busy = true; statusText(tr("读取波形…")); update();
-    worker = std::jthread([safe = SafePointer<Workbench>(this), gen, input](std::stop_token token) {
+    worker = std::jthread([safe = SafePointer<Workbench>(this), gen, input, demoFolder](std::stop_token token) {
         auto result = std::make_shared<Source>();
         String error;
         try { *result = scan(input, token); }
         catch (const std::exception& e) { error = String::fromUTF8(e.what()); }
         const bool cancelled = token.stop_requested();
-        MessageManager::callAsync([safe, gen, result, error, cancelled] {
+        MessageManager::callAsync([safe, gen, result, error, cancelled, demoFolder, token] {
             if (!safe || safe->generation != gen) return;
-            safe->busy = false;
-            if (cancelled || error.isNotEmpty()) {
+            // Ordinary load keeps its previous behavior. Only a demo owns
+            // its route through this scan and consults cancellation at commit.
+            const bool isDemo=demoFolder!=File();
+            const bool discard=cancelled || (isDemo && (token.stop_requested() || safe->rackVisible));
+            safe->busy=safe->demoLoading=false;
+            if (discard || error.isNotEmpty()) {
                 safe->dry = File();
-                safe->statusText(cancelled ? tr("已取消打开。") : error);
+                safe->statusText(discard ? tr("已取消打开。") : error);
             } else {
                 safe->source = *result;
+                if (isDemo && safe->parent==File()) safe->parent=demoFolder;
                 safe->end = std::min<uint64_t>(result->info.totalFrames, result->info.sampleRate * 30ULL);
                 safe->statusText(tr("已打开。拖拉波形可调整选区。"));
             }
