@@ -22,7 +22,7 @@
 
 - Windows／Mac 可选设备页默认关闭，仅到只读枚举／原生构建；Windows WASAPI 耳返实验仅编译链接，未启动。关闭、拔线、耳返、R2、虚拟线及 Studio One 按[声卡验收单](acceptance/audio-lab-handoff.md)独立测试。
 - 四段 EQ、部分录音恢复及异率这批：[Mac 27 arm64 51/51](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49823457276)，Linux 51/51；[Windows Server 2022 原合批 49/50](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49826799031)，唯一失败的恢复项目修后[专项 1/1](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49831954121)。Windows 恢复内部 5 项通过、符号链接项因权限跳过；不是一次修后全量回归。Windows 10／11 桌面与实际驱动要单列；Mac Intel 和更早系统不在当前目标。
-- [发布预检](acceptance/D8-release-compatibility-manifest.md)只核对候选 ZIP 字节与 DMG 布局；未创建公开安装包、未签名、未公证、未放行分发或自动更新。[验收交接](acceptance/launch-checklist.zh-CN.md)列明实机和授权门槛；不要求现在接设备测试。本项目尚未选定公开发布许可证，[第三方依赖与许可](third-party.md)另列。
+- [发布预检](acceptance/D8-release-compatibility-manifest.md)只核对候选 ZIP 字节与 DMG 布局；未创建公开安装包、未签名、未公证、未放行分发或自动更新。[验收交接](acceptance/launch-checklist.zh-CN.md)列明实机和授权门槛；不要求现在接设备测试。自有源码与配套文档采用 [MIT](../LICENSE)，[第三方依赖与分发条件](third-party.md)另列。
 
 ## 维护入口
 

@@ -16,7 +16,7 @@
 | D6：录音、双路 | 监听／推流隔离、关闭耳返不影响另一路、PCM24 同步分轨、异钟、掉线和 44.1↔48 kHz 转换均有合成证据。转换只动外部输出副本，RAW／Dry／Wet／Mix 原采样率字节保留。普通真实路由仍拒绝异率。[合批证据](rack-foundations.md) | 实际话筒、双路监听、虚拟线、OBS、真实漂移和持续录制未验。真机验收时，RAW 必须是处理前的物理麦克风单声道，不能由对齐 Dry、伴奏或推流回路接管。 |
 | D6：中断恢复 | 维护者 CLI 默认不启用；仅对有检查点且 writer 已确认停止的选定目录，先只读核验，再另存统一 PCM24 前缀，标为部分恢复。[恢复工具](D6-interrupted-recording-recovery.md) | **D6 面向操作者的离线恢复引导正在验收**。不能恢复无检查点旧录音、进行中的 take 或保证断电恢复；不覆盖原件。 |
 | D7：本地建议 | 五秒试音特征、粘贴差异、明确应用／撤回、等响 A/B 有离线证据；确认后可「另存参数」为新 v1 JSON，仅白名单参数，不含音频、来源或输出增益，不覆盖、不自动应用。[另存参数](../verification/D7-save-accepted-offline-draft.md) | Windows／Mac 此增量只编译桌面和 JUCE 测试窗、实跑文件核心；交互证据来自 Linux。stdio MCP／loopback 的编译或合成验证不等于真实监听、令牌发放或工程写入；外部模型独立授权。 |
-| D8：平台与发布 | Windows x64、macOS 27 Apple Silicon 原生工作台有 CI 证据。Mac 可选 M4A／ADTS AAC-LC 实际解码合成音频，仅波形；AUv2 只构建／元数据。候选清单、ZIP 比对、DMG 只读布局和临时仓回滚均有软件验证。[Mac AAC](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49800124073/job/153429790635) · [发布清单](D8-release-compatibility-manifest.md) | 没有对外安装包、DMG、签名、公证或自动更新放行；项目公开发布许可尚未选定。Mac Intel ／更早系统后排；Windows Server 2022 CI 不代表 Win10／11 桌面兼容。 |
+| D8：平台与发布 | Windows x64、macOS 27 Apple Silicon 原生工作台有 CI 证据。Mac 可选 M4A／ADTS AAC-LC 实际解码合成音频，仅波形；AUv2 只构建／元数据。候选清单、ZIP 比对、DMG 只读布局和临时仓回滚均有软件验证。[Mac AAC](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49800124073/job/153429790635) · [发布清单](D8-release-compatibility-manifest.md) | 没有对外安装包、DMG、签名、公证或自动更新放行；自有源码与配套文档采用 [MIT](../../LICENSE)，不替代[依赖许可与分发核验](../third-party.md)。Mac Intel ／更早系统后排；Windows Server 2022 CI 不代表 Win10／11 桌面兼容。 |
 
 ## 真机准备
 
