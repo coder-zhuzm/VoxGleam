@@ -27,6 +27,8 @@
 #if defined(VG_OWN_VST3_MAC_FIXTURE)
 #include "tests/own_mac_vst3_host/build_guard.hpp"
 #include "own-mac-vst3-worker.hpp"
+#elif defined(VG_OWN_VST3_WIN_FIXTURE)
+#include "tests/own_win_vst3_host/factory_child.hpp"
 #endif
 
 // Lab-only executable; do not link it into the workbench. It accepts no
@@ -38,6 +40,10 @@ namespace sc=voxgleam::rack::scan;
 namespace fs=sc::fs;
 using namespace std::chrono_literals;
 constexpr auto expectedUid="ABCDEF019182FAEB56674C6D56673031";
+#if defined(VG_OWN_VST3_WIN_FIXTURE)
+namespace win=voxgleam::lab::win;
+static_assert(std::string_view(expectedUid)==win::uidText);
+#endif
 constexpr std::size_t maxState=1024*1024;
 
 struct Key {
@@ -65,6 +71,10 @@ Approval fixedApproval() {
         {fs::path(vgLabBuild::binaryRelative),fs::path("Contents/Info.plist")},
         {vgLabBuild::binarySha256,vgLabBuild::plistSha256},
         {*sc::wire::uid(expectedUid),vgLabBuild::binarySha256}};
+#elif defined(VG_OWN_VST3_WIN_FIXTURE)
+    return {fs::path(vgWinLabBuild::bundle),fs::path(vgWinLabBuild::scanner),
+        {fs::path(win::imageRelative),{}},{vgWinLabBuild::binarySha256,{}},
+        {*sc::wire::uid(expectedUid),vgWinLabBuild::binarySha256}};
 #else
     return {fs::path(vgLabBuild::bundle),fs::path(vgLabBuild::scanner),
         {fs::path(vgLabBuild::binaryRelative),fs::path("Contents/Resources/moduleinfo.json")},
@@ -83,6 +93,11 @@ bool approvedFiles(const Approval& a,const fs::path& path,const Key& expected) {
 #if defined(VG_OWN_VST3_MAC_FIXTURE)
     return a.sha256[0]==vgLabBuild::binarySha256 && a.sha256[1]==vgLabBuild::plistSha256 &&
         voxgleam::lab::mac::fixedBundle(path);
+#elif defined(VG_OWN_VST3_WIN_FIXTURE)
+    return a.bundle==fs::path(vgWinLabBuild::bundle) && a.scanner==fs::path(vgWinLabBuild::scanner) &&
+        a.sha256[0]==vgWinLabBuild::binarySha256 && a.sha256[1].empty() &&
+        a.relativeFiles[0]==fs::path(win::imageRelative) && a.relativeFiles[1].empty() &&
+        win::fixedBundle(path);
 #else
     const auto digest=[](const std::string& text) {
         return text.size()==64 && std::all_of(text.begin(),text.end(),[](char ch) {
@@ -122,6 +137,10 @@ bool ownMacHelper(const fs::path& candidate) {
 void actualFactoryReceipt(const Approval& a) {
     // Create no scanner process until exact fixture bytes are approved.
     expect(approvedFiles(a,a.bundle,a.key),"build receipt or package mismatch");
+#if defined(VG_OWN_VST3_WIN_FIXTURE)
+    expect(win::verifyOwnFactoryInChild(),"fixed Windows factory child refused the exact local UID or timed out");
+    expect(approvedFiles(a,a.bundle,a.key),"Windows package changed around the isolated factory query");
+#else
 #if defined(VG_OWN_VST3_MAC_FIXTURE)
     expect(ownMacHelper(a.scanner),"not this build's fixed factory-only helper");
 #endif
@@ -144,6 +163,7 @@ void actualFactoryReceipt(const Approval& a) {
         std::this_thread::sleep_for(4ms);
     } while (std::chrono::steady_clock::now()<deadline);
     throw std::runtime_error("scanner did not settle");
+#endif
 }
 
 // JUCE only exposes an integer UID on PluginDescription. This pinned JUCE
@@ -264,18 +284,30 @@ private:
 };
 
 struct Host {
-    explicit Host(Approval permit) : approval(std::move(permit)) {
+    explicit Host(Approval permit) : approval(std::move(permit))
+#if defined(VG_OWN_VST3_WIN_FIXTURE)
+        , pinnedPackage(approval.bundle)
+#endif
+    {
+#if defined(VG_OWN_VST3_WIN_FIXTURE)
+        expect(bool(pinnedPackage),"could not retain the verified Windows PE and package");
+#endif
         actualFactoryReceipt(approval);
-#if defined(VG_OWN_VST3_MAC_FIXTURE)
-        // This private bundle has no auto-generated module manifest. Avoid
-        // JUCE's findAllTypesForFile fallback (which may construct a component
-        // while discovering it in-process). The fixed helper already proved
-        // the only audio class, its full UID and the exact package bytes.
+#if defined(VG_OWN_VST3_MAC_FIXTURE) || defined(VG_OWN_VST3_WIN_FIXTURE)
+        // No auto-generated manifest. Avoid findAllTypesForFile, whose slow
+        // path can instantiate during discovery; the child has proved the
+        // single exact effect class without creating an instance. On Windows
+        // name the verified PE, not its directory (JUCE would scan that).
         description.name="VoxGleam";
         description.descriptiveName="VoxGleam";
         description.manufacturerName="VoxGleam";
         description.pluginFormatName="VST3";
+#if defined(VG_OWN_VST3_WIN_FIXTURE)
+        expect(juce::File(asString(pinnedPackage.binary())).existsAsFile(),"fixed PE unavailable");
+        description.fileOrIdentifier=asString(pinnedPackage.binary());
+#else
         description.fileOrIdentifier=asString(approval.bundle);
+#endif
         description.uniqueId=std::bit_cast<std::int32_t>(juceClassNumber(approval.key.uid));
         description.deprecatedUid=description.uniqueId;
         description.isInstrument=false;
@@ -293,19 +325,26 @@ struct Host {
     std::unique_ptr<Slot> add(const fs::path& module,const Key& key,unsigned rate,int block) {
         if (!approvedFiles(approval,module,key) || (rate!=44100 && rate!=48000) ||
             (block!=128 && block!=256)) return {};
+#if defined(VG_OWN_VST3_WIN_FIXTURE)
+        if (!pinnedPackage || !juce::File(description.fileOrIdentifier).existsAsFile()) return {};
+#endif
         juce::String reason;
         auto native=pluginFormat.createInstanceFromDescription(description,rate,block,reason);
         if (!native) return {};
-#if defined(VG_OWN_VST3_MAC_FIXTURE)
+#if defined(VG_OWN_VST3_MAC_FIXTURE) || defined(VG_OWN_VST3_WIN_FIXTURE)
         const auto returned=native->getPluginDescription();
         if (returned.name!=description.name || returned.pluginFormatName!="VST3" ||
-            returned.fileOrIdentifier!=description.fileOrIdentifier || returned.uniqueId!=description.uniqueId)
+            returned.fileOrIdentifier!=description.fileOrIdentifier || returned.uniqueId!=description.uniqueId ||
+            returned.isInstrument || returned.hasARAExtension)
             return {};
 #endif
         return std::make_unique<Slot>(std::move(native),key);
     }
 private:
     Approval approval;
+#if defined(VG_OWN_VST3_WIN_FIXTURE)
+    win::PackageLease pinnedPackage; // outlives JUCE handles/instances
+#endif
     juce::VST3PluginFormat pluginFormat;
     juce::PluginDescription description;
 };
@@ -825,6 +864,9 @@ void graphRegression(Host& host,const Approval& approved,unsigned rate,unsigned 
 
 int main(int argc,char**) try {
     expect(argc==1,"this developer fixture does not accept runtime plug-in paths");
+#if defined(VG_OWN_VST3_WIN_FIXTURE)
+    expect(win::restrictProcessLoader(),"native Windows x64 and the isolated DLL lookup policy are required");
+#endif
     const juce::ScopedJuceInitialiser_GUI juce;
     const auto receipt=fixedApproval();
 #if defined(VG_OWN_VST3_MAC_FIXTURE)
@@ -834,6 +876,12 @@ int main(int argc,char**) try {
     changedHelper[0]=changedHelper[0]=='0'?'1':'0';
     expect(!voxgleam::lab::mac::fixedFile(receipt.scanner,vgLabBuild::scannerBytes,changedHelper),
            "modified helper fingerprint was approved");
+#elif defined(VG_OWN_VST3_WIN_FIXTURE)
+    expect(win::fixedWorker(receipt.scanner,vgWinLabBuild::scannerSha256) &&
+           !win::fixedWorker(receipt.scanner.parent_path()/L"unbound-factory.exe",vgWinLabBuild::scannerSha256) &&
+           !win::fixedWorker(receipt.scanner,std::string(64,'0')) &&
+           !win::fixedBundle(receipt.bundle/win::imageRelative),
+           "wrong helper path/hash or a loose PE was approved");
 #endif
     expect(approvedFiles(receipt,receipt.bundle,receipt.key),"owned fixture doesn't match fixed receipt");
     auto alternate=receipt.key;
@@ -844,7 +892,12 @@ int main(int argc,char**) try {
     expect(!approvedFiles(receipt,receipt.bundle,alternate),"different binary fingerprint approved");
     auto mismatched=receipt;
     mismatched.sha256[1].assign(64,'0');
-    expect(!approvedFiles(mismatched,receipt.bundle,receipt.key),"bad module manifest approved");
+    expect(!approvedFiles(mismatched,receipt.bundle,receipt.key),"unexpected package metadata approved");
+#if defined(VG_OWN_VST3_WIN_FIXTURE)
+    mismatched=receipt;
+    mismatched.relativeFiles[0]=fs::path(L"Contents\\wrong-win\\VoxGleam.vst3");
+    expect(!approvedFiles(mismatched,receipt.bundle,receipt.key),"unexpected PE layout approved");
+#endif
     mismatched=receipt;
     mismatched.sha256[0].assign(64,'0');
     mismatched.key.binarySha256=mismatched.sha256[0];
