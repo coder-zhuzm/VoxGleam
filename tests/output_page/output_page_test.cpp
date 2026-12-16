@@ -6,7 +6,7 @@
 namespace p=voxgleam::routing::output_page;
 namespace r=voxgleam::routing;
 namespace x=r::external_sink;
-namespace rec=r::recording;
+namespace rec=voxgleam::recording;
 
 namespace {
 static_assert(!std::is_constructible_v<p::Controller<false>,p::FixtureOwner&,bool>);
