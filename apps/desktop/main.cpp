@@ -1,5 +1,12 @@
 #include "output.hpp"
 #include "scene_workspace.hpp"
+#include "mac_rack_workspace.hpp"
+#include "win_rack_workspace.hpp"
+#if (defined(__APPLE__) && VOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE) || (defined(_WIN32) && VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE)
+#define VOXGLEAM_HAS_DEVICE_WORKSPACE 1
+#else
+#define VOXGLEAM_HAS_DEVICE_WORKSPACE 0
+#endif
 #include "project.hpp"
 #include "suggestion_panel.hpp"
 #include "trial_feature_panel.hpp"
@@ -540,6 +547,13 @@ public:
         update();
         startTimerHz(15);
     }
+#if VOXGLEAM_HAS_DEVICE_WORKSPACE
+    void requestWorkbenchQuit() {
+        rackPanel.requestQuit([safe=SafePointer<Workbench>(this)] {
+            if (safe) juce::JUCEApplicationBase::quit();
+        });
+    }
+#endif
     ~Workbench() override {
         closeDraft();
         worker.request_stop();
@@ -681,6 +695,17 @@ private:
     }
     void showRack(bool next) {
         if (next == rackVisible || chooser) return;
+#if VOXGLEAM_HAS_DEVICE_WORKSPACE
+        if (!next) {
+            rackPanel.requestAnalysis([safe=SafePointer<Workbench>(this)] {
+                if (safe && safe->rackVisible) safe->applyRackVisibility(false);
+            });
+            return;
+        }
+#endif
+        applyRackVisibility(next);
+    }
+    void applyRackVisibility(bool next) {
         closeDraft();
         rackVisible = next;
         if (next) {
@@ -690,11 +715,18 @@ private:
             stopOutput();
             pendingSeek = cursor;
             devices.setSelectedId(0,dontSendNotification);
+#if VOXGLEAM_HAS_DEVICE_WORKSPACE
+            // The current Mac Analysis port cannot open output. Replace this
+            // with a positive close receipt before enabling a native Analysis port.
+            rackPanel.enteredRack(!output.opened());
+#endif
 #if VOXGLEAM_DESKTOP_SMOKE
             if (rackProofOccupied_) rackPanel.showOccupied();
 #endif
+#if !VOXGLEAM_HAS_DEVICE_WORKSPACE
         } else {
             rackPanel.leave();
+#endif
         }
         tab.setToggleState(!next,dontSendNotification);
         rackTab.setToggleState(next,dontSendNotification);
@@ -934,7 +966,13 @@ private:
     TextButton openProject{tr("打开工程")}, saveProject{tr("保存工程")}, rackTab{tr("机架")};
     // The visible recorder has no production lease and this build cannot
     // start either transport. Switch to requireOwners before binding them.
+#if defined(__APPLE__) && VOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE
+    MacRackWorkspace rackPanel;
+#elif defined(_WIN32) && VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE
+    WinRackWorkspace rackPanel;
+#else
     RackWithScenes rackPanel{rackScene::TransportBinding::noInAppTransportsInThisBuild};
+#endif
     TextButton suggestionButton{tr("离线建议")};
     std::unique_ptr<draftUI::Window> draftWindow_;
     std::uint64_t draftOwnerEpoch_{};
@@ -1357,6 +1395,12 @@ public:
         }
 #endif
         if (args.size() == 1) window->workbench().load(cwd.getChildFile(args[0]));
+    }
+    void systemRequestedQuit() override {
+#if VOXGLEAM_HAS_DEVICE_WORKSPACE
+        if (window) { window->workbench().requestWorkbenchQuit(); return; }
+#endif
+        JUCEApplication::systemRequestedQuit();
     }
     void shutdown() override { window.reset(); }
 private:
