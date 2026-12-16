@@ -27,6 +27,7 @@ jobs:
           git clone --branch 8.0.8 --depth 1 https://github.com/juce-framework/JUCE.git "$env:RUNNER_TEMP/vox-juce"
           if ($LASTEXITCODE -ne 0) { throw "JUCE clone failed" }
       - name: Native build and plugin controller tests
+        id: native
         run: |
           $build = "$env:RUNNER_TEMP/vox-vst3-build"
           ./scripts/build-vst3.ps1 -JuceDir "$env:RUNNER_TEMP/vox-juce" -BuildDir $build
@@ -34,7 +35,21 @@ jobs:
           $binary = "$bundle/Contents/x86_64-win/VoxGleam.vst3"
           if (!(Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Missing native bundle binary" }
           Get-FileHash -Algorithm SHA256 -LiteralPath $binary
-      - name: Load actual VST3 and test synthetic signals
+      - name: Validate full Windows bundle with pluginval
+        run: |
+          $zip = "$env:RUNNER_TEMP/vox-pluginval.zip"
+          Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip" -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne "c08e61ce3b96db41636f8ec7e76f4c7e2c13ebdac7fa1b5a1f52b4f32ec715ab") { throw "Unexpected pluginval hash" }
+          Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP/vox-pluginval"
+          $bundle = "$env:RUNNER_TEMP/vox-vst3-build/plugins/vst3/VoxGleamPlugin_artefacts/Release/VST3/VoxGleam.vst3"
+          $args = @('--strictness-level','5','--skip-gui-tests','--random-seed','12345','--validate-in-process','--validate',('"' + $bundle + '"'))
+          $proc = Start-Process -FilePath "$env:RUNNER_TEMP/vox-pluginval/pluginval.exe" -ArgumentList $args -Wait -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP/vg-pluginval-out.txt" -RedirectStandardError "$env:RUNNER_TEMP/vg-pluginval-err.txt"
+          $log = Get-Content -LiteralPath "$env:RUNNER_TEMP/vg-pluginval-out.txt" -Raw
+          Write-Host $log
+          Get-Content -LiteralPath "$env:RUNNER_TEMP/vg-pluginval-err.txt"
+          if ($proc.ExitCode -ne 0 -or $log -notmatch 'SUCCESS') { throw "pluginval did not validate the bundle" }
+      - name: Load inner Windows VST3 binary and test synthetic signals
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
         run: |
           python -c 'import sys,struct; assert sys.version_info[:2]==(3,12) and struct.calcsize("P")==8,sys.version'
           if ($LASTEXITCODE -ne 0) { throw "Expected CPython 3.12 x64" }
@@ -43,6 +58,6 @@ jobs:
           $py = "$env:RUNNER_TEMP/vox-vst3-host/Scripts/python.exe"
           & $py -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple --require-hashes --only-binary=:all: --no-deps -r .github/validation/windows-vst3-requirements.txt
           if ($LASTEXITCODE -ne 0) { throw "Pinned host dependencies failed" }
-          & $py ./tests/plugin/host_smoke.py "$env:RUNNER_TEMP/vox-vst3-build/plugins/vst3/VoxGleamPlugin_artefacts/Release/VST3/VoxGleam.vst3"
+          & $py ./tests/plugin/host_smoke.py "$env:RUNNER_TEMP/vox-vst3-build/plugins/vst3/VoxGleamPlugin_artefacts/Release/VST3/VoxGleam.vst3/Contents/x86_64-win/VoxGleam.vst3"
           if ($LASTEXITCODE -ne 0) { throw "VST3 host validation failed" }
 # No device access, app installation, artifact upload, cache, signing, or release.
