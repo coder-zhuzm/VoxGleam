@@ -17,6 +17,7 @@
 #error "The existing no-download/no-alias local-file constraints must be available."
 #endif
 
+#include <AudioToolbox/AudioCodec.h>
 #include <CommonCrypto/CommonDigest.h>
 
 #include <array>
@@ -229,7 +230,9 @@ struct Converter final {
     Converter& operator=(const Converter&)=delete;
     ~Converter() { if (ref) (void)::AudioConverterDispose(ref); }
 };
-constexpr AudioFormatFlags linearFlags=kAudioFormatFlagsNativeEndian|kAudioFormatFlagIsPacked|kAudioFormatFlagIsFloat;
+constexpr AudioFormatFlags linearFlags=static_cast<AudioFormatFlags>(kAudioFormatFlagsNativeEndian)
+    |static_cast<AudioFormatFlags>(kAudioFormatFlagIsPacked)
+    |static_cast<AudioFormatFlags>(kAudioFormatFlagIsFloat);
 
 AudioStreamBasicDescription inputDescription(const mp::Layout& layout) {
     AudioStreamBasicDescription input{};
