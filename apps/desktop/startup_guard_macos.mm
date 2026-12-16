@@ -134,9 +134,12 @@ std::optional<policy::Identity> taskIdentity(mach_port_t taskName) noexcept {
     mach_msg_type_number_t count=TASK_AUDIT_TOKEN_COUNT;
     if (::task_info(taskName,TASK_AUDIT_TOKEN,reinterpret_cast<task_info_t>(&token),&count)!=KERN_SUCCESS ||
         count!=TASK_AUDIT_TOKEN_COUNT) return {};
+    // au_asid_t is signed on the native SDK. Reject unknown or reserved IDs.
+    const auto session=audit_token_to_asid(token);
+    if (session<=0) return {};
     return policy::Identity{audit_token_to_pid(token),audit_token_to_pidversion(token),
                             audit_token_to_ruid(token),audit_token_to_euid(token),
-                            audit_token_to_auid(token),audit_token_to_asid(token)};
+                            audit_token_to_auid(token),static_cast<std::uint32_t>(session)};
 }
 std::optional<policy::Identity> peerIdentity(pid_t pid) noexcept {
     mach_port_name_t name=MACH_PORT_NULL;
