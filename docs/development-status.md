@@ -54,3 +54,8 @@
 
 - 独立头检查仅验证有限的 MPEG-1 Layer III 帧结构；只检查首帧的 Xing、Info、VBRI 标记，不能排除同格式拼接。可信的已打开文件长度和版本复查由调用方负责。不能当作音频内容、解码、播放或全文件完整性验证；没有可靠帧数时，完整帧边界截断可能与合法短文件无法区分。
 - Linux CTest 合批 3/3（帧结构、设备时序、建议快照），另验真实合成的 44.1 kHz 单声道 CBR 与 48 kHz 双声道 VBR；独立 AddressSanitizer／UBSan 通过（未启用泄漏检测）。五分钟用例共 12,505 次读取请求、50,180 B 请求量；MinGW x64 仅语法检查，不是原生测试。未在客户端开放 MP3，不改变验收包基线或网站功能。
+
+## 2026-12-17 · 一次性内部 Mac 客户端验收包
+
+- [原生验收构建](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49873719985/job/153707807428)固定使用 `ec56bf720aa6304f474286b54cef6cde38709f45`；macOS 27 Apple Silicon 的 `VoxGleam.app`、包内 `libebur128`、冻结源码／第三方声明及 ZIP 解包复验通过。Ogg Vorbis 在这个候选中仅用于波形预览，FLAC／MP3／VST3／AU 不包含。
+- 只交付未公开草稿，不是公开发布、Developer ID 签名、Apple 公证或真机安装验证。本轮未打 Windows，也没有安装、播放器、声卡、第三方宿主或自动更新验收。
