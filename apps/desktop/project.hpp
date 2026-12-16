@@ -49,6 +49,23 @@ inline String pathString(const fs::path& path) {
     return String::fromUTF8(path.generic_string().c_str());
 #endif
 }
+inline fs::path normalizedManifestPath(const File& selection) {
+    const auto path=nativePath(selection);
+    // Resolve directory aliases, but do not follow a symlink in the manifest
+    // name itself. read() retains the manifest's existing no-link checks.
+    return (fs::canonical(path.parent_path())/path.filename()).lexically_normal();
+}
+inline bool sameManifestPath(const fs::path& a,const fs::path& b) {
+    if (a.empty() || b.empty()) return false;
+    if (a==b) return true;
+    // On case-insensitive filesystems, two spellings can resolve to the same
+    // entry. Do not conflate different relative-source bases or files merely
+    // because their paths differ only by case.
+    if (!pathString(a.filename()).equalsIgnoreCase(pathString(b.filename()))) return false;
+    std::error_code error;
+    if (!fs::equivalent(a.parent_path(),b.parent_path(),error) || error) return false;
+    return fs::equivalent(a,b,error) && !error;
+}
 inline fs::path validRelative(const String& text) {
     if (text.isEmpty() || text.getNumBytesAsUTF8() > 2048 || text.containsAnyOf("\\:\"<>|?*") ||
         text.startsWithChar('/') || text.endsWithChar('/') || text.contains("//"))
@@ -207,6 +224,25 @@ inline void validateAudio(const Project& p,const Resolved& paths,const Source& s
             room.sampleRate!=s.info.sampleRate || room.totalFrames>uint64_t(room.sampleRate)*30)
             throw Invalid("room WAV changed or is incompatible");
     }
+}
+struct Inspection {
+    fs::path identity;
+    Project manifest;
+    Resolved files;
+};
+
+inline Inspection inspect(const File& file,const std::stop_token& stop) {
+    api::detail::checkpoint(stop);
+    const auto identity=normalizedManifestPath(file);
+    auto manifest=read(asFile(identity));
+    auto files=resolved(asFile(identity),manifest);
+    const auto dry=api::inspectWav(nativePath(files.dry));
+    validateAudio(manifest,files,Source{dry},stop);
+    return {identity,std::move(manifest),std::move(files)};
+}
+inline bool sameInspection(const Inspection& a,const Inspection& b) {
+    return sameManifestPath(a.identity,b.identity) && serialise(a.manifest)==serialise(b.manifest) &&
+           nativePath(a.files.dry)==nativePath(b.files.dry) && nativePath(a.files.room)==nativePath(b.files.room);
 }
 inline void save(const File& manifest, const Project& p,std::stop_token stop={}) {
     api::detail::checkpoint(stop);
