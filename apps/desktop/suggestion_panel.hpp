@@ -1,12 +1,15 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "core/recommend/suggestion.hpp"
+#include "core/use_case/suggestion_snapshot.hpp"
 #include <algorithm>
 #include <functional>
+#include <memory>
 #include <vector>
 
 namespace desktop {
 namespace localSuggestion = voxgleam::recommend::suggestion;
+namespace snapshots = voxgleam::app::suggestion_snapshot;
 
 // A workbench-owned Target, on the message thread, must outlive this panel.
 // Only construct for a real isolated offline draft. Do not derive "stopped"
@@ -125,13 +128,16 @@ public:
         configureButton(validate_,"suggest.validate",2,false);
         configureButton(apply_,"suggest.apply",4,true);
         configureButton(undo_,"suggest.undo",5,false);
+        configureButton(save_,"suggest.save",6,false);
+        save_.setTitle(tx("将已确认的离线草稿另外保存为新 JSON；不会覆盖"));
+        save_.onClick=[this]{ chooseSave(); };
         validate_.onClick=[this]{ validate(); };
         apply_.onClick=[this]{ apply(); };
         undo_.onClick=[this]{ undo(); };
         refreshTarget();
         if (available()) notice(tx("粘贴后校验；应用前不会写入。"));
     }
-    ~SuggestionPanel() override { table_.setModel(nullptr); }
+    ~SuggestionPanel() override { cancelSavePick(); table_.setModel(nullptr); }
 
     // Production binds the cheap owner check and an on-demand file revision
     // check. Isolated synthetic drafts may omit them; Review still checks
@@ -147,6 +153,7 @@ public:
                                  tx("手动粘贴 · 来源未核验"),juce::dontSendNotification);
     }
     void revokeReviewContext() {
+        cancelSavePick();
         setFeatureCopyObserved(false);
         if (preview_) clearPreview();
         updateButtons();
@@ -174,6 +181,7 @@ public:
     // Call when leaving this view to discard pending paste and preview. Undo
     // is project-scoped; destroy the panel when the draft context is replaced.
     void clearPaste() {
+        cancelSavePick();
         clearPreview();
         rejectedInsertion_=false;
         rejectedText_.clear();
@@ -183,6 +191,10 @@ public:
         updateButtons();
     }
     void focusPaste() { if (input_.isEnabled()) input_.grabKeyboardFocus(); }
+    void visibilityChanged() override {
+        if (!isShowing()) cancelSavePick();
+        updateButtons();
+    }
 
     void paint(juce::Graphics& g) override {
         g.fillAll(canvas);
@@ -220,7 +232,10 @@ public:
         count_.setBounds(caption.removeFromRight(106));
         inputLabel_.setBounds(caption);
         input_.setBounds(paste);
-        resultLabel_.setBounds(r.removeFromTop(26));
+        auto diffCaption=r.removeFromTop(26);
+        save_.setBounds(diffCaption.removeFromRight(94).reduced(0,1));
+        diffCaption.removeFromRight(5);
+        resultLabel_.setBounds(diffCaption);
         table_.setBounds(r);
         const auto units=(std::clamp)(r.getWidth()/4,60,144);
         table_.getHeader().setColumnWidth(2,units);
@@ -318,7 +333,78 @@ private:
         validate_.setEnabled(canStage && bytes>0 && !rejectedInsertion_);
         apply_.setEnabled(canStage && bool(preview_) && input_.getText()==reviewedText_);
         undo_.setEnabled(can && bool(applied_));
+        save_.setEnabled(canSave() && !savePick_);
     }
+
+    bool canSave() const {
+        // Saving never approves the currently unconfirmed preview. The
+        // visible diff must be the still-current, explicitly applied draft.
+        return isShowing() && !preview_ && inOwnerReview() && !sourceLocked_ &&
+               snapshots::isCurrent(target_,applied_);
+    }
+    void cancelSavePick() {
+        savePick_.reset(); // Disarm before disposing of a live dialog/callback.
+        saveChooser_.reset();
+    }
+    void chooseSave() {
+        if (savePick_ || !canSave() || !authorizeReviewAction(true)) return;
+        try {
+            auto shot=snapshots::AcceptedDraft::capture(target_,applied_);
+            if (!shot) { notice(tx("草稿无法另存"),true); return; }
+            savePick_=std::make_shared<const snapshots::AcceptedDraft>(std::move(*shot));
+            const auto fallback=juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                .getChildFile("VoxGleam-Draft-Parameters.json");
+            // Use the in-app JUCE picker on every OS; do not spawn an
+            // external chooser or use the clipboard/DAW to deliver a file.
+            saveChooser_=std::make_unique<juce::FileChooser>(
+                tx("另存草稿参数 · 新 JSON"),fallback,"*.json",false);
+            updateButtons();
+            saveChooser_->launchAsync(juce::FileBrowserComponent::saveMode |
+                                      juce::FileBrowserComponent::canSelectFiles,
+                [safe=SafePointer<SuggestionPanel>(this),shot=savePick_](const juce::FileChooser& finished) {
+                    if (!safe) return;
+                    const auto chosen=finished.getResult();
+                    juce::MessageManager::callAsync([safe,shot,chosen] {
+                        if (safe) safe->finishSave(shot,chosen);
+                    });
+                });
+        } catch (...) {
+            cancelSavePick();
+            notice(tx("未保存 · 无法打开文件选择器"),true);
+            updateButtons();
+        }
+    }
+    void finishSave(const std::shared_ptr<const snapshots::AcceptedDraft>& shot,const juce::File& chosen) {
+        if (!shot || shot!=savePick_) return; // A late old callback cannot commit or close a new dialog.
+        cancelSavePick();
+        if (!isShowing()) return;
+        if (chosen==juce::File()) {
+            notice(tx("已取消 · 未保存"));
+        } else if (!canSave() || !shot->current(target_,applied_) || !authorizeReviewAction(true)) {
+            notice(tx("干声或草稿已变化 · 未保存"),true);
+        } else {
+#if JUCE_WINDOWS
+            const std::filesystem::path path(chosen.getFullPathName().toWideCharPointer());
+#else
+            const std::filesystem::path path(chosen.getFullPathName().toRawUTF8());
+#endif
+            const auto outcome=snapshots::saveNew(path,*shot,[this,&shot] {
+                return canSave() && shot->current(target_,applied_) &&
+                       (!sourceStillCurrent_ || sourceStillCurrent_());
+            });
+            switch (outcome) {
+                case snapshots::Result::saved: notice(tx("已另存参数 · 不含音频")); break;
+                case snapshots::Result::alreadyExists: notice(tx("文件已存在 · 未覆盖"),true); break;
+                case snapshots::Result::invalidName: notice(tx("请选择新 .json 文件"),true); break;
+                case snapshots::Result::stale: notice(tx("干声或草稿已变化 · 未保存"),true); break;
+                case snapshots::Result::cancelled: notice(tx("已取消 · 未保存")); break;
+                default: notice(tx("未保存 · 请检查目录权限"),true); break;
+            }
+        }
+        updateButtons();
+        if (save_.isEnabled()) save_.grabKeyboardFocus();
+    }
+
     void validate() {
         if (!authorizeReviewAction(true)) return;
         if (rejectedInsertion_) { notice(tx("请先替换过大的粘贴内容"),true); return; }
@@ -437,7 +523,9 @@ private:
     std::vector<Row> rows_;
     PasteEditor input_;
     juce::Label title_,mode_,inputLabel_,count_,resultLabel_,status_;
-    ActionButton validate_{tx("校验")},apply_{tx("应用")},undo_{tx("撤回")};
+    ActionButton validate_{tx("校验")},apply_{tx("应用")},undo_{tx("撤回")},save_{tx("另存参数")};
+    std::shared_ptr<const snapshots::AcceptedDraft> savePick_;
+    std::unique_ptr<juce::FileChooser> saveChooser_;
     juce::TableListBox table_{"suggest-diff",this};
 };
 } // namespace desktop
