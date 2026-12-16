@@ -5,9 +5,13 @@ target_sources(VoxGleamDesktop PRIVATE main.cpp)
 target_compile_features(VoxGleamDesktop PRIVATE cxx_std_20)
 target_include_directories(VoxGleamDesktop PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
 option(VOXGLEAM_ENABLE_FLAC_BACKING_PREVIEW "Enable the bundled FLAC decoder for local backing waveform preview" OFF)
+option(VOXGLEAM_ENABLE_VORBIS_BACKING_PREVIEW "Enable bundled Ogg Vorbis waveform preview (no playback)" OFF)
 target_compile_definitions(VoxGleamDesktop PRIVATE
+  VOXGLEAM_ENABLE_VORBIS_BACKING_PREVIEW=$<BOOL:${VOXGLEAM_ENABLE_VORBIS_BACKING_PREVIEW}>
+  JUCE_USE_OGGVORBIS=$<BOOL:${VOXGLEAM_ENABLE_VORBIS_BACKING_PREVIEW}>
+  JUCE_USE_MP3AUDIOFORMAT=0
   JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_JACK=0 JUCE_DIRECTSOUND=0
-  JUCE_ASIO=0 JUCE_USE_FLAC=$<BOOL:${VOXGLEAM_ENABLE_FLAC_BACKING_PREVIEW}> JUCE_USE_OGGVORBIS=0)
+  JUCE_ASIO=0 JUCE_USE_FLAC=$<BOOL:${VOXGLEAM_ENABLE_FLAC_BACKING_PREVIEW}>)
 option(VOXGLEAM_ENABLE_DESKTOP_SMOKE "Enable automated GUI proof startup mode" OFF)
 set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS VOXGLEAM_DESKTOP_SMOKE=$<BOOL:${VOXGLEAM_ENABLE_DESKTOP_SMOKE}>)
 target_link_libraries(VoxGleamDesktop PRIVATE juce::juce_gui_basics
@@ -70,6 +74,21 @@ if(VOXGLEAM_BUILD_SUGGESTION_FIXTURE)
     target_compile_options(VGSuggestionSaveFixture PRIVATE /utf-8)
   endif()
   target_link_libraries(VGSuggestionSaveFixture PRIVATE juce::juce_gui_basics)
+endif()
+
+option(VOXGLEAM_BUILD_VORBIS_PREVIEW_FIXTURE "Build the file-only Ogg Vorbis verification target" OFF)
+if(VOXGLEAM_BUILD_VORBIS_PREVIEW_FIXTURE)
+  add_executable(vg_backing_vorbis "${PROJECT_SOURCE_DIR}/tests/desktop/backing_vorbis_fixture.cpp")
+  target_include_directories(vg_backing_vorbis PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+  target_compile_features(vg_backing_vorbis PRIVATE cxx_std_20)
+  target_compile_definitions(vg_backing_vorbis PRIVATE
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=0
+    JUCE_USE_OGGVORBIS=$<BOOL:${VOXGLEAM_ENABLE_VORBIS_BACKING_PREVIEW}>
+    VOXGLEAM_ENABLE_VORBIS_BACKING_PREVIEW=$<BOOL:${VOXGLEAM_ENABLE_VORBIS_BACKING_PREVIEW}>)
+  if(MSVC)
+    target_compile_options(vg_backing_vorbis PRIVATE /utf-8)
+  endif()
+  target_link_libraries(vg_backing_vorbis PRIVATE juce::juce_audio_formats ${CMAKE_DL_LIBS})
 endif()
 
 option(VOXGLEAM_BUILD_SCENE_RACK_FIXTURE "Build synthetic scene rack test window" OFF)

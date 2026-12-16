@@ -1,6 +1,7 @@
 #pragma once
 #ifdef _WIN32
 #include "win_monitor_lab_owner.hpp"
+#include "apps/desktop/device_timing_labels.hpp"
 #ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
 #include "win_monitor_lab_backing_pane.hpp"
 #endif
@@ -46,7 +47,7 @@ public:
         mode_.setTooltip(owner_.nativeAvailable()?t("检测到实验入口，开始仍须确认 Windows 麦克风权限"):
             t("未启用原生试听，或没有可信的 Windows 麦克风权限读取器"));
         buttons(refresh_, "刷新设备", "只列出当前端点，不会接通麦克风");
-        buttons(inspect_, "查格式", "只检查这对输入和输出的格式与周期");
+        buttons(inspect_, "查格式", "更新所选双端的共享格式与周期，不打开音频流");
         buttons(review_, "审阅试听", "核对设备、格式、耳机和麦克风同意");
         buttons(start_, "开始 6 秒试听", "最终确认本次使用所选耳机和麦克风");
         buttons(stop_, "取消 / 停止", "撤销本次试听并等待驱动关闭回执");
@@ -66,7 +67,8 @@ public:
             c->setMinimumHorizontalScale(.82f);
         }
         status_.setFont(juce::Font(juce::FontOptions(13.f,juce::Font::bold)));
-        footer_.setText(t("不录音、不推流，不会替换成系统默认设备。"),juce::dontSendNotification);
+        footer_.setText(device_timing::measuredUnknown(),juce::dontSendNotification);
+        footer_.setTooltip(t("不录音、不推流，不会替换成系统默认设备。"));
         for(auto* c:{&input_,&output_,&rate_,&period_,&channel_}) c->onChange=[this]{selectionChanged();};
         for(auto* c:{&headphones_,&mic_,&software_}) c->onClick=[this]{
             reviewExpires_={};
@@ -94,6 +96,7 @@ public:
         if(leaving_) return;
         leaving_=true;
         resetReview();
+        clearTiming();
 #ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
         backing_.leave();
 #endif
@@ -209,9 +212,29 @@ private:
         reviewed_=false; reviewExpires_={};
         for(auto* c:{&headphones_,&mic_,&software_}) c->setToggleState(false,juce::dontSendNotification);
     }
+    void clearTiming() {
+        timingPair_.reset();
+        inspectBegan_.reset();
+        drawTiming();
+    }
+    void drawTiming() {
+        using namespace device_timing;
+        const auto now=Clock::now();
+        const auto relevant=timingPair_ && timingRevision_==revision_ && !leaving_ && !quarantined_;
+        const auto stale=relevant && inspectBegan_ && expired(*inspectBegan_,now,metadataAge);
+        const auto draw=[&](juce::Label& label,const char* name,
+                            const voxgleam::rack::wasapi::EngineSnapshot* read) {
+            const auto value=read && relevant && verified_?
+                estimate({device_timing::Source::wasapiSharedPeriod,read->rate,read->frames,timingRevision_,inspectBegan_},
+                         revision_,now):std::nullopt;
+            const auto rejected=read && relevant && !verified_ && !stale && inspectBegan_ && now>=*inspectBegan_;
+            presentWindows(label,name,read?read->channels:0,value,stale,rejected?read->rate:0);
+        };
+        draw(inputEvidence_,"输入",timingPair_?&timingPair_->capture:nullptr);
+        draw(outputEvidence_,"输出",timingPair_?&timingPair_->playback:nullptr);
+    }
     void blankEvidence() {
-        inputEvidence_.setText(t("输入  ·  未核对"),juce::dontSendNotification);
-        outputEvidence_.setText(t("输出  ·  未核对"),juce::dontSendNotification);
+        clearTiming();
         clock_.setText(t("时钟  ·  未知"),juce::dontSendNotification);
         detail_.setText({},juce::dontSendNotification);
     }
@@ -281,8 +304,13 @@ private:
     void inspect() {
         if(!canAct() || !completeSelection()) return;
         newRevision(); resetEvidence();
+        const auto began=Clock::now();
         submit(Action::inspect);
-        if(busy_) setStatus(t("正在读取所选两端的共享格式…"));
+        if(busy_) {
+            // Bound age conservatively from dispatch, never from UI delivery.
+            inspectBegan_=began;
+            setStatus(t("正在读取所选两端的共享格式…"));
+        }
     }
     void review() {
         if(!canAct() || !verified_ || !owner_.nativeAvailable() || !canStartBacking() || !confirmations().all()) return;
@@ -305,6 +333,7 @@ private:
             backing_.auditionBegan();
 #endif
             resetReview(); verified_=false;
+            clearTiming();
             setStatus(t("正在核对权限和端点。时钟稳定前保持静音…"));
         }
         updateControls();
@@ -321,6 +350,7 @@ private:
 #endif
     void cancelCurrent() {
         resetReview(); verified_=false;
+        clearTiming();
         if(busy_) {
 #ifdef VOXGLEAM_WINDOWS_PAGE_HAS_BACKING
             if(*busy_==Action::audition) backing_.stopForRoute();
@@ -331,10 +361,6 @@ private:
         updateControls();
     }
 
-    static juce::String snapshot(const char* label,const voxgleam::rack::wasapi::EngineSnapshot& e) {
-        return t(label)+"  ·  "+juce::String(e.rate)+" Hz / "+juce::String(e.channels)+t(" 声道 / FP32 · 当前 ")+
-            juce::String(e.frames)+t(" 帧，默认 ")+juce::String(e.defaultFrames)+t(" 帧");
-    }
     static juce::String diagnosis(Status s) {
         switch(s) {
         case Status::clockUnverified: return t("精确格式匹配；仅凭相同周期和采样率不能确认共钟。");
@@ -411,13 +437,16 @@ private:
             return;
         }
         if(m.action==Action::inspect) {
-            if(m.inspection.pair) {
-                inputEvidence_.setText(snapshot("输入",m.inspection.pair->capture),juce::dontSendNotification);
-                outputEvidence_.setText(snapshot("输出",m.inspection.pair->playback),juce::dontSendNotification);
-            }
-            clock_.setText(t("时钟  ·  共钟未证实；实际试听先测异钟。"),juce::dontSendNotification);
             verified_=m.end==End::inspected && m.inspection.status==Status::clockUnverified &&
-                m.inspection.pair.has_value();
+                m.inspection.pair.has_value() && inspectBegan_.has_value();
+            if (m.end==End::inspected && m.inspection.pair && inspectBegan_) {
+                // A stable but rejected read can still explain a format
+                // mismatch. Only accepted period evidence gets milliseconds.
+                timingPair_=m.inspection.pair;
+                timingRevision_=m.revision;
+            } else clearTiming();
+            clock_.setText(verified_?t("时钟  ·  共钟未证实"):t("时钟  ·  未知"),juce::dontSendNotification);
+            drawTiming();
             if(m.end==End::noPair) setStatus(t("这对端点无法精确绑定。请核对两端选择。"),true);
             else if(m.end==End::cancelled) setStatus(t("已取消格式检查。"));
             else setStatus(diagnosis(m.inspection.status),!verified_);
@@ -463,6 +492,7 @@ private:
         backing_.tick();
 #endif
         if(auto m=owner_.take()) {apply(std::move(*m));updateControls();}
+        if(timingPair_) drawTiming(); // presentation expiry only
         if(reviewed_ && Clock::now()>=reviewExpires_) {
             reviewed_=false;
             setStatus(t("本次确认已过期。请重新审阅。"));
@@ -481,7 +511,9 @@ private:
     juce::Rectangle<int> selectionCard_,evidenceCard_,actionCard_;
     std::optional<Action> busy_;
     Clock::time_point reviewExpires_{};
-    std::uint64_t revision_{1};
+    std::optional<device_timing::Time> inspectBegan_;
+    std::optional<voxgleam::rack::wasapi::InspectedPair> timingPair_;
+    std::uint64_t revision_{1},timingRevision_{};
     bool verified_{},reviewed_{},leaving_{},quarantined_{},exhausted_{};
 };
 } // namespace desktop

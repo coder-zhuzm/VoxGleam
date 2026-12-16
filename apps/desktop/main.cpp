@@ -574,13 +574,7 @@ public:
         update();
         startTimerHz(15);
     }
-#if VOXGLEAM_HAS_DEVICE_WORKSPACE
-    void requestWorkbenchQuit() {
-        rackPanel.requestQuit([safe=SafePointer<Workbench>(this)] {
-            if (safe) juce::JUCEApplicationBase::quit();
-        });
-    }
-#endif
+    void requestWorkbenchQuit();
     ~Workbench() override {
         closeDraft();
         worker.request_stop();
@@ -686,6 +680,13 @@ private:
         std::optional<project::Inspection> checked;
     };
     using Switch=std::shared_ptr<ProjectSwitch>;
+    enum class QuitPhase { review, chooseSave, saving };
+    struct QuitAttempt {
+        const ProjectEdits edits;
+        const uint64_t generation;
+        QuitPhase phase{QuitPhase::review};
+    };
+    using Quit=std::shared_ptr<QuitAttempt>;
 #if defined(VOXGLEAM_PROJECT_OPEN_FIXTURE)
     friend struct ProjectOpenFixture;
     std::function<void(std::function<void(int)>)> reviewForFixture;
@@ -694,7 +695,22 @@ private:
     void load(const File& input);
     void startRun();
     void startExport(const File&);
-    bool saveProjectTo(const File&, const Switch& thenOpen={});
+    bool saveProjectTo(const File&, const Switch& thenOpen={}, const Quit& thenQuit={});
+    void completeWorkbenchQuit();
+    void answerQuit(const Quit&, int);
+    void finishQuit(const Quit&, const String&);
+    bool offlineQuitScope() const {
+        return !rackVisible && !rackPanel.armEnabled() &&
+               rackPanel.state()==voxgleam::rack::PanelState::disconnected &&
+               !output.opened() && !output.player.isPlaying();
+    }
+    bool ownsQuit(const Quit& attempt, QuitPhase phase) const {
+        return attempt && quitAttempt==attempt && attempt->phase==phase;
+    }
+    bool quitSaveSelectionCurrent(const Quit& attempt) const {
+        return ownsQuit(attempt,QuitPhase::chooseSave) && offlineQuitScope() && !hasOpenDraft() &&
+               generation==attempt->generation && projectEdits()==attempt->edits;
+    }
     void restoreProject(const File&);
     void inspectProject(const Switch&);
     void finishSwitch(const Switch&, const String&);
@@ -703,7 +719,7 @@ private:
     bool owns(const Switch& op, ProjectPhase phase) const {
         return op && projectSwitch==op && op->phase==phase && !rackVisible;
     }
-    bool interactionsLocked() const { return busy || chooser || projectSwitch; }
+    bool interactionsLocked() const { return busy || chooser || projectSwitch || quitAttempt; }
     String currentHistory() const {
         return chosen ? chosen->id : revealed ? "none" : previousChoice;
     }
@@ -770,7 +786,7 @@ private:
         }
     }
     void showRack(bool next) {
-        if (next == rackVisible || chooser || projectSwitch) return;
+        if (next == rackVisible || chooser || projectSwitch || quitAttempt) return;
 #if VOXGLEAM_HAS_DEVICE_WORKSPACE
         if (!next) {
             rackPanel.requestAnalysis([safe=SafePointer<Workbench>(this)] {
@@ -927,24 +943,29 @@ private:
             } else self.load(picked);
         });
     }
-    void chooseProject(bool write, const Switch& thenOpen={}) {
+    void chooseProject(bool write, const Switch& thenOpen={}, const Quit& thenQuit={}) {
         if (rackVisible || busy || chooser || (write && !canSaveProject()) ||
-            (thenOpen ? !owns(thenOpen,ProjectPhase::chooseSave) : bool(projectSwitch))) return;
+            (thenOpen ? !owns(thenOpen,ProjectPhase::chooseSave) : bool(projectSwitch)) ||
+            (thenQuit ? !write || thenOpen || !quitSaveSelectionCurrent(thenQuit)
+                      : bool(quitAttempt))) return;
         auto initial = write ? dry.getParentDirectory().getNonexistentChildFile("VoxGleam",".vgproject",false) :
                        dry != File() ? dry.getParentDirectory() : File();
         launchChooser(write ? tr("保存工程副本") : tr("打开工程"),initial,"*.vgproject",
                       (write ? FileBrowserComponent::saveMode : FileBrowserComponent::openMode)
                           | FileBrowserComponent::canSelectFiles, true,
-                      [write,thenOpen](Workbench& self, File picked) {
+                      [write,thenOpen,thenQuit](Workbench& self, File picked) {
             if (thenOpen && !self.owns(thenOpen,ProjectPhase::chooseSave)) return;
+            if (thenQuit && !self.ownsQuit(thenQuit,QuitPhase::chooseSave)) return;
             if (picked==File()) {
                 if (thenOpen) self.finishSwitch(thenOpen,tr("已取消切换。"));
+                if (thenQuit) self.finishQuit(thenQuit,tr("未选择保存位置，未退出。"));
                 return;
             }
             if (!write) { self.restoreProject(picked); return; }
             if (!picked.hasFileExtension("vgproject")) picked=picked.withFileExtension("vgproject");
-            if (!self.saveProjectTo(picked,thenOpen) && thenOpen)
-                self.finishSwitch(thenOpen,tr("当前工程未保存，未切换。"));
+            if (self.saveProjectTo(picked,thenOpen,thenQuit)) return;
+            if (thenOpen) self.finishSwitch(thenOpen,tr("当前工程未保存，未切换。"));
+            if (thenQuit) self.finishQuit(thenQuit,tr("当前工程未保存，未退出。"));
         });
     }
     void pickExport() {
@@ -1070,6 +1091,7 @@ private:
     std::uint64_t chooserEpoch{};
     bool projectChooser{};
     Switch projectSwitch;
+    Quit quitAttempt;
     fs::path activeProject;
     std::optional<ProjectEdits> savedEdits;
     var diagnostics;
@@ -1082,6 +1104,75 @@ private:
     Output output;
     std::jthread worker;
 };
+
+void Workbench::requestWorkbenchQuit() {
+    if (quitAttempt) return;
+    // Non-offline scopes keep the old quit delegation. This does not stop,
+    // inspect or synthesize a receipt for a native device, writer or stream.
+    if (!offlineQuitScope()) { completeWorkbenchQuit(); return; }
+    if (busy || chooser || projectSwitch) {
+        statusText(tr("文件操作尚未结束。处理完毕后请再次退出。"));
+        return;
+    }
+    if (hasOpenDraft()) {
+        // The .vgproject format cannot retain a D7 draft, and its window can
+        // own a separate chooser/render. Keep it and let that owner finish.
+        statusText(tr("请先在离线建议中另存参数或主动关闭草稿，再退出。"));
+        return;
+    }
+    if (!projectDirty()) { completeWorkbenchQuit(); return; }
+    const auto attempt=std::make_shared<QuitAttempt>(QuitAttempt{projectEdits(),generation});
+    quitAttempt=attempt;
+    update();
+    auto review=std::make_unique<AlertWindow>(tr("退出 VoxGleam？"),
+        tr("当前工程有未保存的更改。继续编辑、保存副本，或不保存退出。"),
+        MessageBoxIconType::WarningIcon,this);
+    review->addButton(tr("继续编辑"),0,KeyPress(KeyPress::escapeKey),KeyPress(KeyPress::returnKey));
+    review->addButton(tr("不保存并退出"),1);
+    if (canSaveProject()) review->addButton(tr("保存副本并退出"),2);
+    review.release()->enterModalState(true,ModalCallbackFunction::create(
+        [safe=SafePointer<Workbench>(this),attempt](int button) {
+            if (safe) safe->answerQuit(attempt,button);
+        }),true);
+}
+
+void Workbench::completeWorkbenchQuit() {
+#if VOXGLEAM_HAS_DEVICE_WORKSPACE
+    rackPanel.requestQuit([safe=SafePointer<Workbench>(this)] {
+        if (safe) juce::JUCEApplicationBase::quit();
+    });
+#else
+    juce::JUCEApplicationBase::quit();
+#endif
+}
+
+void Workbench::answerQuit(const Quit& attempt, int button) {
+    if (!ownsQuit(attempt,QuitPhase::review)) return;
+    if (button!=1 && button!=2) { finishQuit(attempt,tr("已取消退出。")); return; }
+    if (!offlineQuitScope() || busy || chooser || projectSwitch || hasOpenDraft() ||
+        generation!=attempt->generation || projectEdits()!=attempt->edits) {
+        finishQuit(attempt,tr("当前工作已变化，未退出。"));
+        return;
+    }
+    if (button==1) {
+        quitAttempt.reset();
+        completeWorkbenchQuit();
+        return;
+    }
+    if (!canSaveProject() || chooserEpoch==(std::numeric_limits<std::uint64_t>::max)()) {
+        finishQuit(attempt,tr("当前工程不能保存，未退出。"));
+        return;
+    }
+    attempt->phase=QuitPhase::chooseSave;
+    chooseProject(true,{},attempt);
+}
+
+void Workbench::finishQuit(const Quit& attempt, const String& message) {
+    if (!attempt || quitAttempt!=attempt) return;
+    quitAttempt.reset();
+    statusText(message);
+    update();
+}
 
 void Workbench::update() {
     const bool hasSource = source.has_value();
@@ -1333,10 +1424,12 @@ void Workbench::startExport(const File& destParent) {
     });
 }
 
-bool Workbench::saveProjectTo(const File& target, const Switch& thenOpen) {
+bool Workbench::saveProjectTo(const File& target, const Switch& thenOpen, const Quit& thenQuit) {
     if (busy || chooser || rackVisible || !canSaveProject() ||
         (thenOpen ? !owns(thenOpen,ProjectPhase::chooseSave) || projectEdits()!=thenOpen->original
-                  : bool(projectSwitch))) return false;
+                  : bool(projectSwitch)) ||
+        (thenQuit ? thenOpen || !quitSaveSelectionCurrent(thenQuit) : bool(quitAttempt)))
+        return false;
     if (worker.joinable()) worker.join();
     const auto saved=projectEdits();
     project::Project p;
@@ -1349,8 +1442,9 @@ bool Workbench::saveProjectTo(const File& target, const Switch& thenOpen) {
     const auto input=dry, ambience=room;
     const auto dryHeader=source->info;
     if (thenOpen) thenOpen->phase=ProjectPhase::saving;
+    if (thenQuit) thenQuit->phase=QuitPhase::saving;
     busy=true; statusText(tr("正在保存工程…")); update();
-    worker=std::jthread([safe=SafePointer<Workbench>(this),gen,input,ambience,target,dryHeader,saved,thenOpen,
+    worker=std::jthread([safe=SafePointer<Workbench>(this),gen,input,ambience,target,dryHeader,saved,thenOpen,thenQuit,
                          p=std::move(p)](std::stop_token token) mutable {
         String message;
         fs::path identity;
@@ -1375,9 +1469,10 @@ bool Workbench::saveProjectTo(const File& target, const Switch& thenOpen) {
         } catch (const std::exception& e) {
             message=tr("未保存：请用新文件名，并存于音频目录或其上级。") + " · " + String::fromUTF8(e.what());
         }
-        MessageManager::callAsync([safe,gen,message,ok,token,identity=std::move(identity),saved,thenOpen] {
+        MessageManager::callAsync([safe,gen,message,ok,token,identity=std::move(identity),saved,thenOpen,thenQuit] {
             if (!safe || safe->generation!=gen ||
-                (thenOpen && !safe->owns(thenOpen,ProjectPhase::saving))) return;
+                (thenOpen && !safe->owns(thenOpen,ProjectPhase::saving)) ||
+                (thenQuit && !safe->ownsQuit(thenQuit,QuitPhase::saving))) return;
             safe->busy=false;
             const auto current=safe->projectEdits()==saved;
             if (ok && current) {
@@ -1391,6 +1486,13 @@ bool Workbench::saveProjectTo(const File& target, const Switch& thenOpen) {
                 if (ok && current && !token.stop_requested() && !safe->hasOpenDraft())
                     safe->loadCheckedProject(thenOpen);
                 else safe->finishSwitch(thenOpen,message+" "+tr("未切换工程。"));
+            } else if (thenQuit) {
+                // project::save returned only after no-overwrite publication.
+                // Match this exact edit and still-offline owner before exit.
+                const auto ready=ok && current && !token.stop_requested() && safe->offlineQuitScope() &&
+                                 !safe->projectSwitch && !safe->chooser && !safe->hasOpenDraft();
+                safe->finishQuit(thenQuit,ready ? message : message+" "+tr("未退出。"));
+                if (ready) safe->completeWorkbenchQuit();
             } else {
                 safe->statusText(message);
                 safe->update();
@@ -1644,9 +1746,7 @@ public:
         if (args.size() == 1) window->workbench().openLocalFile(cwd.getChildFile(args[0]));
     }
     void systemRequestedQuit() override {
-#if VOXGLEAM_HAS_DEVICE_WORKSPACE
         if (window) { window->workbench().requestWorkbenchQuit(); return; }
-#endif
         JUCEApplication::systemRequestedQuit();
     }
     void shutdown() override { window.reset(); }

@@ -1,6 +1,7 @@
 #pragma once
 #include "core/rack/backing_preview.hpp"
 #include "apple_backing_preview.hpp"
+#include "backing_vorbis_preview.hpp"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <limits>
 #include <memory>
@@ -10,11 +11,15 @@ namespace voxgleam::desktop {
 // This adapter only produces waveform metadata for the file explicitly picked
 // in the workbench. It never grants the separate WAV-only playback lease.
 inline juce::String backingPickerPattern() {
+    juce::String pattern="*.wav;*.aif;*.aiff";
 #if JUCE_USE_FLAC
-    return appleAacPreviewAvailable ? "*.wav;*.aif;*.aiff;*.flac;*.m4a;*.aac" : "*.wav;*.aif;*.aiff;*.flac";
-#else
-    return appleAacPreviewAvailable ? "*.wav;*.aif;*.aiff;*.m4a;*.aac" : "*.wav;*.aif;*.aiff";
+    pattern+=";*.flac";
 #endif
+    if (appleAacPreviewAvailable) pattern+=";*.m4a;*.aac";
+#if defined(VOXGLEAM_ENABLE_VORBIS_BACKING_PREVIEW) && VOXGLEAM_ENABLE_VORBIS_BACKING_PREVIEW
+    pattern+=";*.ogg";
+#endif
+    return pattern;
 }
 
 inline rack::BackingPreview readDesktopBackingPreview(const std::filesystem::path& path,
@@ -32,7 +37,12 @@ inline rack::BackingPreview readDesktopBackingPreview(const std::filesystem::pat
 #else
     const bool flac=false;
 #endif
-    if (!aiff && !flac) throw dd::Invalid("unsupported backing preview format");
+#if defined(VOXGLEAM_ENABLE_VORBIS_BACKING_PREVIEW) && VOXGLEAM_ENABLE_VORBIS_BACKING_PREVIEW
+    const bool vorbis=ext==".ogg";
+#else
+    const bool vorbis=false;
+#endif
+    if (!aiff && !flac && !vorbis) throw dd::Invalid("unsupported backing preview format");
 
     // Reject UNC and device namespace paths before touching metadata, and
     // again after resolving the alias. There is no URL/network decoder.
@@ -60,6 +70,18 @@ inline rack::BackingPreview readDesktopBackingPreview(const std::filesystem::pat
 #endif
     auto stream=file.createInputStream();
     if (!stream || !stream->openedOk()) throw dd::Invalid("could not read backing file");
+    const auto unchanged=[&] {
+        dd::checkpoint(stop);
+        if (fs::canonical(path,error)!=resolved || error || initial!=dd::metadata(resolved))
+            throw dd::Invalid("backing source changed during preview");
+    };
+#if defined(VOXGLEAM_ENABLE_VORBIS_BACKING_PREVIEW) && VOXGLEAM_ENABLE_VORBIS_BACKING_PREVIEW
+    if (vorbis) {
+        auto preview=vorbis_preview_detail::read(path,initial,*stream,stop);
+        unchanged();
+        return preview;
+    }
+#endif
     std::unique_ptr<juce::AudioFormatReader> decoder;
     if (aiff) {
         juce::AiffAudioFormat format;
@@ -102,9 +124,7 @@ inline rack::BackingPreview readDesktopBackingPreview(const std::filesystem::pat
             include(preview.left[bin],l[i]); include(preview.right[bin],r[i]);
         }
     }
-    dd::checkpoint(stop);
-    if (fs::canonical(path,error)!=resolved || error || initial!=dd::metadata(resolved))
-        throw dd::Invalid("backing source changed during preview");
+    unchanged();
     return preview;
 }
 
