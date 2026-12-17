@@ -1,0 +1,48 @@
+name: Link Mac audition host without opening devices
+on:
+  push:
+    branches: [validation/mac-explicit-endpoints-host-safe-b]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        audition: ['OFF']
+    runs-on: xcode-27
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build and link only. No launch, device access, or publishing
+        shell: bash
+        env:
+          AUDITION: ${{ matrix.audition }}
+        run: |
+          set -euo pipefail
+          echo '9c82c0989c3f5309996898b4f9dd9fb5b92000f17c57e9a291be963fab86b1e6  apps/desktop/main.cpp' | shasum -a 256 -c -
+          test "$(uname -m)" = arm64
+          sw_vers -productVersion
+          xcrun --show-sdk-version
+          juce="$RUNNER_TEMP/JUCE"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          opts=("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON")
+          if [ "$AUDITION" = ON ]; then opts+=("-DVOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT=ON"); fi
+          cmake -S . -B build -G Ninja -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_BUILD_TYPE=Release -DVOXGLEAM_BUILD_DESKTOP=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce" "${opts[@]}"
+          grep -Fx "VOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT:BOOL=$AUDITION" build/CMakeCache.txt
+          grep -Fx 'VOXGLEAM_BUILD_MAC_LIVE_LAB:BOOL=OFF' build/CMakeCache.txt
+          grep -Fx 'VOXGLEAM_ENABLE_DESKTOP_SMOKE:BOOL=OFF' build/CMakeCache.txt
+          cmake --build build --target VoxGleamDesktop --parallel 3
+          app=$(find build -name VoxGleam.app -type d -print -quit)
+          test -n "$app"
+          file "$app/Contents/MacOS/VoxGleam"
+          nm -u "$app/Contents/MacOS/VoxGleam" > "$RUNNER_TEMP/symbols"
+          if [ "$AUDITION" = ON ]; then
+            grep '_AudioOutputUnitStart' "$RUNNER_TEMP/symbols"
+          else
+            ! grep '_AudioOutputUnitStart' "$RUNNER_TEMP/symbols" || exit 1
+          fi
+          if /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$app/Contents/Info.plist" 2>/dev/null; then exit 1; fi
