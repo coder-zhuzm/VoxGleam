@@ -1,0 +1,39 @@
+name: One-command Mac source build verification
+on:
+  push:
+    branches: [mac-local-build-ec56bf7-check]
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: github.repository == 'coder-zhuzm/VoxGleam' && !github.event.forced
+    runs-on: xcode-27
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Native Mac 27 build, verify local seal and normally open app
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/VoxGleam test home"
+          mkdir "$work"
+          /usr/bin/sw_vers
+          /usr/sbin/spctl --status | grep -Fx 'assessments enabled'
+          /bin/bash -n ops-review/macos-local-build/build-voxgleam-mac.sh
+          if HOME="$work" /bin/bash ops-review/macos-local-build/build-voxgleam-mac.sh --bad-option; then
+            echo 'Invalid argument accepted'
+            exit 1
+          fi
+          [[ -z "$(find "$work" -mindepth 1 -maxdepth 1 -print)" ]]
+          HOME="$work" /bin/bash ops-review/macos-local-build/build-voxgleam-mac.sh
+          actual="$(find "$work" -mindepth 2 -maxdepth 2 -type d -name VoxGleam.app -print)"
+          [[ -d "$actual" && -s "$actual/Contents/_CodeSignature/CodeResources" ]]
+          /usr/bin/codesign --verify --deep --strict --verbose=4 "$actual"
+          [[ "$(/usr/bin/xcrun lipo -archs "$actual/Contents/MacOS/VoxGleam")" == arm64 ]]
+          /usr/bin/xcrun otool -L "$actual/Contents/MacOS/VoxGleam"
+          /usr/bin/xcrun swiftc -swift-version 5 ops-review/macos-local-build/observe-opened-app.swift -o "$RUNNER_TEMP/observe-opened-app"
+          "$RUNNER_TEMP/observe-opened-app" "$actual"
+          /usr/sbin/spctl --status | grep -Fx 'assessments enabled'
+          echo 'PASS construction in a fresh path containing spaces, full local seal, real default-open window, normal quit. No artifacts or user hardware.'
