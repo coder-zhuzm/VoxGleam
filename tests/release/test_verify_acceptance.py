@@ -72,6 +72,21 @@ class VerifyAcceptance(unittest.TestCase):
         self.manifest.write_bytes(sums({p.name: p.read_bytes() for p in (self.binary, self.source, self.record)}))
         self.anchor = digest(self.manifest.read_bytes())
 
+    def replace_pe(self, name, new_bytes):
+        # Rebuild every integrity claim so the reader must inspect PE bytes,
+        # not rely on either the receipt or the independent checksum anchor.
+        with zipfile.ZipFile(self.binary) as original:
+            items = [(info, original.read(info)) for info in original.infolist()]
+        with zipfile.ZipFile(self.binary, "w") as updated:
+            for info, data in items:
+                updated.writestr(info, new_bytes if info.filename == name else data)
+        receipt = json.loads(self.record.read_bytes())
+        receipt["files"][name].update(size=len(new_bytes), sha256=digest(new_bytes))
+        self.record.write_text(json.dumps(receipt), encoding="utf-8")
+        self.proof = "\n".join([self.commit, digest(b"recipe"), *receipt["expectedDependencyCommits"].values(),
+                                *(x["sha256"] for x in receipt["files"].values())]).encode()
+        self.make_source()
+
     def verify(self, error=None, anchor=None):
         return self.builder.cli("verify_acceptance.py", "--target", self.target, "--assets", self.root,
                                 "--source-commit", self.commit, "--sums-sha256", anchor or self.anchor,
@@ -90,6 +105,34 @@ class VerifyAcceptance(unittest.TestCase):
     def test_windows_four_files_no_extract_no_launch(self):
         self.make()
         self.assert_read_only()
+        report = self.verify()
+        self.assertEqual(report["windowsStaticImportsAndDelayImports"], "checked")
+        self.assertEqual(report["externalVCRuntimePrerequisiteDLLs"], [])
+
+    def test_rehashed_exe_and_meter_reject_undeclared_normal_and_delayed_vc_imports(self):
+        self.make()
+        pe = fixture.win_fixture.staged_pe
+        members = {"VoxGleam.exe": "desktop", "ebur128.dll": "dll"}
+        for name, role in members.items():
+            for field in ("normal", "delayed"):
+                for dll in (b"MSVCP140_ATOMIC_WAIT.dll", b"VCRUNTIME140_1.dll"):
+                    with self.subTest(member=name, field=field, dll=dll):
+                        self.replace_pe(name, pe(role, **{field: dll}))
+                        self.verify("vc_runtime_prerequisite_not_declared:" + dll.decode().lower())
+            self.replace_pe(name, pe(role))
+        self.assert_read_only()
+
+    def test_falsely_portable_runtime_receipt_and_false_import_metadata(self):
+        self.make()
+        original = self.record.read_bytes()
+        receipt = json.loads(original)
+        receipt["dependencyPolicy"]["externalVCRuntimePrerequisiteDLLs"] = ["vcruntime140_1.dll"]
+        self.record.write_text(json.dumps(receipt), encoding="utf-8")
+        self.refresh()
+        self.verify("windows_portable_requires_no_external_vc_runtime")
+        self.record.write_bytes(original)
+        self.replace_pe("VoxGleam.exe", fixture.win_fixture.staged_pe("desktop", normal=b"USER32.DLL"))
+        self.verify("binary_receipt_mismatch")
 
     @unittest.skipUnless(os.name == "posix", "fixture creation needs POSIX bundle mode bits")
     def test_mac_and_lost_execute_permission(self):

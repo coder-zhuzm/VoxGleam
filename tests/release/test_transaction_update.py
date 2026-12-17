@@ -32,7 +32,7 @@ def put_json(path, data):
     path.write_text(json.dumps(data, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def staged_pe(role, marker=0):
+def staged_pe(role, marker=0, *, normal=b"KERNEL32.dll", delayed=None):
     """Extend D8's headers with section/import/export tables, not executable code."""
     image = bytearray(baseline.pe(role)).ljust(0x800, b"\0")
     pe_offset = struct.unpack_from("<I", image, 60)[0]
@@ -49,7 +49,14 @@ def staged_pe(role, marker=0):
     # One normal import + a zero terminator. The fixture has no entry point.
     struct.pack_into("<II", image, opt + 112 + 8, DATA_RVA, 40)
     struct.pack_into("<I", image, DATA_RAW + 12, DATA_RVA + 0x40)
-    image[DATA_RAW + 0x40:DATA_RAW + 0x4D] = b"KERNEL32.dll\0"
+    assert len(normal) < 0x40
+    image[DATA_RAW + 0x40:DATA_RAW + 0x40 + len(normal) + 1] = normal + b"\0"
+    if delayed:
+        at, name_at = 0x280, 0x2C0  # Away from the optional export table.
+        assert len(delayed) < 0x140
+        struct.pack_into("<II", image, opt + 112 + 13 * 8, DATA_RVA + at, 64)
+        struct.pack_into("<II", image, DATA_RAW + at, 1, DATA_RVA + name_at)
+        image[DATA_RAW + name_at:DATA_RAW + name_at + len(delayed) + 1] = delayed + b"\0"
     image[TEXT_RAW + 0x1FF] = marker
     if role == "dll":
         offsets = (0x80, 0xC0, 0xD0, 0xF0, 0x110, 0x140)

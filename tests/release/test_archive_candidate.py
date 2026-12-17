@@ -52,12 +52,22 @@ class ArchiveCandidate(unittest.TestCase):
         for doc in DOCS - {"VERSION.txt"}:
             (stage / doc).write_bytes(b"synthetic archive fixture, not a distribution grant\n")
         (stage / "VERSION.txt").write_bytes((baseline.VERSION + "\n").encode("ascii"))
-        receipt = self.temp / (component + ".json")
-        _, output = self.cli("stage_windows.py", "verify", "--package", component, "--stage", stage,
-                             "--source-commit", "c" * 40, "--program-sha256", digest(program.read_bytes()),
-                             "--meter-commit", win_fixture.METER_COMMIT, "--meter-sha256", digest(meter.read_bytes()))
-        receipt.write_text(output, encoding="utf-8")
-        return baseline.WIN, component, stage, receipt
+        source = baseline.WIN, component, stage, self.temp / (component + ".json")
+        self.write_windows_receipt(source)
+        return source
+
+    def write_windows_receipt(self, source, *, allow_vc=False, error=None):
+        _, component, stage, receipt = source
+        args = ["--package", component, "--stage", stage, "--source-commit", "c" * 40,
+                "--program-sha256", digest((stage / WIN_NAMES[component]).read_bytes()),
+                "--meter-commit", win_fixture.METER_COMMIT,
+                "--meter-sha256", digest((stage / win_fixture.METER).read_bytes())]
+        if allow_vc:
+            args.append("--allow-vc-runtime-prerequisite")
+        result, output = self.cli("stage_windows.py", "verify", *args, error=error)
+        if not error:
+            receipt.write_text(output, encoding="utf-8")
+        return result
 
     def mac(self):
         fixture = mac_fixture.Stage()
@@ -148,6 +158,31 @@ class ArchiveCandidate(unittest.TestCase):
                 new_source = (target, name, moved, receipt)
                 second_bytes = self.assert_zip(self.archive(new_source, output=second), new_source, second, modes)
                 self.assertEqual(first_bytes, second_bytes)
+
+    def test_external_runtime_diagnostic_receipt_cannot_make_standard_zip(self):
+        output = self.temp / "out"
+        output.mkdir()
+        for component, role, field, dll in (
+            ("desktop", "desktop", "normal", b"MSVCP140_ATOMIC_WAIT.dll"),
+            ("cli", "dll", "delayed", b"VCRUNTIME140_1.dll"),
+        ):
+            with self.subTest(component=component, role=role):
+                source = self.windows(component)
+                _, _, stage, receipt = source
+                binary = stage / (win_fixture.METER if role == "dll" else WIN_NAMES[component])
+                binary.write_bytes(win_fixture.staged_pe(role, **{field: dll}))
+                name = dll.decode().lower()
+                self.write_windows_receipt(source, error="vc_runtime_prerequisite_not_declared:" + name)
+                diagnostic = self.write_windows_receipt(source, allow_vc=True)
+                self.assertEqual(diagnostic["dependencyPolicy"]["externalVCRuntimePrerequisiteDLLs"], [name])
+                kept = receipt.read_bytes()
+                for destination in (None, output):
+                    self.archive(source, output=destination, error="windows_portable_requires_no_external_vc_runtime")
+                self.assertEqual(receipt.read_bytes(), kept)
+                diagnostic["dependencyPolicy"].update(externalVCRuntimePrerequisiteDLLs=[], portability="unchecked")
+                receipt.write_text(json.dumps(diagnostic), encoding="utf-8")
+                self.archive(source, output=output, error="vc_runtime_prerequisite_not_declared:" + name)
+                self.assertEqual(list(output.iterdir()), [])
 
     def test_fails_closed_on_changed_content_or_receipt(self):
         source = self.windows()

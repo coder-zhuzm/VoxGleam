@@ -1,4 +1,4 @@
-name: Verify Windows microphone permission SDK shape
+name: Verify Windows SDK and portable packaging
 on:
   push:
     branches:
@@ -6,14 +6,14 @@ on:
 permissions:
   contents: read
 jobs:
-  windows-permission-fixture:
+  native-windows-checks:
     runs-on: windows-2022
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Compile unevaluated SDK type checks and run synthetic coordinator
+      - name: Build unevaluated permission SDK type checks and run synthetic coordinator
         shell: pwsh
         run: |
           cmake -S tests/windows_mic_permission_fixture -B build/permission -A x64 -DVOXGLEAM_CHECK_WINRT_PERMISSION_TYPES=ON
@@ -21,4 +21,13 @@ jobs:
           cmake --build build/permission --config Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ctest --test-dir build/permission -C Release --output-on-failure
+          exit $LASTEXITCODE
+      - name: Run combined release checks through the Windows entry point
+        shell: pwsh
+        run: |
+          cmake -S . -B build/win-release -A x64 -DVOXGLEAM_TEST_OFFLINE=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/win-release --config Release --target vg_d5_generated_manifest_fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build/win-release -C Release -V -R '^vg_release_preflight$'
           exit $LASTEXITCODE
