@@ -80,7 +80,7 @@ public:
     // selected parent. Existing directories are never replaced. A recording
     // attempt on an unverified path does not arm capture or guess a fallback.
     [[nodiscard]] bool start(Id id,const std::filesystem::path& destination,
-                             const Observation& fresh) noexcept {
+                             const Observation& fresh,std::shared_ptr<RawTakeSink> rawOnlySink={}) noexcept {
         if(!id || id!=owner_ || phase(id)!=Phase::ready) return false;
         if(!exact(selected_,fresh)) {
             retire(id,fresh.existingSystemPermission?Phase::wrongInput:Phase::revoked);
@@ -95,7 +95,7 @@ public:
             const auto resolved=fs::canonical(root,error);
             if(error || resolved!=root || !fs::is_directory(resolved,error) || error) return false;
             writer_=std::make_unique<StemTake>(destination,
-                TakeConfig{selected_.rate,std::nullopt,{true,false,false,false},false});
+                TakeConfig{selected_.rate,std::nullopt,{true,false,false,false},false},std::move(rawOnlySink));
             auto before=word(id,Phase::ready);
             if(writer_->status()==TakeStatus::capturing &&
                gate_.compare_exchange_strong(before,word(id,Phase::capturing),std::memory_order_acq_rel)) return true;

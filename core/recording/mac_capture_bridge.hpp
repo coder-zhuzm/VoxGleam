@@ -3,6 +3,7 @@
 #include "core/recording/raw_capture_workflow.hpp"
 #include "core/rack/mac_endpoint_registry.hpp"
 #include <algorithm>
+#include <functional>
 #include <utility>
 
 namespace voxgleam::recording::mac_capture {
@@ -48,7 +49,13 @@ struct Backend {
         return supported(input)?InputStatus::selectable:InputStatus::format;
     }
     enum class Open { entered, notOpened, mayOwn };
-    struct Result { Id intent; raw_input::Finished take; };
+    struct Result {
+        Id intent;
+        raw_input::Finished take;
+#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+        std::shared_ptr<const native_raw_identity::Evidence> identity{};
+#endif
+    };
     virtual Open open(Id,const mac_raw::Selected&,const fs::path&) noexcept=0;
     virtual bool stop() noexcept=0;
     virtual void abort() noexcept=0;
@@ -98,6 +105,20 @@ public:
     }
     ui::View view() const { return workflow_.view(); }
     bool mayLeave() const noexcept { return !active_; }
+#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+    // Optional core handoff only, not a UI action. No fallback to a saved
+    // pathname or bypass of the Workbench's own unsaved-project protection.
+    [[nodiscard]] std::optional<Backend::Result> takeSavedIdentity(Id seen,bool pressed) {
+        if (!pressed || !visible_ || active_ || !savedIdentity_) return {};
+        const auto now=view();
+        if(now.stage!=ui::Stage::saved || now.version!=savedVersion_ || seen!=now.version ||
+           backend_->access()!=ui::Access::granted) {
+            savedIdentity_.reset();
+            return {};
+        }
+        return std::exchange(savedIdentity_,std::nullopt);
+    }
+#endif
     void appear() {
         if (active_ || !backend_) return;
         visible_=true;
@@ -105,6 +126,9 @@ public:
         observePermission();
     }
     void leave() {
+#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+        savedIdentity_.reset();
+#endif
         visible_=false;
         prompt_.reset(); promptId_=0;
         selected_={}; selectedRow_={}; catalog_={}; offered_.clear(); revision_=0;
@@ -185,6 +209,9 @@ public:
         auto retained=std::make_unique<Lease>(std::move(exclusiveTransport));
         const auto request=workflow_.record(seen,true,{selected_.input,true,true,true},{permissionRevision_,access_});
         if (!request) return false;
+#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+        savedIdentity_.reset();
+#endif
         active_=request->intent; destination_=std::move(pendingDestination); transport_=std::move(retained);
         const auto opened=backend_->open(active_,selected_,destination_);
         if (opened==Backend::Open::entered && (*transport_)->current() &&
@@ -210,6 +237,9 @@ public:
     void tick() {
         if (!backend_ || (!active_ && !visible_)) return;
         observePermission();
+#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+        if(savedIdentity_ && workflow_.view().version!=savedVersion_) savedIdentity_.reset();
+#endif
         if (!active_) return;
         if (!cancelling_ && !(*transport_)->current()) {
             revoke(workflow_.cancel(view().version,true));
@@ -278,14 +308,28 @@ private:
     }
     void settle() {
         if (!active_ || !backend_->drained()) return;
-        const auto result=backend_->result();
+        auto result=backend_->result();
         const auto finished=!cancelling_ && result && result->intent==active_ &&
             (*transport_)->current() && backend_->access()==ui::Access::granted &&
             exactSelection()?result->take:raw_input::Finished{};
         if (!workflow_.closed(active_,raw_input::Drain::closedAndDrained,finished,destination_)) return;
         active_=0; cancelling_=false; destination_.clear(); transport_.reset();
+#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+        savedIdentity_.reset();
+        const auto after=view();
+        if(after.stage==ui::Stage::saved && result && result->identity &&
+           finished.lease && result->identity->frames==finished.writer.frames &&
+           result->identity->rate==selected_.input.rate) {
+            savedVersion_=after.version;
+            savedIdentity_=std::move(result);
+        }
+#endif
     }
     std::unique_ptr<Backend> backend_;
+#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+    std::optional<Backend::Result> savedIdentity_;
+    Id savedVersion_{};
+#endif
     ui::Workflow workflow_;
     endpoints::Snapshot catalog_;
     std::vector<std::uint32_t> offered_;
@@ -300,6 +344,9 @@ private:
 };
 
 #if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
-[[nodiscard]] std::unique_ptr<Backend> makeNativeBackend();
+// Leave unset for the ordinary/default recording path. An opt-in provider
+// must only return an exact held directory from the current explicit chooser.
+using ReviewedPrivateFolderProvider=std::function<std::optional<native_raw_identity::FolderGrant>(const fs::path&)>;
+[[nodiscard]] std::unique_ptr<Backend> makeNativeBackend(ReviewedPrivateFolderProvider={});
 #endif
 }
