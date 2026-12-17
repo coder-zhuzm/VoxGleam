@@ -1,0 +1,38 @@
+name: Native build and device-free D4-D7 regression
+on:
+  push:
+    branches: [validation/rack-scene-take-draft-20261217]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2022, xcode-27]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build the native desktop and scoped software tests; never open devices
+        shell: bash
+        run: |
+          set -euo pipefail
+          juce="${RUNNER_TEMP}/vg-juce-four-lanes"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          native=()
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            native=(-G "Visual Studio 17 2022" -A x64)
+          else
+            test "$(uname -m)" = arm64
+            sw_vers
+            native=(-G Ninja -DCMAKE_OSX_ARCHITECTURES=arm64)
+          fi
+          cmake -S . -B native_build "${native[@]}" -DCMAKE_BUILD_TYPE=Release -DVOXGLEAM_BUILD_DESKTOP=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          cmake --build native_build --config Release --target VoxGleamDesktop vg_rack_scene vg_scene_catalog_review vg_four_band_eq vg_stem_take vg_take_graph vg_suggestion_draft --parallel 2
+      - name: Test only synthetic scenes, gate neighbors, take tracks and local suggestion semantics
+        shell: bash
+        run: ctest --test-dir native_build -C Release -R '^vg_(rack_scene|scene_catalog_review|four_band_eq|stem_take|take_graph|suggestion_draft)$' --no-tests=error --output-on-failure
