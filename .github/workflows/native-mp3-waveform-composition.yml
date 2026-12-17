@@ -1,7 +1,7 @@
 name: Mac isolated MP3 waveform composition
 on:
   push:
-    branches: [mac-mp3-preview-composition-validation]
+    branches: [mac-mp3-preview-composition-proof]
 permissions:
   contents: read
 jobs:
@@ -21,7 +21,7 @@ jobs:
           python3 -B tests/desktop/vg_apple_mp3_preview_runner.py --verify-fixtures
           c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I. -Icore/dsp/include tests/desktop/vg_mp3_waveform_wire_test.cpp -o "$RUNNER_TEMP/vg-mp3-wire"
           "$RUNNER_TEMP/vg-mp3-wire"
-      - name: Decode two sealed MP3s in owned child and verify cancel timeout and preservation
+      - name: Decode sealed MP3 in owned child and verify cancellation, timeout and preservation
         shell: bash
         run: |
           set -euo pipefail
