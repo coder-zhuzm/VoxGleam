@@ -221,6 +221,10 @@
 - [Linux JUCE 独立界面夹具](../tests/desktop/mp3_rack_panel_fixture/README.md)使用实际 RackPanel 画出真 WAV，并用模拟回包测试预览替换、取消、超时、过期选择和离开机架；不使用真实 MP3 解码、系统文件选择器或输出设备。两段测试相互独立，不能合称产品端到端验证。
 - 运行原生解码夹具：`python3 -B tests/desktop/vg_mac_mp3_preview_composition_runner.py`（Mac 27 arm64，需已安装 Xcode 工具，无参数）。默认桌面、导入类型、冻结试装包和播放路径均未改。尚无真实文件导入或系统沙箱验证。
 
+### 追加：原生解码和真实伴奏界面合测
+
+- [Apple Silicon／macOS 27.0.1 原生测试](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50037167497/job/154249707162)首次把固定 Apple MP3 解码子进程和实际 JUCE RackPanel 串在同一个独立夹具。合成双声道 MP3 替换预览并重新绘制；错误签名、取消、超时、过期选择和离开机架时保留已接受的波形，旧回执不回填。无原生文件选择器、播放或音频设备。仅开发回归，不加入正式客户端、默认构建或试装包。
+
 ## 2026-12-17 · 本地浏览器盲听的音轨核对
 
 - [本地试听](local-audition.md)在出现 A–D 按钮、播放器或揭晓入口前，逐轨核对现有 v1 清单的采样率、帧数和 WAV 文件头；任一轨损坏或长度不符就不加载整组。更换文件时会释放先前 URL，旧选择与旧播放回执不能回填当前页面。

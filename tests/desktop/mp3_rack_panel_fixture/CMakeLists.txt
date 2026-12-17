@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 # A separate developer project. The application never adds this directory.
-project(VoxGleamRackPreviewProof LANGUAGES C CXX)
+project(VoxGleamRackPreviewProof VERSION 0.1.0 LANGUAGES C CXX)
 if(APPLE)
   enable_language(OBJCXX)
 elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -20,3 +20,14 @@ target_compile_definitions(vg_mp3_rack_panel_fixture PRIVATE VOXGLEAM_DESKTOP_SM
   JUCE_USE_OGGVORBIS=0 JUCE_USE_MP3AUDIOFORMAT=0)
 target_include_directories(vg_mp3_rack_panel_fixture PRIVATE "${VG_ROOT}" "${VG_ROOT}/core/dsp/include")
 target_link_libraries(vg_mp3_rack_panel_fixture PRIVATE juce::juce_gui_basics juce::juce_audio_formats)
+option(VG_NATIVE_MP3_RACK_FIXTURE "Use the fixed synthetic native Apple worker in this fixture" OFF)
+if(VG_NATIVE_MP3_RACK_FIXTURE)
+  if(NOT APPLE)
+    message(FATAL_ERROR "Native MP3 rack proof requires Apple Silicon macOS 27")
+  endif()
+  target_sources(vg_mp3_rack_panel_fixture PRIVATE native_transport.cpp)
+  target_compile_definitions(vg_mp3_rack_panel_fixture PRIVATE VG_NATIVE_MP3_RACK_FIXTURE=1
+      VG_MAC_MP3_PROCESS_COMPOSITION=1 VOXGLEAM_ENABLE_APPLE_AAC_PREVIEW=1
+      VOXGLEAM_ENABLE_APPLE_MP3_WAVEFORM_CANDIDATE=1)
+  target_link_libraries(vg_mp3_rack_panel_fixture PRIVATE "-framework AudioToolbox")
+endif()
