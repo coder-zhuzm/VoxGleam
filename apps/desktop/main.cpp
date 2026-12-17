@@ -1,7 +1,5 @@
 #include "output.hpp"
-#if !JUCE_WINDOWS
 #include "anonymous_listen.hpp"
-#endif
 #if defined(VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD) && VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD
 #include "startup_guard_entry.hpp"
 #endif
