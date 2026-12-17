@@ -1,7 +1,7 @@
-name: Windows acceptance ZIP verification only
+name: Windows acceptance ZIP and local handoff-plan verification
 on:
   push:
-    branches: [windows-acceptance-verify-bd1e3a7]
+    branches: [windows-acceptance-plan-bd1e3a7]
 permissions:
   contents: read
 concurrency:
@@ -31,3 +31,13 @@ jobs:
           $ErrorActionPreference = 'Stop'
           python -B review/ops-review/windows-acceptance/build-windows-acceptance.py product
           if ($LASTEXITCODE -ne 0) { throw "Local acceptance failed" }
+      - name: Check the native files and recipe by an independent local read with no token
+        shell: pwsh
+        env:
+          VOX_HOST_CLASS: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -B review/ops-review/windows-acceptance/make-delivery-manifest.py
+          if ($LASTEXITCODE -ne 0) { throw "Local manifest unavailable" }
+          python -B review/ops-review/windows-acceptance/plan_only.py --source-checkout product
+          if ($LASTEXITCODE -ne 0) { throw "Read-only candidate plan rejected" }
