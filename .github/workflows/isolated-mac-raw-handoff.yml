@@ -50,3 +50,28 @@ jobs:
           d="$(mktemp -d)"
           c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I. tests/mac_analysis_snapshot_intake/snapshot_diagnostic.cpp -o "$d/diagnostic"
           "$d/diagnostic"
+  mac-transient-panel:
+    runs-on: xcode-27
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: juce-framework/JUCE
+          ref: d6181bde38d858c283c3b7bf699ce6340c050b5d
+          path: juce-pinned
+          persist-credentials: false
+      - name: Build isolated JUCE side panel and run its actual synthetic window
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers
+          test "$(uname -m)" = arm64
+          test "$(git -C juce-pinned rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cmake -S tests/desktop/mac_snapshot_analysis_panel_fixture -B build/snapshot-panel -DCMAKE_BUILD_TYPE=Release -DVOXGLEAM_JUCE_SOURCE="$PWD/juce-pinned"
+          cmake --build build/snapshot-panel --config Release --target VGSnapshotAnalysisPanelFixture --parallel 2
+          bin=$(find build/snapshot-panel -type f -path '*.app/Contents/MacOS/*' -perm -100 -print -quit)
+          test -n "$bin"
+          "$bin"
