@@ -1,0 +1,43 @@
+name: Verify current standard Windows x64 desktop (source only)
+on:
+  push:
+    branches: ['verify/windows-canonical-desktop-44c1df48-20261217']
+permissions:
+  contents: read
+jobs:
+  standard-desktop:
+    runs-on: windows-2022
+    timeout-minutes: 28
+    steps:
+      - name: Check out exact canonical application source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: '44c1df48c9db7672bcdeea24bb9e086effda3f41'
+          persist-credentials: false
+      - name: Compile standard Windows desktop and open only synthetic offline workbench
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pin = '44c1df48c9db7672bcdeea24bb9e086effda3f41'
+          $actual = (git rev-parse HEAD).Trim()
+          if ($actual -ne $pin) { throw 'Wrong canonical source' }
+          Write-Host "VERIFIED_CANONICAL_SOURCE=$actual"
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,OSArchitecture | Format-List
+          function Get-Pin($Url,$Path,$Commit) {
+            git init -q $Path
+            if ($LASTEXITCODE) { throw 'git init dependency' }
+            git -C $Path fetch -q --depth 1 $Url $Commit
+            if ($LASTEXITCODE) { throw 'git fetch dependency' }
+            git -C $Path checkout -q --detach FETCH_HEAD
+            if ($LASTEXITCODE -or (git -C $Path rev-parse HEAD).Trim() -ne $Commit) { throw 'dependency pin mismatch' }
+          }
+          $juce=Join-Path $env:RUNNER_TEMP 'vg-JUCE-pinned'
+          $meter=Join-Path $env:RUNNER_TEMP 'vg-ebur128-pinned'
+          Get-Pin https://github.com/juce-framework/JUCE.git $juce d6181bde38d858c283c3b7bf699ce6340c050b5d
+          Get-Pin https://github.com/jiixyj/libebur128.git $meter 67b33abe1558160ed76ada1322329b0e9e058b02
+          $out=Join-Path $env:RUNNER_TEMP 'vg-standard-desktop'
+          & ./scripts/windows-desktop-cleanroom.ps1 -Source $PWD.Path -Juce $juce -Ebur128 $meter -Scratch $out -Launch
+          if ($LASTEXITCODE) { throw 'cleanroom proof failed' }
+          $desktop=Join-Path $out 'build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.exe'
+          Get-AuthenticodeSignature -LiteralPath $desktop | Select-Object Status | Format-List
+          Write-Host 'Nothing uploaded; current desktop was built and tested on this Windows Server runner only.'
