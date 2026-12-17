@@ -3,6 +3,7 @@
 #include "core/rack/coreaudio_native.hpp"
 #include "core/rack/mac_device_owner.hpp"
 #include "apps/desktop/mac_backing_strip.hpp"
+#include "apps/desktop/mac_rack_refresh_selection.hpp"
 #include "apps/desktop/device_timing_labels.hpp"
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -228,6 +229,7 @@ private:
         View view;
         Id completed{},revision{},connectReview{},monitorReview{};
         Gate gate{Gate::unknown};
+        std::size_t restoredDevice{}; // applies only to replaceRows
         bool replaceRows{},readFailed{};
         std::optional<device_timing::Time> catalogRead,callbackCheck;
         MacBackingStrip::Workflow::View backing;
@@ -291,6 +293,8 @@ private:
                     switch (c.action) {
                         case Action::refresh: {
                             if (owner.view().mayStop) break;
+                            report.restoredDevice=0;
+                            const auto choice=mac_rack_device::RefreshSelection::capture(owner,c.revision,c.device,c.mic);
                             const auto rev=owner.beginRefresh();
                             const auto readBegan=device_timing::Clock::now();
                             catalog=voxgleam::rack::core_audio::readCatalog(stop);
@@ -309,6 +313,10 @@ private:
                                 names.push_back(std::move(name));
                                 report.rows.push_back({std::move(label),row.selectable});
                             }
+                            if (!report.readFailed)
+                                report.restoredDevice=choice.retainedOrdinal(owner,rev,report.rows.size());
+                            if (report.restoredDevice)
+                                report.gate=mac_rack_device::accessGate(catalog,names,report.restoredDevice,authorization);
                             break;
                         }
                         case Action::select:
@@ -362,13 +370,12 @@ private:
                     }
                 } else if (owner.view().mayStop) {
                     owner.service(now);
-                    report.callbackCheck=owner.view().actualFormatVerified?std::optional{now}:std::nullopt;
                 } else continue;
             } catch (...) {
                 media.cancel();
                 owner.disconnect();
                 report.connectReview=0; report.monitorReview=0;
-                report.gate=Gate::unknown; report.readFailed=true;
+                report.gate=Gate::unknown; report.readFailed=true; report.restoredDevice=0;
             }
             // A stop arriving during a control/native call revokes the
             // session before this command can report success to the shell.
@@ -380,7 +387,8 @@ private:
                 report.monitorReview=0;
             }
             report.view=owner.view();
-            if (!report.view.actualFormatVerified) report.callbackCheck.reset();
+            report.callbackCheck=report.view.actualFormatVerified && native?
+                native->callbackEvidenceNotBefore():std::nullopt;
             media.service(report.view.phase==Phase::monitorRequested?port:nullptr);
             report.backing=media.view();
             juce::MessageManager::callAsync([safe,event=report] { if (safe) safe->receive(event); });
@@ -402,8 +410,8 @@ private:
                 devices_.addItem(juce::String(key)+t("  ")+update.rows[i].label,key);
                 devices_.setItemEnabled(key,update.rows[i].selectable);
             }
-            devices_.setSelectedId(static_cast<int>(view_.displayedDevice),juce::dontSendNotification);
-            inputs_.setSelectedId(static_cast<int>(view_.physicalInput),juce::dontSendNotification);
+            devices_.setSelectedId(static_cast<int>(update.restoredDevice),juce::dontSendNotification);
+            inputs_.setSelectedId(update.restoredDevice?static_cast<int>(view_.physicalInput):0,juce::dontSendNotification);
         }
         if (pending_) { connectReview_=update.connectReview; monitorReview_=update.monitorReview; }
         pending_=false;

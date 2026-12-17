@@ -16,7 +16,7 @@ struct Hal final:DuplexHal {
     Snapshot read(const DuplexCandidate& d) noexcept override {
         ++reads;
         return {catalog(),{d,PhysicalTransport::physical,
-            {d.rate,d.frames,2,Layout::planarFloat32,true},
+            {d.rate,d.frames,inputChannels,Layout::planarFloat32,true},
             {d.rate,d.frames,2,Layout::planarFloat32,true},true,true,false,true,true}};
     }
     Acquisition watch(std::uint32_t id,std::shared_ptr<CycleReceiver> r) noexcept override {
@@ -36,6 +36,7 @@ struct Hal final:DuplexHal {
     std::shared_ptr<CycleReceiver> callback;
     std::uint32_t activeId{};
     unsigned reads{},watches{},starts{},closes{};
+    unsigned inputChannels{2};
     bool rejectStart{};
     CloseReceipt fakeClose{CloseReceipt::closedAndDrained};
 };
@@ -174,6 +175,35 @@ void directStopAndFault() {
     check(owner.view().phase==OwnerPhase::blocked && owner.view().notice==OwnerNotice::disconnected &&
           !hal.callback && hal.starts==2,"disconnect does not route to a default");
 }
+void changedWhileReviewing(bool stalled) {
+    Hal hal;
+    DuplexMonitor backend(hal);
+    MacDeviceOwner owner(&backend);
+    const auto revision=owner.beginRefresh();
+    check(owner.acceptCatalog(revision,Hal::catalog()) && owner.select(revision,1,2) &&
+          owner.confirmConnection(owner.reviewConnection({}),true,true,{}),"connect muted for final review");
+    auto callback=hal.callback;
+    Buffers block;
+    block.muted(*callback); block.muted(*callback);
+    owner.service({});
+    const auto ticket=owner.reviewMonitor({});
+    check(ticket && owner.view().phase==OwnerPhase::readyMuted,"monitor review after callback proof");
+
+    // Simulate change between periodic checks, without an event notification.
+    if (!stalled) hal.inputChannels=1; // the reviewed input 2 disappeared
+    const auto now=stalled?Time{}+DuplexMonitor::proofTimeout:Time{}+std::chrono::milliseconds(5);
+    hal.fakeClose=CloseReceipt::unknown;
+    check(!owner.confirmMonitor(ticket,true,now),stalled?"stalled callback must not arm":"missing input must not arm");
+    check(owner.view().phase==OwnerPhase::draining && !owner.view().actualFormatVerified &&
+          !owner.reviewMonitor(now) && !owner.reviewConnection(now),"unknown close keeps both reviews locked");
+    block.muted(*callback);
+    hal.fakeClose=CloseReceipt::closedAndDrained;
+    owner.service(now);
+    check(!hal.callback && owner.view().notice==OwnerNotice::routeChanged &&
+          owner.view().phase==OwnerPhase::blocked && !owner.confirmMonitor(ticket,true,now) &&
+          hal.starts==1,"stale confirmation cannot replay after drain");
+    block.muted(*callback);
+}
 void acquireFailure() {
     Hal hal;
     hal.rejectStart=true; hal.fakeClose=CloseReceipt::unknown;
@@ -195,6 +225,7 @@ void acquireFailure() {
 
 int main() try {
     unavailable(); happyAndRevoked(); directStopAndFault(); acquireFailure();
+    changedWhileReviewing(false); changedWhileReviewing(true);
     std::puts("PASS mac device owner via injected HAL: exact review, separate monitor, verified format, safe drain; no OS I/O");
     return 0;
 } catch(const std::exception& e) {

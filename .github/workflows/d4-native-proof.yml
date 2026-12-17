@@ -1,0 +1,33 @@
+name: D4 Mac callback evidence SDK validation
+on:
+  push:
+    branches: [d4-native-proof-validation]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build the independent SDK target and read-only Mac desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 && "$(sw_vers -productVersion)" == 27.* ]]
+          [[ "$(xcrun --sdk macosx --show-sdk-version)" == 27.* ]]
+          j="$RUNNER_TEMP/juce"
+          b="$RUNNER_TEMP/vox-build"
+          git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$j"
+          [[ "$(git -C "$j" rev-parse HEAD)" == d6181bde38d858c283c3b7bf699ce6340c050b5d ]]
+          cmake -S . -B "$b" -DBUILD_TESTING=ON -DVOXGLEAM_TEST_OFFLINE=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_VST3=OFF -DVOXGLEAM_VALIDATE_NATIVE_COREAUDIO=ON -DVOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE=ON -DVOXGLEAM_BUILD_MAC_LIVE_LAB=OFF "-DVOXGLEAM_JUCE_SOURCE_DIR=$j"
+          cmake --build "$b" --config Release --parallel 2 --target VoxGleamDesktop vg_coreaudio_native_link_smoke vg_mac_device_owner vg_coreaudio_duplex vg_coreaudio_hal_block vg_rack_stream_session vg_coreaudio_backing_integration vg_rack_mac_catalog vg_device_timing
+      - name: Run idle link smoke and the injected-HAL batch without devices
+        shell: bash
+        run: |
+          set -euo pipefail
+          b="$RUNNER_TEMP/vox-build"
+          "$b/vg_coreaudio_native_link_smoke"
+          ctest --test-dir "$b" --output-on-failure -R '^(vg_mac_device_owner|vg_coreaudio_duplex|vg_coreaudio_hal_block|vg_rack_stream_session|vg_coreaudio_backing_integration|vg_rack_mac_catalog|vg_device_timing)$'

@@ -138,6 +138,11 @@ public:
     }
     [[nodiscard]] bool confirmMonitor(Id review,bool userAccepted,Time now) noexcept {
         if (!consume(monitorReview_,review,now) || !userAccepted || !view().mayReviewMonitor) return false;
+        // UI commands can arrive before the next periodic service. Check the
+        // exact route and callback watchdog again before publishing audible
+        // controls; a stale live flag is not a fresh monitoring approval.
+        service(now);
+        if (!view().mayReviewMonitor) return false;
         CallbackControls controls;
         controls.mix.armed=true;
         if (!runtime_->publish(lease_,controls)) {
