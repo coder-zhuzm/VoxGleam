@@ -1,7 +1,7 @@
 name: One-command Mac source build verification
 on:
   push:
-    branches: [mac-local-build-ec56bf7-check]
+    branches: [mac-local-build-ebfc23b-check]
 permissions:
   contents: read
 jobs:
@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Native Mac 27 build, verify local seal and normally open app
+      - name: Exact pinned Mac 27 build, prior-file guards and ordinary launch
         shell: bash
         run: |
           set -euo pipefail
@@ -27,13 +27,30 @@ jobs:
             exit 1
           fi
           [[ -z "$(find "$work" -mindepth 1 -maxdepth 1 -print)" ]]
+          old="$work/Applications/VoxGleam.app/Contents/MacOS/VoxGleam"
+          old_local="$work/VoxGleam-local.prior/VoxGleam.app/Contents/MacOS/VoxGleam"
+          project="$work/Documents/Existing session.vgproject"
+          mkdir -p "$(dirname "$old")" "$(dirname "$old_local")" "$(dirname "$project")"
+          printf 'existing synthetic Applications copy\n' > "$old"
+          printf 'existing synthetic local build copy\n' > "$old_local"
+          printf '{"sentinel":"existing synthetic project"}\n' > "$project"
+          /usr/bin/shasum -a 256 "$old" "$old_local" "$project" > "$RUNNER_TEMP/vox-old.sha256"
           HOME="$work" /bin/bash ops-review/macos-local-build/build-voxgleam-mac.sh
-          actual="$(find "$work" -mindepth 2 -maxdepth 2 -type d -name VoxGleam.app -print)"
+          actual="$(find "$work" -mindepth 2 -maxdepth 2 -type d -name VoxGleam.app \
+            ! -path "$work/Applications/VoxGleam.app" ! -path "$work/VoxGleam-local.prior/VoxGleam.app" -print)"
+          [[ "$(basename "$actual")" == VoxGleam.app && "$(basename "$(dirname "$actual")")" == VoxGleam-local.* ]]
+          [[ "$(dirname "$(dirname "$actual")")" == "$work" ]]
+          [[ "$(/usr/bin/git -C "$(dirname "$actual")/source" rev-parse HEAD)" == ebfc23b9aa5d10cd718f30c8d5bd2569905c6228 ]]
+          [[ "$(/usr/bin/git -C "$(dirname "$actual")/JUCE" rev-parse HEAD)" == d6181bde38d858c283c3b7bf699ce6340c050b5d ]]
+          [[ "$(/usr/bin/git -C "$(dirname "$actual")/libebur128" rev-parse HEAD)" == 67b33abe1558160ed76ada1322329b0e9e058b02 ]]
+          /usr/bin/shasum -a 256 -c "$RUNNER_TEMP/vox-old.sha256"
           [[ -d "$actual" && -s "$actual/Contents/_CodeSignature/CodeResources" ]]
           /usr/bin/codesign --verify --deep --strict --verbose=4 "$actual"
           [[ "$(/usr/bin/xcrun lipo -archs "$actual/Contents/MacOS/VoxGleam")" == arm64 ]]
-          /usr/bin/xcrun otool -L "$actual/Contents/MacOS/VoxGleam"
+          /usr/bin/xcrun otool -L "$actual/Contents/MacOS/VoxGleam" | grep -F '@loader_path/../Frameworks/libebur128.1.dylib'
+          /usr/bin/xcrun lipo -verify_arch arm64 "$actual/Contents/Frameworks/libebur128.1.dylib"
           /usr/bin/xcrun swiftc -swift-version 5 ops-review/macos-local-build/observe-opened-app.swift -o "$RUNNER_TEMP/observe-opened-app"
           "$RUNNER_TEMP/observe-opened-app" "$actual"
+          /usr/bin/shasum -a 256 -c "$RUNNER_TEMP/vox-old.sha256"
           /usr/sbin/spctl --status | grep -Fx 'assessments enabled'
           echo 'PASS construction in a fresh path containing spaces, full local seal, real default-open window, normal quit. No artifacts or user hardware.'

@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 export LC_ALL=C
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
-src_pin=ec56bf720aa6304f474286b54cef6cde38709f45
+src_pin=ebfc23b9aa5d10cd718f30c8d5bd2569905c6228
 juce_pin=d6181bde38d858c283c3b7bf699ce6340c050b5d
 meter_pin=67b33abe1558160ed76ada1322329b0e9e058b02
 fail() { printf 'VoxGleam：%s\n' "$*" >&2; exit 1; }
