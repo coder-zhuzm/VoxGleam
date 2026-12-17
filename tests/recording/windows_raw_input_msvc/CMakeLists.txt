@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.22)
+# Test-only: compiles/links native verification; executable runs fake packets.
+project(VoxGleamWindowsRawInputProof LANGUAGES CXX)
+if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+  message(FATAL_ERROR "Use native MSVC x64 on Windows")
+endif()
+enable_testing()
+get_filename_component(VG_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+add_executable(vg_wasapi_raw_proof "${VG_ROOT}/tests/recording/wasapi_raw_input_fixture.cpp"
+    "${VG_ROOT}/core/recording/wasapi_raw_input_windows.cpp")
+target_compile_features(vg_wasapi_raw_proof PRIVATE cxx_std_20)
+target_include_directories(vg_wasapi_raw_proof PRIVATE "${VG_ROOT}")
+target_compile_definitions(vg_wasapi_raw_proof PRIVATE NOMINMAX _WIN32_WINNT=0x0A00)
+target_compile_options(vg_wasapi_raw_proof PRIVATE /utf-8 /permissive- /W4)
+target_link_libraries(vg_wasapi_raw_proof PRIVATE ole32 uuid)
+add_test(NAME vg_wasapi_raw_proof COMMAND vg_wasapi_raw_proof)

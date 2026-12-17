@@ -45,6 +45,7 @@ struct RegistryEndpoint {
 
 class EndpointCatalog;
 class EndpointChoice;
+class CaptureChoice;
 class MetadataBinding;
 class CatalogSession final {
     struct Epoch { std::atomic_bool valid{true}; };
@@ -68,6 +69,7 @@ private:
     friend class EndpointCatalog;
     friend class EndpointChoice;
     friend class MetadataBinding;
+    friend class CaptureChoice;
     std::shared_ptr<Epoch> epoch_=std::make_shared<Epoch>();
 };
 
@@ -99,12 +101,37 @@ public:
     }
 private:
     friend class EndpointCatalog;
-    EndpointPreviewRow(Flow flow,EndpointKind kind,std::wstring label,ContainerId container)
-        :flow_(flow),kind_(kind),label_(std::move(label)),container_(container) {}
+    EndpointPreviewRow(const RegistryEndpoint& r,std::wstring label,bool captureEligible)
+        :flow_(r.flow),kind_(r.kind),label_(std::move(label)),container_(r.container) {
+        if (captureEligible) { nativeCapture_=r.currentId; stableCapture_=r.stableId; }
+    }
     Flow flow_{};
     EndpointKind kind_{};
     std::wstring label_;
     ContainerId container_{};
+    std::wstring nativeCapture_,stableCapture_; // never shown, logged or saved
+};
+
+// A one-session identity witness; never grants microphone permission or
+// supplies audio. Revocation (including picker refresh and topology events)
+// empties even held copies. Exact current AND available stable ID are checked.
+class CaptureChoice {
+public:
+    [[nodiscard]] std::wstring_view captureIdForNativeCheck() const & noexcept {
+        return epoch_ && epoch_->valid.load()?std::wstring_view(native_):std::wstring_view{};
+    }
+    std::wstring_view captureIdForNativeCheck() const &&=delete;
+    [[nodiscard]] bool matchesNativeVerification(std::wstring_view id,
+                                                 std::wstring_view stable) const noexcept {
+        const auto expected=captureIdForNativeCheck();
+        return !expected.empty() && id==expected && stable==stable_;
+    }
+private:
+    friend class EndpointCatalog;
+    CaptureChoice(std::wstring id,std::wstring stable,std::shared_ptr<const CatalogSession::Epoch> epoch)
+        :native_(std::move(id)),stable_(std::move(stable)),epoch_(std::move(epoch)) {}
+    std::wstring native_,stable_;
+    std::shared_ptr<const CatalogSession::Epoch> epoch_;
 };
 
 class PairChoice {
@@ -183,7 +210,9 @@ public:
         for(const auto* r:previewRows) {
             auto label=labelFor(*r);
             label+=L"  ["+std::to_wstring(result.preview_.size()+1)+L"]";
-            result.preview_.push_back(EndpointPreviewRow(r->flow,r->kind,std::move(label),r->container));
+            const bool captureEligible=result.epoch_ && r->flow==Flow::capture && !r->malformedStableId &&
+                (r->stableId.empty() || (validId(r->stableId) && stableCounts.at(r->stableId)==1));
+            result.preview_.push_back(EndpointPreviewRow(*r,std::move(label),captureEligible));
         }
         for(const auto& [group,counts]:groups) {
             (void)group;
@@ -225,6 +254,22 @@ public:
         return activeScope()?std::span<const EndpointPreviewRow>(preview_):std::span<const EndpointPreviewRow>{};
     }
     std::span<const EndpointPreviewRow> previewRows() const &&=delete;
+
+    // Resolve the explicit input row from this session snapshot only. A
+    // caller passes the picker-selected ordinal with the exact snapshot;
+    // a number or name from an older snapshot is not a CaptureChoice.
+    [[nodiscard]] std::optional<CaptureChoice> chooseCapture(std::size_t oneBased) const {
+        if (!epoch_ || !activeScope() || !oneBased || oneBased>preview_.size()) return {};
+        const auto& row=preview_[oneBased-1];
+        if (row.nativeCapture_.empty() || row.flow_!=Flow::capture) return {};
+        return CaptureChoice(row.nativeCapture_,row.stableCapture_,epoch_);
+    }
+    [[nodiscard]] bool containsCapture(const CaptureChoice& choice) const noexcept {
+        if (!epoch_ || !activeScope() || choice.epoch_!=epoch_ || choice.captureIdForNativeCheck().empty()) return false;
+        return std::any_of(preview_.begin(),preview_.end(),[&](const auto& row) {
+            return row.flow_==Flow::capture && row.nativeCapture_==choice.native_ && row.stableCapture_==choice.stable_;
+        });
+    }
 
     [[nodiscard]] std::optional<PairChoice> choose(const EndpointChoice& capture,
                                                     const EndpointChoice& playback) const {
