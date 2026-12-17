@@ -1,0 +1,71 @@
+name: D5 file identity native proof
+on:
+  push:
+    branches: [loop-native-d5-file-id-7a584d7]
+permissions:
+  contents: read
+concurrency:
+  group: voxgleam-d5-file-identity-native
+  cancel-in-progress: false
+jobs:
+  mac:
+    if: github.repository == 'coder-zhuzm/VoxGleam' && !github.event.forced
+    runs-on: xcode-27
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Measure inert bundle files on a local Apple Silicon volume
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 && "$(sw_vers -productVersion)" == 27.* ]]
+          git rev-parse HEAD
+          clang++ -arch arm64 -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror \
+            -I. tests/rack/vst3_file_identity_test.cpp -o "$RUNNER_TEMP/vg-file-identity"
+          [[ "$(lipo -archs "$RUNNER_TEMP/vg-file-identity")" == arm64 ]]
+          "$RUNNER_TEMP/vg-file-identity"
+  windows:
+    if: github.repository == 'coder-zhuzm/VoxGleam' && !github.event.forced
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Measure inert bundle files on a fixed Windows x64 drive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function RunChecked($name, [string[]]$argsList) {
+            & $name @argsList
+            if ($LASTEXITCODE -ne 0) { throw "$name failed: $LASTEXITCODE" }
+          }
+          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
+            throw 'Expected a native Windows x64 runner'
+          }
+          RunChecked git @('rev-parse','HEAD')
+          $project = Join-Path $env:RUNNER_TEMP 'vox-file-identity-project'
+          $build = Join-Path $env:RUNNER_TEMP 'vox-file-identity-build'
+          New-Item -ItemType Directory -Path $project | Out-Null
+          @'
+          cmake_minimum_required(VERSION 3.20)
+          project(VoxGleamNativeFileIdentity LANGUAGES CXX)
+          add_executable(vg-file-identity "${VG_REPO}/tests/rack/vst3_file_identity_test.cpp")
+          target_include_directories(vg-file-identity PRIVATE "${VG_REPO}")
+          target_compile_features(vg-file-identity PRIVATE cxx_std_20)
+          target_compile_definitions(vg-file-identity PRIVATE _WIN32_WINNT=0x0A00)
+          target_compile_options(vg-file-identity PRIVATE /W4 /WX /utf-8)
+          '@ | Set-Content -LiteralPath (Join-Path $project 'CMakeLists.txt') -Encoding ascii
+          RunChecked cmake @('-S',$project,'-B',$build,'-G','Visual Studio 17 2022','-A','x64',"-DVG_REPO=$env:GITHUB_WORKSPACE")
+          RunChecked cmake @('--build',$build,'--config','Release','--target','vg-file-identity')
+          $test = Join-Path $build 'Release/vg-file-identity.exe'
+          RunChecked $test @()
+          $real = Join-Path $env:RUNNER_TEMP 'vox-file-identity-real'
+          $bundle = Join-Path $real 'VoxGleam.vst3/Contents/x86_64-win'
+          [System.IO.Directory]::CreateDirectory($bundle) | Out-Null
+          [System.IO.File]::WriteAllBytes((Join-Path $bundle 'VoxGleam.vst3'), [byte[]](97,98,99))
+          $junction = Join-Path $env:RUNNER_TEMP 'vox-file-identity-junction'
+          New-Item -ItemType Junction -Path $junction -Target $real | Out-Null
+          RunChecked $test @('--junction',$junction,$real)
