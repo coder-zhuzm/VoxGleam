@@ -211,3 +211,10 @@
 
 - [机架音频设备](acceptance/D4-direction-picker-workspace.md)新增长期默认关闭的 `VOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER`。用户可主动刷新后分别选择操作系统列出的输入和输出；不依赖 USB 专用声卡或输入输出同容器，但不会音频开流、申请麦克风权限、选用系统默认或把这套选择接给另一页。附带的旧 Windows 分析页 WASAPI 试听路径保持不变。
 - Linux 以注入目录验证两套真实 JUCE 控件。[Mac 27 Apple Silicon](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49970415919/job/154027015617)与 [Windows x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49970415919/job/154027016052)分别完成开启选项的原生桌面构建和合成注册表检查；未打开、录制或播放真实设备。两端下一阶段的明确输出和单路录音仍独立验证。不改变冻结试装包。
+
+## 2026-12-17 · Mac 分析试听、本地单麦写盘基础与建议快照
+
+- Apple Silicon 可选构建以 `VOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT=ON` 开启分析页的 Core Audio 输出，默认关闭。明确选择当前有效的输出后，按播放才建立输出；设备变化或关闭失败时，拒绝回落系统默认设备，阻止误切页。可和只读设备目录一起编译，但两套选择各有用途。不带麦克风用途声明，不是实时耳返。
+- [输入专用录音所有者](acceptance/D6-input-only-recording.md)无需任意输出或耳返即可把单个已选通道写为 mono PCM24；用合成信号实际写盘并逐样本比对。授权、设备、时间戳、回执失效都要拒绝发布。在未接平台入口与用户许可前，不表示普通客户端可从内建麦克风开始录音。
+- [本地只读建议工具](verification/D7-suggestion-review-cli.md)可比较显式传入的已保存草稿与下一份建议。只读输入文件流，报告明确不绑定当前工程、不应用、不启动模型、不自动加载任何工程。
+- 合批 Linux CTest **57/57**、浏览器逻辑 **9/9**；[Mac 27.0.1 Apple Silicon](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49971205329/job/154029632960)两项可选开关原生编译链接，[Windows x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49971205329/job/154029632673)方向选择器原生编译链接；各自 **2/2** 合成录音与 **32** 项离线建议 CLI 测试通过。Mac 监听输出在 Linux 以惰性 Workbench 和合成缓冲检验关闭、失败和迟到回调。未打开或录制麦克风、扬声器真机，未更新先前验收包或构建命令。
