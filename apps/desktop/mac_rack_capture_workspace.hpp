@@ -17,12 +17,12 @@ public:
 #if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP) && VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP
     RackCaptureWorkspace()
         :classic_(rackScene::TransportBinding::noInAppTransportsInThisBuild),
-         dirty_(&classicDirty),raw_() { setup(); }
+         dirty_(&classicDirty),raw_(/*offerSavedPathCopy=*/true) { setup(); }
 #endif
     RackCaptureWorkspace(RackPanel::Readers readers,Dirty dirty,std::unique_ptr<Backend> backend,
                          InspectFolder check,bool nativeDialogs=false)
         :classic_(rackScene::TransportBinding::noInAppTransportsInThisBuild,std::move(readers)),
-         dirty_(std::move(dirty)),raw_(std::move(backend),std::move(check),nativeDialogs) { setup(); }
+         dirty_(std::move(dirty)),raw_(std::move(backend),std::move(check),nativeDialogs,/*offerSavedPathCopy=*/true) { setup(); }
     ~RackCaptureWorkspace() override {stopTimer();}
 
     std::function<bool()> analysisReleased;

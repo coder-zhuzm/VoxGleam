@@ -9,7 +9,7 @@
 namespace desktop::raw_capture_panel {
 namespace capture=voxgleam::recording::capture_workflow;
 
-enum class Action { none, authorize, settings, chooseInput, chooseFolder, start, stop, cancel };
+enum class Action { none, authorize, settings, chooseInput, chooseFolder, start, stop, cancel, copySavedPath };
 struct Display {
     capture::View state;
     juce::String inputName; // presenter's name for the exact selected source
@@ -97,7 +97,8 @@ private:
 
 class RawCapturePanel final : public juce::Component {
 public:
-    explicit RawCapturePanel(std::weak_ptr<Port> port) : port_(std::move(port)) {
+    explicit RawCapturePanel(std::weak_ptr<Port> port,bool offerSavedPathCopy=false)
+        : port_(std::move(port)),offerSavedPathCopy_(offerSavedPathCopy) {
         setTitle(t("录制原始干声"));
         setFocusContainerType(FocusContainerType::keyboardFocusContainer);
         setOpaque(true);
@@ -120,6 +121,10 @@ public:
         button(transport_,"raw.record",5);
         button(cancel_,"raw.cancel",6);
         field(receipt_,"raw.saved-path",t("已保存的原始干声路径"),7);
+        if (offerSavedPathCopy_) {
+            button(copyPath_,"raw.copy-saved-path",8);
+            copyPath_.setTooltip(t("只复制已保存录音的本地路径，不会打开或播放录音。"));
+        }
         transport_.setColour(juce::TextButton::buttonColourId,juce::Colour::fromRGB(39,92,81));
         refresh();
     }
@@ -146,6 +151,10 @@ public:
         const auto finalPath=active && v.stage==saved?displayPath(v.publishedRaw):juce::String{};
         setField(receipt_,finalPath);
         receipt_.setVisible(finalPath.isNotEmpty());
+        if (offerSavedPathCopy_) {
+            copyPath_.setVisible(finalPath.isNotEmpty());
+            bind(copyPath_,active,v,Action::copySavedPath,t("复制录音路径"));
+        }
         content(status_,active?statusText(v,finalPath.isNotEmpty()):t("录音未接入"));
         status_.setColour(juce::Label::textColourId,
             active && (v.stage==failed || v.stage==aborting)?danger_:v.stage==saved && active?accent_:paper_);
@@ -180,7 +189,9 @@ public:
         transport_.setBounds(actions.removeFromRight(110).reduced(1,1));
         cancel_.setBounds(actions.removeFromRight(102).reduced(4,1));
         status_.setBounds(actions);
-        receipt_.setBounds(area.removeFromTop(39).reduced(0,5));
+        auto savedRow=area.removeFromTop(39).reduced(0,5);
+        if (offerSavedPathCopy_) copyPath_.setBounds(savedRow.removeFromRight(124).withTrimmedLeft(7));
+        receipt_.setBounds(savedRow);
     }
 
 private:
@@ -191,7 +202,7 @@ private:
     static inline const auto accent_=juce::Colour::fromRGB(172,232,199);
     static inline const auto danger_=juce::Colour::fromRGB(254,163,146);
     static juce::String t(const char* v) {return juce::String::fromUTF8(v);}
-    auto buttons() -> std::array<detail::Button*,5> {return {&authorization_,&source_,&location_,&transport_,&cancel_};}
+    auto buttons() -> std::array<detail::Button*,6> {return {&authorization_,&source_,&location_,&transport_,&cancel_,&copyPath_};}
 
     static bool allowed(const capture::View& v,Action a) noexcept {
         using P=capture::PermissionAction;
@@ -205,6 +216,7 @@ private:
             case Action::start: return v.mayStart;
             case Action::stop: return v.mayStop && v.stage==S::recording;
             case Action::cancel: return v.stage==S::opening || v.stage==S::recording || v.stage==S::stopping;
+            case Action::copySavedPath: return v.stage==S::saved && !v.publishedRaw.empty();
             default: return false;
         }
     }
@@ -214,6 +226,15 @@ private:
         if(!p) {refresh();return;}
         const auto present=p->snapshot().state;
         if(present.version!=i.revision || !allowed(present,i.action)) {refresh();return;}
+        if (i.action==Action::copySavedPath) {
+            // This is only the current writer receipt text, not authority to
+            // reopen the path or proof of the file currently at that location.
+            if (offerSavedPathCopy_) {
+                const auto path=displayPath(present.publishedRaw);
+                if (path.isNotEmpty()) juce::SystemClipboard::copyTextToClipboard(path);
+            }
+            return;
+        }
         const auto self=juce::Component::SafePointer<RawCapturePanel>(this);
         p->request(i.action,i.revision);
         if(self) self->refresh();
@@ -313,8 +334,9 @@ private:
     }
 
     std::weak_ptr<Port> port_;
+    const bool offerSavedPathCopy_;
     juce::Label title_,format_,permissionLabel_,inputLabel_,folderLabel_,permission_,input_,status_;
     juce::TextEditor folder_,receipt_;
-    detail::Button authorization_,source_,location_,transport_,cancel_;
+    detail::Button authorization_,source_,location_,transport_,cancel_,copyPath_;
 };
 } // namespace desktop::raw_capture_panel

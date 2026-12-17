@@ -105,16 +105,19 @@ inline std::optional<FolderIdentity> checkLocalFolder(const fs::path& path) noex
 class Workspace final : public gui::Component,private gui::Timer {
 public:
 #if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
-    Workspace():Workspace(voxgleam::recording::mac_capture::makeNativeBackend(),&checkLocalFolder) {}
+    explicit Workspace(bool offerSavedPathCopy=false)
+        : Workspace(voxgleam::recording::mac_capture::makeNativeBackend(),&checkLocalFolder,
+                    true,offerSavedPathCopy) {}
 #endif
-    Workspace(std::unique_ptr<Backend> backend,InspectFolder check,bool nativeDialogs=true)
+    Workspace(std::unique_ptr<Backend> backend,InspectFolder check,bool nativeDialogs=true,
+              bool offerSavedPathCopy=false)
         : inspectFolder_(std::move(check)),nativeDialogs_(nativeDialogs),
           host_(Host::create(std::make_shared<Bridge>(std::move(backend)),{
               [this](auto rows,auto complete){showInputs(rows,std::move(complete));},
               [this](auto complete){showFolder(std::move(complete));},
               {}, // Manual System Settings guidance only; never launch an external app.
               [this]{return acquire();}})),
-          panel_(host_) {
+          panel_(host_,offerSavedPathCopy) {
         addAndMakeVisible(panel_);
         addAndMakeVisible(notice_);
         notice_.setComponentID("raw.workspace-note");

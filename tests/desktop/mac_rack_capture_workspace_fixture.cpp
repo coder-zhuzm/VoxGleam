@@ -21,7 +21,11 @@ class ProbeBackend final : public mac::Backend {
     using Selected=voxgleam::recording::mac_raw::Selected;
 public:
     unsigned permissionReads{},requests{},lists{},starts{},aborts{};
-    bool granted{},held{},release{};
+    bool granted{},held{},release{},finishOnTick{},reportSuccess{};
+    mac::fs::path destination;
+    mac::Id intent{};
+    unsigned stops{};
+    std::optional<Result> completed;
     mac::ui::Access access() noexcept override {
         ++permissionReads;
         return granted?mac::ui::Access::granted:mac::ui::Access::notDetermined;
@@ -31,15 +35,25 @@ public:
         ++lists;return {true,{{"synthetic-only",42,"Built-in Mic",{2},{},mac::endpoints::Transport::builtIn,48000}}};
     }
     bool supported(const Selected& input) noexcept override {return input.input.input==42;}
-    Open open(mac::Id,const Selected& input,const mac::fs::path&) noexcept override {
+    Open open(mac::Id exact,const Selected& input,const mac::fs::path& target) noexcept override {
         if (input.input.input!=42 || input.input.monoChannel!=1) return Open::notOpened;
-        ++starts;held=true;return Open::entered;
+        ++starts;held=true;intent=exact;destination=target;return Open::entered;
     }
-    bool stop() noexcept override {return false;}
+    bool stop() noexcept override {++stops;return true;}
     void abort() noexcept override {++aborts;if(release) held=false;}
-    void service() noexcept override {}
+    void service() noexcept override {
+        if (!held || !finishOnTick) return;
+        using namespace voxgleam::recording;
+        raw_input::Finished receipt;
+        receipt.lease=intent;
+        receipt.completion=reportSuccess?raw_input::Phase::sealed:raw_input::Phase::writeFailed;
+        receipt.writer={reportSuccess?TakeStatus::published:TakeStatus::publishFailed,reportSuccess?256u:0u,{}};
+        receipt.firstFrame=100;
+        receipt.endFrame=reportSuccess?356:0;
+        completed=Result{intent,receipt};held=finishOnTick=false;
+    }
     bool drained() const noexcept override {return !held;}
-    std::optional<Result> result() noexcept override {return {};}
+    std::optional<Result> result() noexcept override {return std::exchange(completed,{});}
 
 };
 class Fixture final : public Component,private Timer {
@@ -59,6 +73,10 @@ public:
             return p==root_?std::optional{cap::FolderIdentity{1,3}}:std::nullopt;
         }) {
         check(mac::fs::is_empty(root_),"private empty folder required");
+        cap::Workspace standalone(std::make_unique<ProbeBackend>(),{});
+        check(!lookup<Button>(standalone,"raw.copy-saved-path"),"standalone mounted combined-only control");
+        // This fixture runs in a private display. Never use the user's clipboard.
+        SystemClipboard::copyTextToClipboard(sentinel_);
         addAndMakeVisible(workspace_);
         workspace_.analysisReleased=[this]{return outputClosed_;};
         workspace_.onBlocked=[this](const auto& text){blocked_=text;};
@@ -77,6 +95,9 @@ private:
         check(b!=nullptr,"missing button");return *b;
     }
     bool enabled(const char* id) {auto& b=button(id);return b.isShowing() && b.isEnabled();}
+    bool copyReady() {return enabled("raw.copy-saved-path");}
+    String savedPath() {return lookup<TextEditor>(workspace_,"raw.saved-path")->getText();}
+    const String sentinel_="Clipboard unchanged · synthetic fixture";
     void click(const char* id) {check(enabled(id),"inactive click");button(id).onClick();}
     void rawClick(const char* id) {
         auto* access=button(id).getAccessibilityHandler();
@@ -225,8 +246,81 @@ private:
                 workspace_.requestQuit([this]{++quit_;});
                 check(!quit_ && blocked_.contains(cap::t("场景备份")),"unbacked Rack edits accepted Quit");
                 check(workspace_.enteredRack(true) && threshold->getValue()==value_,"round trip lost saved rack settings");
+                check(!copyReady() && savedPath().isEmpty() &&
+                      SystemClipboard::getTextFromClipboard()==sentinel_,"cancel or remount exposed/copied a receipt");
+                click("mac.rackcapture.capture");break;
+            case 18:
+                if (!enabled("raw.input")) return;
+                check(!copyReady() && savedPath().isEmpty(),"new visit reused an old receipt");
+                rawClick("raw.input");break;
+            case 19: if (!chooseInput()) return; break;
+            case 20:
+                if (!enabled("raw.folder")) return;
+                rawClick("raw.folder");break;
+            case 21: if (!chooseFolder()) return; break;
+            case 22:
+                if (!enabled("raw.record")) return;
+                rawClick("raw.record");
+                check(probe_->starts==2 && !copyReady() && savedPath().isEmpty(),"copied before save");
+                break;
+            case 23:
+                if (!enabled("raw.record")) return;
+                rawClick("raw.record");
+                check(probe_->stops==1 && probe_->held && !copyReady() &&
+                      SystemClipboard::getTextFromClipboard()==sentinel_,"Stop request was treated as a receipt");
+                break;
+            case 24:
+                probe_->reportSuccess=probe_->finishOnTick=true;
+                break;
+            case 25: {
+                if (!copyReady()) return;
+                const auto expected=cap::t((probe_->destination/"raw.wav").c_str());
+                const auto copy=button("raw.copy-saved-path").getBounds();
+                const auto field=lookup<TextEditor>(workspace_,"raw.saved-path")->getBounds();
+                check(!copy.isEmpty() && !field.isEmpty() && !copy.intersects(field),"copy obscured receipt");
+                check(savedPath()==expected && SystemClipboard::getTextFromClipboard()==sentinel_,
+                      "save auto-copied or exposed wrong path");
+                rawClick("raw.copy-saved-path");
+                check(SystemClipboard::getTextFromClipboard()==expected && probe_->starts==2 &&
+                      probe_->stops==1 && analysis_==1 && !workspace_.allowsAnalysis(),
+                      "copy was not exact or changed transport/workspace");
+                SystemClipboard::copyTextToClipboard(sentinel_);
+                rawClick("raw.record");
+                check(probe_->starts==3 && !copyReady() && savedPath().isEmpty() &&
+                      SystemClipboard::getTextFromClipboard()==sentinel_,"new take retained previous path");
+                break;
+            }
+            case 26:
+                if (!enabled("raw.record")) return;
+                rawClick("raw.record");
+                probe_->reportSuccess=false;
+                probe_->finishOnTick=true;
+                break;
+            case 27: {
+                const auto* status=lookup<Label>(workspace_,"raw.status");
+                if(!status || !status->getText().contains(cap::t("未保存录音"))) return;
+                check(probe_->stops==2 && !copyReady() && savedPath().isEmpty() &&
+                      SystemClipboard::getTextFromClipboard()==sentinel_,"failed take inherited an earlier receipt");
+                rawClick("raw.record");break;
+            }
+            case 28:
+                if (!enabled("raw.record")) return;
+                rawClick("raw.record");
+                probe_->reportSuccess=probe_->finishOnTick=true;
+                break;
+            case 29:
+                if (!copyReady()) return;
+                check(savedPath()==cap::t((probe_->destination/"raw.wav").c_str()) &&
+                      SystemClipboard::getTextFromClipboard()==sentinel_,"wrong later receipt or automatic copy");
+                workspace_.requestAnalysis([this]{++analysis_;});
+                break;
+            case 30:
+                if (analysis_!=2) return;
+                check(workspace_.allowsAnalysis() && !copyReady() && savedPath().isEmpty() &&
+                      SystemClipboard::getTextFromClipboard()==sentinel_ && mac::fs::is_empty(root_) &&
+                      !probe_->requests,"leave kept receipt or triggered native or file work");
                 stopTimer();
-                std::puts("PASS Mac combined workspace: real rack views, dirty edits fenced, explicit reader drain and stay, no delayed capture or permissions, lease retained until close, unbacked Quit fenced");
+                std::puts("PASS Mac combined workspace: dirty edits, exact reader/capture drain, no default hardware, opt-in explicit copy for fresh success only (failure/new take/leave clear receipt)");
                 JUCEApplicationBase::getInstance()->quit();
                 break;
         }
