@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 export LC_ALL=C
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
-src_pin=ebfc23b9aa5d10cd718f30c8d5bd2569905c6228
+src_pin=0484ca8456f22c780c73335b82e9608928d5a2d8
 juce_pin=d6181bde38d858c283c3b7bf699ce6340c050b5d
 meter_pin=67b33abe1558160ed76ada1322329b0e9e058b02
 fail() { printf 'VoxGleam：%s\n' "$*" >&2; exit 1; }
@@ -84,7 +84,9 @@ python3 -B "$stage_script" check-meter --meter "$lib" --meter-commit "$meter_pin
 cmake -S "$src" -B "$work/desktop-build" "${flags[@]}" -DBUILD_TESTING=OFF \
     -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_VST3=OFF -DVOXGLEAM_BUILD_MAC_PLUGIN_FIXTURES=OFF \
     -DVOXGLEAM_ENABLE_DESKTOP_SMOKE=OFF -DVOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD=OFF \
-    -DVOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE=OFF -DVOXGLEAM_ENABLE_VORBIS_BACKING_PREVIEW=ON \
+    -DVOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE=OFF -DVOXGLEAM_BUILD_MAC_LIVE_LAB=OFF \
+    -DVOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER=ON -DVOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT=ON \
+    -DVOXGLEAM_ENABLE_VORBIS_BACKING_PREVIEW=ON \
     -DVOXGLEAM_MAC_BUNDLED_METER=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce" \
     "-DVOXGLEAM_MAC_METER_SOURCE=$meter" "-DVOXGLEAM_MAC_METER_DYLIB=$lib" \
     "-DVOXGLEAM_MAC_METER_COMMIT=$meter_pin" "-DVOXGLEAM_MAC_METER_SHA256=$meter_sha"
@@ -108,6 +110,17 @@ python3 -B "$stage_script" verify --stage "$stage" "${stage_args[@]}" > "$work/s
 cmp "$work/stage-receipt.json" "$work/stage-recheck.json"
 # 完整封印仅应用于这次在本机从源码构建的新产物。没有开发者证书，也不用于分发。
 app="$stage/VoxGleam.app"
+# 此构建只列出输入、只在应用内明确操作后试听输出，不能请求录音权限。
+python3 -B - "$app/Contents/Info.plist" <<'PY_PLIST'
+import plistlib
+import sys
+with open(sys.argv[1], "rb") as stream:
+    plist = plistlib.load(stream)
+if not isinstance(plist, dict) or any(key in plist for key in (
+    "NSMicrophoneUsageDescription", "NSAudioCaptureUsageDescription",
+)):
+    sys.exit("VoxGleam：应用声明了音频输入权限，已拒绝完成构建。")
+PY_PLIST
 /usr/bin/codesign --force --sign - "$app/Contents/Frameworks/libebur128.1.dylib"
 /usr/bin/codesign --force --sign - "$app"
 /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
