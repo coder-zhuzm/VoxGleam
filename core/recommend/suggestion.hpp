@@ -34,10 +34,12 @@ struct Preview {
 using Ticket = std::shared_ptr<const Preview>;
 // Optional editor guidance, never part of Apply authority. Offsets are bytes
 // into the exact submitted text; only names from the fixed allowlist escape.
+enum class Hint { none, decimal, eqNeedsFrequency };
 struct Problem {
     std::size_t offset{}, length{};
     std::string_view parameter{};
     double low{}, high{};
+    Hint hint{};
 };
 struct Result { Error error; Ticket preview; Problem problem{}; };
 
@@ -52,6 +54,7 @@ public:
     [[nodiscard]] Problem problem(Error error) const noexcept {
         if (error==Error::forbidden || error==Error::duplicate) return keyProblem_;
         if (error==Error::outOfRange) return rangeProblem_;
+        if (error==Error::syntax) return valueProblem_;
         return {};
     }
 
@@ -86,7 +89,7 @@ public:
 private:
     const char* begin_;
     std::string_view remaining_;
-    Problem keyProblem_{}, rangeProblem_{};
+    Problem keyProblem_{}, rangeProblem_{}, valueProblem_{};
     static constexpr std::string_view spaces=" \n\r\t";
     void trim() noexcept {
         const auto first=remaining_.find_first_not_of(spaces);
@@ -134,7 +137,7 @@ private:
         // Ranges match Trial::forCopy. These are hints only: dsp::valid
         // remains authoritative after parsing the entire proposal, including
         // the compatibility case where an inactive EQ stores Hz=0 and dB=0.
-        struct Field { std::string_view name; double* dest; double low,high; bool seen=false; Problem invalid{}; };
+        struct Field { std::string_view name; double* dest; double low,high; bool seen=false; Problem value{}; };
         Field allowed[]={
             {"hpfHz",&p.hpfHz,45,110},
             {"eq[0].hz",&p.eq[0].hz,40,16000}, {"eq[0].q",&p.eq[0].q,.5,3}, {"eq[0].db",&p.eq[0].db,-3,3},
@@ -155,25 +158,42 @@ private:
             else {
                 trim();
                 const auto start=remaining_.data();
-                if (!number(*field->dest)) return Error::syntax;
-                const double value=*field->dest;
-                if (value<field->low || value>field->high) {
-                    const Problem problem{static_cast<std::size_t>(start-begin_),
-                        static_cast<std::size_t>(remaining_.data()-start),field->name,field->low,field->high};
-                    if (key=="hpfHz" && value==0) {
-                        rangeProblem_=problem;
-                        return Error::outOfRange;
-                    }
-                    field->invalid=problem;
+                if (!number(*field->dest) || remaining_.starts_with("e") || remaining_.starts_with("E")) {
+                    // Some valid JSON number spellings (e.g. 4e1) and
+                    // quoted values are deliberately not v1 fixed decimals.
+                    // Mark only the known field, never copy the rejected value.
+                    valueProblem_=keyProblem_;
+                    valueProblem_.parameter=field->name;
+                    valueProblem_.hint=Hint::decimal;
+                    return Error::syntax;
+                }
+                field->value={static_cast<std::size_t>(start-begin_),
+                              static_cast<std::size_t>(remaining_.data()-start),
+                              field->name,field->low,field->high};
+                if (key=="hpfHz" && *field->dest==0) {
+                    rangeProblem_=field->value;
+                    return Error::outOfRange;
                 }
             }
         } while (token(","));
         for (const auto& field:allowed) {
-            if (!field.invalid.length) continue;
-            if (*field.dest==0 && ((field.dest==&p.eq[0].hz && p.eq[0].db==0) ||
-                                   (field.dest==&p.eq[1].hz && p.eq[1].db==0))) continue;
-            if (!rangeProblem_.length || field.invalid.offset<rangeProblem_.offset)
-                rangeProblem_=field.invalid;
+            if (!field.value.length) continue;
+            const auto value=*field.dest;
+            const auto* band = field.name.starts_with("eq[0].") ? &p.eq[0] :
+                               field.name.starts_with("eq[1].") ? &p.eq[1] : nullptr;
+            const bool frequency=band && field.dest==&band->hz;
+            const bool level=band && field.dest==&band->db;
+            const bool outside=value<field.low || value>field.high;
+            if (frequency && value==0 && band->db==0) continue; // Canonical inactive band.
+            auto issue=field.value;
+            // Only report a dependency for an otherwise permissible gain
+            // or the sentinel zero. An independently out-of-range value
+            // still gets its normal numeric range.
+            if (band && band->hz==0 && band->db!=0 && (frequency || (level && !outside))) {
+                issue.hint=Hint::eqNeedsFrequency;
+                issue.low=40; issue.high=16000;
+            } else if (!outside) continue;
+            if (!rangeProblem_.length || issue.offset<rangeProblem_.offset) rangeProblem_=issue;
         }
         return token("}") ? Error::ok : Error::syntax;
     }

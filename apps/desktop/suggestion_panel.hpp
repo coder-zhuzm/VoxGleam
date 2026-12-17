@@ -23,6 +23,7 @@ class SuggestionPanel final : public juce::Component, private juce::TableListBox
     using Target = localSuggestion::Target;
     using Ticket = localSuggestion::Ticket;
     using Error = localSuggestion::Error;
+    using Hint = localSuggestion::Hint;
     using Transport = localSuggestion::Transport;
     using Params = voxgleam::dsp::Params;
     using String = juce::String;
@@ -349,10 +350,22 @@ private:
         if (parameter=="hpfHz") message+=tx(" 或 null");
         return message;
     }
+    static String describeProblem(Error error,std::string_view key,double low,double high,Hint hint) {
+        if (key.empty()) return describe(error);
+        if (hint==Hint::decimal) {
+            const auto field=String::fromUTF8(key.data(),static_cast<int>(key.size()));
+            return field+(key=="hpfHz" ? tx(" 用数字（≤6 位小数）或 null")
+                                        : tx(" 用数字（≤6 位小数），不加引号或指数"));
+        }
+        if (hint==Hint::eqNeedsFrequency) {
+            const auto band=key.starts_with("eq[0].") ? "EQ 1" : "EQ 2";
+            return String(band)+tx(" 先设频率 40–16000 Hz，或增益设为 0");
+        }
+        return error==Error::outOfRange ? describeRange(key,low,high) : describe(error);
+    }
     static String describeFileProblem(const files::Result& found) {
         const auto& issue=found.problem;
-        auto message=found.validation==Error::outOfRange && !issue.parameter.empty() ?
-            describeRange(issue.parameter,issue.low,issue.high) : describe(found.validation);
+        auto message=describeProblem(found.validation,issue.parameter,issue.low,issue.high,issue.hint);
         if (issue.line) message=tx("第 ")+String(static_cast<int>(issue.line))+tx(" 行 · ")+message;
         return message+tx(" · 未打开");
     }
@@ -592,8 +605,7 @@ private:
             const auto count=String::fromUTF8(raw+problem.offset,static_cast<int>(problem.length)).length();
             input_.grabKeyboardFocus();
             input_.setHighlightedRegion({start,start+count});
-            if (result.error==Error::outOfRange && !problem.parameter.empty())
-                message=describeRange(problem.parameter,problem.low,problem.high);
+            message=describeProblem(result.error,problem.parameter,problem.low,problem.high,problem.hint);
         }
         notice(message,!preview_ && result.error!=Error::noChange);
         showingProblem_=locate;

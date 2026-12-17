@@ -27,7 +27,7 @@ The new standalone file contains the 13 current, validated suggestion parameters
 
 ## Invalid local Agent reply files
 
-With **打开参数文件**, explicitly choose one regular local JSON file saved as UTF-8 without a BOM. A valid v1 reply still opens only a preview. A rejected value may show the known parameter, its allowed range, and the physical line; duplicate or disallowed keys may show the line without quoting the key. For general JSON syntax errors the message does not guess a location. The last applied draft and pasted text remain intact, but any older pending Apply is disarmed. Diagnostics never display the original reply, rejected value, filename or path, and do not change the grammar, file bounds or file safety rules.
+With **打开参数文件**, explicitly choose one regular local JSON file saved as UTF-8 without a BOM. A valid v1 reply still opens only a preview. A rejected value may show the known parameter, its allowed range, and the physical line; duplicate or disallowed keys may show the line without quoting the key. For general JSON syntax errors the message does not guess a location. A known field with a quoted value, scientific notation or more than six decimal places gets a v1 fixed-decimal hint. A pasted reply selects the known key; a file remains unopened and reports the safe line and field. A nonzero gain on an inactive EQ band needs 40–16000 Hz or zero gain. Zero frequency with zero gain stays valid. The last applied draft and pasted text remain intact, but any older pending Apply is disarmed. Diagnostics never display the original reply, rejected value, filename or path, and do not change the grammar, file bounds or file safety rules.
 
 ## Discard a preview without undoing an approved draft
 

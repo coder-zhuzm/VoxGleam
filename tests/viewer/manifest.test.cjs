@@ -12,11 +12,15 @@ test("accepts valid and variable candidate count",()=>{
   assert.equal(validateLevels(levels).length,2);
   assert.equal(validateLevels({...levels,tracks:[row("A")]}).length,1);
   assert.equal(validateLevels({...levels,sampleRateHz:44100,sampleCount:30*44100}).length,2);
+  for (const rate of [44100,48000]) {
+    for (const count of [30*rate,30*rate+1,60*rate,180*rate])
+      assert.equal(validateLevels({...levels,sampleRateHz:rate,sampleCount:count}).length,2);
+  }
   assert.equal(validateReveal(levels,key).length,2);
 });
 test("rejects missing/invalid format, paths, duplicates, and unfair comparison",()=>{
   for(const metadata of [{sampleRateHz:undefined},{sampleCount:undefined},{sampleRateHz:8000},
-                         {sampleCount:0},{sampleCount:1.5},{sampleCount:30*48000+1}])
+                         {sampleCount:0},{sampleCount:1.5},{sampleCount:180*48000+1},{sampleRateHz:44100,sampleCount:180*44100+1}])
     assert.throws(()=>validateLevels({...levels,...metadata}));
   for(const tracks of [[],[row("A"),row("A")],[{...row("A"),file:"../A.wav"}],
                        [{...row("A"),label:["A"]}],[row("A",null)],

@@ -2,6 +2,7 @@
 #include "apps/desktop/rack_panel.hpp"
 #include "apps/desktop/rack_take_controller.hpp"
 #include "apps/desktop/scene_rack_panel.hpp"
+#include "apps/desktop/scene_catalog_view.hpp"
 #include "core/rack/scene_recovery.hpp"
 #include <memory>
 #include <optional>
@@ -34,8 +35,8 @@ public:
         open_.setTooltip(t("选择 VoxGleam 备份目录；不会立即恢复"));
         restore_.setTooltip(t("替换工作配置和本会话场景库，不启动声音"));
         cancel_.setTooltip(t("取消本次操作"));
-        reviewPlugin_.setComponentID("rackscene.review-plugin");
-        reviewPlugin_.setTooltip(t("仅审批已核验身份的场景配置，不会加载插件"));
+        reviewPlugin_.setComponentID("rackscene.catalog");
+        reviewPlugin_.setTooltip(t("查看已核验身份和场景配置许可；不扫描或加载插件"));
         reviewPlugin_.onClick=[this]{ reviewPlugin(); };
         backup_.onClick=[this]{ choose(Operation::backup); };
         open_.onClick=[this]{ choose(Operation::read); };
@@ -98,9 +99,10 @@ public:
     [[nodiscard]] bool acceptCatalog(std::uint64_t generation,
                                     std::span<const rackScene::ScannedModule> observed,
                                     std::span<const rackScene::PluginKey> approved) {
+        const auto before=assembly_.catalogPhase();
         const auto accepted=assembly_.acceptCatalog(generation,observed,approved);
-        if (accepted) {
-            invalidateStaged(t("插件目录已更新，请重新选择备份"));
+        if (accepted || before!=assembly_.catalogPhase()) {
+            invalidateStaged(accepted?t("插件目录已更新，请重新选择备份"):t("没有可核验的插件目录"));
             updateCatalog();
         }
         return accepted;
@@ -121,6 +123,11 @@ public:
     [[nodiscard]] bool saveRackGate(const RackGatePanel::Settings& shown,
                                     const RackGatePanel::Settings& value) noexcept {
         return mayEditRackEq() && bool(assembly_.forOwnedPanel().replaceGate(shown,value));
+    }
+
+    [[nodiscard]] bool saveRackSends(const RackSendsPanel::Draft& shown,
+                                     const RackSendsPanel::Draft& value) noexcept {
+        return mayEditRackEq() && bool(assembly_.forOwnedPanel().replaceSends(shown,value));
     }
 
     void paint(juce::Graphics& g) override { g.fillAll(dark_); }
@@ -163,10 +170,7 @@ private:
     void refresh() {
         const auto allow=front_ && !assembly_.locked() && !chooser_ && !inFlight_ &&
                          !reviewingPlugin_ && !reviewingRecovery_;
-        const auto catalog=assembly_.catalog();
-        const auto canReview=front_ && !staged_ && std::any_of(catalog.begin(),catalog.end(),[&](const auto& row) {
-            return assembly_.reviewableForConfiguration(row.candidate.key);
-        });
+        const auto canReview=front_ && !staged_;
         panel_.setEnabled(allow && !staged_);
         reviewPlugin_.setEnabled(allow && !staged_);
         backup_.setEnabled(allow && !staged_);
@@ -321,12 +325,6 @@ private:
         refresh();
     }
 
-    template<std::size_t N>
-    static juce::String hex(const std::array<std::uint8_t,N>& bytes) {
-        juce::String out;
-        for (auto byte:bytes) out+=juce::String::toHexString(static_cast<int>(byte)).paddedLeft('0',2);
-        return out;
-    }
     void closePluginReview() {
         reviewingPlugin_=false;
         assembly_.cancelConfigurationReview();
@@ -336,56 +334,74 @@ private:
         }
     }
     void reviewPlugin() {
-        if (!front_ || assembly_.locked() || chooser_ || inFlight_ || staged_ || reviewingPlugin_) return;
-        std::vector<rackScene::PluginKey> keys;
-        juce::PopupMenu menu;
-        for (const auto& row:assembly_.catalog()) {
-            const auto& key=row.candidate.key;
-            if (!assembly_.reviewableForConfiguration(key)) continue;
-            keys.push_back(key);
-            menu.addItem(static_cast<int>(keys.size()),t(row.label.c_str())+"  #"+juce::String(int(keys.size()))+
-                         "  "+hex(key.uid).substring(0,8)+"/"+hex(key.sha256).substring(0,8));
-        }
-        if (keys.empty()) return;
+        if (!front_ || !isShowing() || assembly_.locked() || chooser_ || inFlight_ || staged_ ||
+            reviewingPlugin_ || reviewingRecovery_) return;
+        std::vector<SceneCatalogView::Row> rows;
+        for (const auto& row:assembly_.catalog())
+            rows.push_back({row.candidate.key,t(row.label.c_str()),assembly_.configurationStatus(row.candidate.key)});
+        auto catalog=std::make_shared<SceneCatalogView>(assembly_.catalogPhase(),std::move(rows));
+        auto dialog=std::make_unique<juce::AlertWindow>(t("插件目录"),t("仅查看当前会话中的记录和配置许可。不会扫描电脑、启动声音或加载插件。"),
+            juce::MessageBoxIconType::NoIcon,this);
+        dialog->setComponentID("rackscene.catalog-window");
+        dialog->addCustomComponent(catalog.get());
+        dialog->addButton(t("关闭"),0,juce::KeyPress(juce::KeyPress::escapeKey));
+        dialog->addButton(t("允许配置…"),1);
+        dialog->addButton(t("撤回许可…"),2);
+        auto* allow=dialog->getButton(t("允许配置…"));
+        auto* withdraw=dialog->getButton(t("撤回许可…"));
+        allow->setEnabled(false);
+        withdraw->setEnabled(false);
+        catalog->onSelection=[view=catalog.get(),allow,withdraw] {
+            using Status=rackScene::ConfigurationStatus;
+            const auto row=view->selected();
+            allow->setEnabled(row && row->status==Status::notApproved);
+            withdraw->setEnabled(row && row->status==Status::temporary);
+        };
         const auto view=++generation_;
         reviewingPlugin_=true;
         panel_.invalidateInteraction();
+        reviewDialog_=dialog.get();
         refresh();
-        menu.showMenuAsync(juce::PopupMenu::Options{}.withTargetComponent(reviewPlugin_),
-            [weak=SafePointer<SceneWorkspace>(this),view,keys=std::move(keys)](int choice) {
+        dialog.release()->enterModalState(true,juce::ModalCallbackFunction::create(
+            [weak=SafePointer<SceneWorkspace>(this),view,catalog](int choice) {
                 if (!weak || !weak->reviewingPlugin_ || weak->generation_!=view) return;
-                if (choice<=0 || static_cast<std::size_t>(choice)>keys.size()) {
+                weak->reviewDialog_=nullptr;
+                const auto row=catalog->selected();
+                if (!row || (choice!=1 && choice!=2)) {
                     weak->closePluginReview();
                     weak->refresh();
                     return;
                 }
-                weak->confirmPlugin(view,keys[static_cast<std::size_t>(choice-1)]);
-            });
+                weak->confirmPlugin(view,row->key,choice==2);
+            }),true);
     }
-    void confirmPlugin(std::uint64_t view,const rackScene::PluginKey& key) {
-        const auto reviewed=front_?assembly_.beginConfigurationReview(key):std::nullopt;
+    void confirmPlugin(std::uint64_t view,const rackScene::PluginKey& key,bool withdraw) {
+        const auto reviewed=front_ && isShowing()?assembly_.beginConfigurationReview(key,withdraw):std::nullopt;
         if (!reviewed) {
             closePluginReview();
             refresh();
             return;
         }
-        const auto details=t("仅本会话允许把此精确版本放入场景。不启动声音或授予加载权限。")+
-            "\n\nUID: "+hex(key.uid)+"\nSHA-256: "+hex(key.sha256);
-        auto dialog=std::make_unique<juce::AlertWindow>(t("允许此版本用于场景配置？"),details,
-            juce::MessageBoxIconType::QuestionIcon,this);
+        const auto details=(withdraw?t("仅撤回此精确版本的本会话配置许可。已保存场景和当前槽位原样保留，独立许可不变。"):
+            t("仅本会话允许把此精确版本放入场景。不启动声音或授予加载权限。"))+
+            "\n\n"+SceneCatalogView::identity(key);
+        auto dialog=std::make_unique<juce::AlertWindow>(withdraw?t("撤回此版本的场景配置许可？"):t("允许此版本用于场景配置？"),
+            details,juce::MessageBoxIconType::QuestionIcon,this);
+        dialog->setComponentID("rackscene.catalog-confirm");
         dialog->setDescription(details);
         dialog->addButton(t("取消"),0,juce::KeyPress(juce::KeyPress::escapeKey),
                           juce::KeyPress(juce::KeyPress::returnKey));
-        dialog->addButton(t("允许配置"),1);
+        dialog->addButton(withdraw?t("撤回本会话许可"):t("允许配置"),1);
         reviewDialog_=dialog.get();
         dialog.release()->enterModalState(true,juce::ModalCallbackFunction::create(
             [weak=SafePointer<SceneWorkspace>(this),view,review=*reviewed](int answer) {
                 if (!weak || !weak->reviewingPlugin_ || weak->generation_!=view) return;
                 weak->reviewDialog_=nullptr;
                 weak->reviewingPlugin_=false;
-                const bool applied=weak->assembly_.finishConfigurationReview(review,answer==1 && weak->front_);
+                const bool applied=weak->assembly_.finishConfigurationReview(review,answer==1 && weak->front_ && weak->isShowing());
                 weak->fullNote_.clear();
-                weak->status_=applied?t("已允许场景配置 · 未加载插件"):t("未批准配置");
+                weak->status_=applied?(review.withdraw?t("已撤回本会话许可 · 槽位保留"):t("已允许场景配置 · 未加载插件")):
+                                     (review.withdraw?t("未撤回许可"):t("未批准配置"));
                 weak->updateCatalog();
             }),true);
     }
@@ -568,7 +584,7 @@ private:
     rackScene::Assembly assembly_;
     SceneRackPanel panel_;
     juce::TextButton backup_{t("备份到…")},open_{t("打开备份…")},restore_{t("确认恢复")},cancel_{t("取消")},
-        reviewPlugin_{t("批准插件…")};
+        reviewPlugin_{t("插件目录…")};
     juce::Label note_;
     juce::String status_,fullNote_;
     std::unique_ptr<juce::FileChooser> chooser_;
@@ -614,6 +630,9 @@ public:
         rack_.onStateChanged=[this](State state) { if (onStateChanged) onStateChanged(state); };
         rack_.gateDraft().onSaveDraft=[this](const auto& shown,const auto& proposed) {
             return front_==View::rack && isShowing() && !rack_.armEnabled() && scene_.saveRackGate(shown,proposed);
+        };
+        rack_.sendsDraft().onSaveDraft=[this](const auto& shown,const auto& proposed) {
+            return front_==View::rack && isShowing() && !rack_.armEnabled() && scene_.saveRackSends(shown,proposed);
         };
         rack_.eqDraft().onSaveDraft=[this](const rackEq::Bands& shown,const rackEq::Bands& proposed) {
             return front_==View::rack && isShowing() && !rack_.armEnabled() && scene_.saveRackEq(shown,proposed);
@@ -670,7 +689,9 @@ private:
     void refreshRackEq() {
         const bool allowed=front_==View::rack && isShowing() && !rack_.armEnabled() && scene_.mayEditRackEq();
         rack_.eqDraft().follow(scene_.peakEq(),allowed);
-        rack_.gateDraft().follow(scene_.sceneBank().snapshot().current.gate,allowed);
+        const auto& scene=scene_.sceneBank().snapshot().current;
+        rack_.gateDraft().follow(scene.gate,allowed);
+        rack_.sendsDraft().follow({scene.sendSettings,scene.sends},allowed);
     }
     void timerCallback() override {
         if (front_==View::take) takePanel_.refresh();

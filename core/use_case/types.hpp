@@ -11,6 +11,10 @@ namespace voxgleam::app {
 
 enum class Mode { analyze, render, audition };
 enum class Status { success=0, invalid=2, unsuitable=3, failed=4, cancelled=5 };
+// Dry audio is decoded and rendered in memory. Keep the independent room
+// input short. The v1 audition reader mirrors the dry bound in viewer.js.
+inline constexpr unsigned maxSelectionSeconds=180;
+inline constexpr unsigned maxRoomSeconds=30;
 struct SampleRange {
     std::uint64_t startFrame{}, frameCount{};
     bool operator==(const SampleRange&) const = default;

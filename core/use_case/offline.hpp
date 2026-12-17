@@ -234,6 +234,8 @@ inline Outcome run(const Request& req,std::stop_token stop) {
     } else if(supplied) {
         WavSource roomInput(req.room,stop);
         if(roomInput.info.sampleRate!=w.rate) throw Invalid("different room and input sample rates");
+        if(roomInput.info.totalFrames>std::uint64_t(w.rate)*maxRoomSeconds)
+            throw Invalid("room sample exceeds "+std::to_string(maxRoomSeconds)+" seconds");
         auto rw=roomInput.decode(roomInput.selected(std::nullopt),stop);
         room=analysis::roomLevel(rw.samples,w.rate);
     }

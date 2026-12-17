@@ -13,6 +13,16 @@ struct SendSettings {
 };
 struct SendLevels { float delay{}, room{}; bool armed{}; };
 
+inline constexpr unsigned minDelayMs=20,maxDelayMs=750;
+inline constexpr float maxDelayFeedback=.65f,maxRoomFeedback=.70f;
+[[nodiscard]] inline bool validSendGain(float x,float max) noexcept {
+    return std::isfinite(x) && x>=0 && x<=max;
+}
+[[nodiscard]] inline bool validSendSettings(SendSettings s) noexcept {
+    return s.delayMs>=minDelayMs && s.delayMs<=maxDelayMs &&
+           validSendGain(s.delayFeedback,maxDelayFeedback) && validSendGain(s.roomFeedback,maxRoomFeedback);
+}
+
 class Sends final {
     struct Cell { float value{}; std::uint64_t epoch{}; };
     template<std::size_t Capacity> struct Line {
@@ -32,8 +42,7 @@ class Sends final {
     };
 public:
     bool prepare(unsigned rate, SendSettings s={}) noexcept {
-        if ((rate!=44100 && rate!=48000) || s.delayMs<20 || s.delayMs>750 ||
-            !valid(s.delayFeedback,.65f)||!valid(s.roomFeedback,.70f)) {
+        if ((rate!=44100 && rate!=48000) || !validSendSettings(s)) {
             prepared_=false; stop(); return false;
         }
         settings_=s;
@@ -75,7 +84,7 @@ public:
             if(armed_)stop();
         };
         if (!enable || !prepared_ || !epoch_) {silence();return true;}
-        if (!valid(delaySend,1.f) || !valid(roomSend,1.f)) {silence();return false;}
+        if (!validSendGain(delaySend,1.f) || !validSendGain(roomSend,1.f)) {silence();return false;}
         armed_=levels.armed=true;
         for(std::size_t i=0;i<n;++i) {
             const auto dry=std::isfinite(mono[i])?std::clamp(mono[i],-1.f,1.f):0.f;
@@ -94,7 +103,6 @@ public:
         return true;
     }
 private:
-    static bool valid(float x,float max) noexcept { return std::isfinite(x)&&x>=0&&x<=max; }
     Line<36000> delay_;
     std::array<Line<2064>,4> room_;
     SendSettings settings_;

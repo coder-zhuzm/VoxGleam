@@ -151,6 +151,42 @@ void editGuidance() {
     expect(target.params==base && target.revision==17,"guidance changed draft");
 }
 
+void fixedDecimalAndInactiveEqGuidance() {
+    auto target=idle();
+    target.params.eq[0].hz=0;
+    Review review(target);
+    const auto base=target.params;
+    const auto check=[&](const std::string& text,Error error,Hint hint,const char* field,const char* marked) {
+        const auto old=review.stage(validText).preview;
+        const auto result=review.stage(text);
+        const auto& issue=result.problem;
+        expect(result.error==error && !result.preview && issue.hint==hint &&
+               issue.parameter==field && text.substr(issue.offset,issue.length)==marked,
+               "actionable diagnostic must mark the right known field or value");
+        expect(old && review.apply(old,yes)==Error::stale && target.revision==17 && target.params==base,
+               "diagnostics must not stage, apply, or leave old Apply armed");
+    };
+    check(object(R"("comp.ratio":"1.5")"),Error::syntax,Hint::decimal,"comp.ratio",R"("comp.ratio")");
+    check(object(R"("eq[1].hz":3e3)"),Error::syntax,Hint::decimal,"eq[1].hz",R"("eq[1].hz")");
+    check(object(R"("comp.attackMs":1E2)"),Error::syntax,Hint::decimal,"comp.attackMs",R"("comp.attackMs")");
+    check(object(R"("comp.ratio":1.0000001)"),Error::syntax,Hint::decimal,"comp.ratio",R"("comp.ratio")");
+    check(object(R"("hpfHz":true)"),Error::syntax,Hint::decimal,"hpfHz",R"("hpfHz")");
+    check(object(R"("eq[0].db":1.5)"),Error::outOfRange,Hint::eqNeedsFrequency,"eq[0].db","1.5");
+    check(object(R"("eq[1].hz":0,"eq[1].db":-2)"),Error::outOfRange,Hint::eqNeedsFrequency,"eq[1].hz","0");
+    check(object(R"("eq[1].db":1,"eq[1].hz":0)"),Error::outOfRange,Hint::eqNeedsFrequency,"eq[1].db","1");
+    check(object(R"("eq[0].db":5)"),Error::outOfRange,Hint::none,"eq[0].db","5");
+    check(object(R"("eq[1].hz":35)"),Error::outOfRange,Hint::none,"eq[1].hz","35");
+    expect(review.stage(R"({"schemaVersion":1 "params":{}})").problem.hint==Hint::none,
+           "generic JSON punctuation errors must not masquerade as a decimal error");
+    const auto enabled=review.stage(object(R"("eq[0].db":1.5,"eq[0].hz":1200)"));
+    expect(enabled.preview && enabled.preview->after.eq[0].hz==1200 &&
+           enabled.preview->after.eq[0].db==1.5 && target.params==base && target.revision==17,
+           "correction may preview but not apply a previously disabled EQ");
+    const auto off=review.stage(object(R"("eq[1].hz":0,"eq[1].db":0)"));
+    expect(off.preview && off.preview->after.eq[1].hz==0 && off.preview->after.eq[1].db==0 &&
+           target.params==base && target.revision==17,"legitimate dormant band still stages");
+}
+
 void transportLocks() {
     using T=Transport;
     Target unknown;
@@ -239,8 +275,8 @@ void audition() {
 }
 
 int main() try {
-    grammar(); limits(); editGuidance(); transportLocks(); reviewFlow(); audition();
-    std::puts("PASS local suggestions: grammar, DSP bounds, 8 transport locks, review/undo, 44.1/48 kHz");
+    grammar(); limits(); editGuidance(); fixedDecimalAndInactiveEqGuidance(); transportLocks(); reviewFlow(); audition();
+    std::puts("PASS local suggestions: grammar, DSP bounds, decimal/disabled-EQ hints, 8 transport locks, review/undo, 44.1/48 kHz");
     return 0;
 } catch (const std::exception& ex) {
     std::fprintf(stderr,"FAIL: %s\n",ex.what());

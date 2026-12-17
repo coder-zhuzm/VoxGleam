@@ -3,13 +3,16 @@ const fail = message => { throw new Error(message); };
 const knownTracks = new Set(["dry", "natural", "clear", "warm"]);
 const names = {dry:"原声",natural:"自然",clear:"清晰",warm:"温润"};
 // Match the offline renderer's existing limits and canonical write_wav format.
-const maxSelectionSeconds = 30;
+const maxSelectionSeconds = 180;
 const renderedHeaderBytes = 56;
 const renderedSampleBytes = 4;
 function validateLevels(doc) {
+  if (doc?.schemaVersion === 1 && [44100,48000].includes(doc.sampleRateHz) &&
+      Number.isSafeInteger(doc.sampleCount) && doc.sampleCount > doc.sampleRateHz * maxSelectionSeconds)
+    fail("试听片段超过 " + maxSelectionSeconds + " 秒，请缩短选区或使用配套版本的试听页。");
   if (doc?.schemaVersion !== 1 || typeof doc.sessionId !== "string" || !doc.sessionId ||
       ![44100,48000].includes(doc.sampleRateHz) || !Number.isSafeInteger(doc.sampleCount) ||
-      doc.sampleCount < 1 || doc.sampleCount > doc.sampleRateHz * maxSelectionSeconds ||
+      doc.sampleCount < 1 ||
       !Array.isArray(doc.tracks) || doc.tracks.length < 1 || doc.tracks.length > 4)
     fail("levels.json 的版本或试听列表不正确。");
   const seen = new Set();

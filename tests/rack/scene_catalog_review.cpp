@@ -109,6 +109,81 @@ void transport() {
           !a.beginConfigurationReview(exact),"independent approval remains separate and already usable");
 }
 
+void catalogueActions() {
+    using Status=rs::ConfigurationStatus;
+    using Phase=rs::CatalogPhase;
+    using E=rs::Error;
+    using Owner=rs::TransportOwner;
+    using Transport=rs::TransportPhase;
+    rs::Assembly a(rs::TransportBinding::noInAppTransportsInThisBuild);
+    auto& e=a.forOwnedPanel();
+    const std::array rows{module(10,1,11),module(11,2,12),module(12,3,13),
+                          module(13,3,13),module(14,4,14)};
+    const auto first=key(rows[0]),second=key(rows[1]),independent=key(rows[4]),dupe=key(rows[2]);
+    check(a.catalogPhase()==Phase::unavailable && a.catalog().empty(),"no source is not an installation report");
+    const auto reload=[&] {
+        const auto g=a.beginCatalogRefresh();
+        check(a.catalogPhase()==Phase::pending && !a.beginConfigurationReview(first) &&
+              !a.beginConfigurationReview(first,true),"pending bytes are not approval");
+        check(a.acceptCatalog(g,rows,{&independent,1}) && a.catalogPhase()==Phase::reviewed,"catalog receipt");
+    };
+    const auto g=a.beginCatalogRefresh();
+    check(a.acceptCatalog(g,{},{}) && a.catalogPhase()==Phase::reviewed && a.catalog().empty(),
+          "verified empty data is distinct from no source");
+    reload();
+    check(a.configurationStatus(first)==Status::notApproved && a.configurationStatus(independent)==Status::independent &&
+          a.configurationStatus(dupe)==Status::collision && !a.beginConfigurationReview(dupe) &&
+          !a.beginConfigurationReview(dupe,true) && !a.beginConfigurationReview(independent,true),
+          "only one exact temporary permit is revocable");
+    const auto enable=[&](auto key) {
+        const auto review=a.beginConfigurationReview(key);
+        check(review && a.finishConfigurationReview(*review,true) && a.configurationStatus(key)==Status::temporary,
+              "existing config-only opt-in");
+    };
+    enable(first);
+    enable(second);
+    const std::array valid{rs::Candidate{first,true},rs::Candidate{second,true},rs::Candidate{independent,true}};
+    auto original=saved(first);
+    original.current.slots[1]=rs::Insert{second,true,{0,1,255}};
+    original.current.slots[3]=rs::Insert{independent,false,{7,0}};
+    original.current.extraEq[1].db=2.5;
+    original.users.push_back({u8"原场景",original.current});
+    check(bool(e.restore(original,valid)),"prime editor and library");
+    auto withdraw=a.beginConfigurationReview(first,true);
+    check(withdraw && !a.finishConfigurationReview({withdraw->ticket,first,false},true) &&
+          !a.finishConfigurationReview(*withdraw,false) && !a.finishConfigurationReview(*withdraw,true) &&
+          a.configurationStatus(first)==Status::temporary,"action binding, cancel, replay");
+    withdraw=a.beginConfigurationReview(first,true);
+    reload();
+    enable(first);
+    enable(second);
+    check(withdraw && !a.finishConfigurationReview(*withdraw,true) &&
+          a.configurationStatus(first)==Status::temporary,"old decision cannot withdraw a new grant");
+    withdraw=a.beginConfigurationReview(first,true);
+    check(withdraw && a.finishConfigurationReview(*withdraw,true) &&
+          a.configurationStatus(first)==Status::notApproved && a.configurationStatus(second)==Status::temporary &&
+          a.configurationStatus(independent)==Status::independent &&
+          rs::archive::encode(e.snapshot())==rs::archive::encode(original),"withdraw one, leave approvals and bytes intact");
+    withdraw=a.beginConfigurationReview(second,true);
+    a.requireTransportOwners();
+    check(withdraw && e.removeSlot(0).error==E::locked && !a.finishConfigurationReview(*withdraw,true) &&
+          a.accept(Owner::recording,{1,Transport::stoppedAndDrained}) && e.removeSlot(0).error==E::locked &&
+          a.accept(Owner::streaming,{1,Transport::stoppedAndDrained}),"both stop receipts required");
+    withdraw=a.beginConfigurationReview(second,true);
+    check(withdraw && a.finishConfigurationReview(*withdraw,true),"explicit new review from stopped owners");
+    check(e.replace(e.snapshot().users[0].scene,std::array{rs::Candidate{first,false},rs::Candidate{second,false},rs::Candidate{independent,true}}).error==E::blocked,"normal recall still checks all slots");
+    check(e.removeSlot(0) && e.removeSlot(0).error==E::notFound && e.removeSlot(4).error==E::notFound,
+          "explicit single-slot removal allowed even with unresolved neighbor");
+    original.current.slots[0].reset();
+    check(rs::archive::encode(e.snapshot())==rs::archive::encode(original) &&
+          e.replace(e.snapshot().current,rs::Inventory(valid).subspan(2)).slot==1,
+          "only the intended slot is removed; full validation still active");
+    check(bool(e.removeSlot(1)),"remove remaining stale slot");
+    original.current.slots[1].reset();
+    check(rs::archive::encode(e.snapshot())==rs::archive::encode(original),"kept independent slot and original scene");
+    std::puts("PASS catalogue states, exact single temporary withdrawal, stale decisions, stopped partial removal");
+}
+
 struct Temp final {
     std::filesystem::path root;
     Temp() {
@@ -335,6 +410,7 @@ int main() try {
     staleOrAmbiguous();
     transport();
     recoveryCopies();
+    catalogueActions();
     std::puts("PASS stamped scene-only approval: exact identity, single use, refresh/revoke, malformed or ambiguous reply, transport");
     std::puts("PASS scene recovery: preview all unavailable slots, atomic new copy, exact current consent, unchanged original/bank/configuration");
     return 0;

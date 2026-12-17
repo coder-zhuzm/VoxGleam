@@ -43,9 +43,13 @@ struct CatalogRow {
         return {candidate.key,candidate.allowed || configurationApproved};
     }
 };
+enum class CatalogPhase { unavailable, pending, reviewed };
+enum class ConfigurationStatus { unverified, collision, notApproved, temporary, independent };
 struct ConfigurationReview {
     std::uint64_t ticket{};
     PluginKey key;
+    bool withdraw{};
+    bool operator==(const ConfigurationReview&) const noexcept=default;
 };
 struct RecoveryPlan {
     std::array<Error,slotCount> slots{};
@@ -159,27 +163,40 @@ public:
         return true;
     }
     [[nodiscard]] std::span<const CatalogRow> catalog() const noexcept { return catalog_; }
+    [[nodiscard]] CatalogPhase catalogPhase() const noexcept {
+        return pending_?CatalogPhase::pending:catalogReviewed_?CatalogPhase::reviewed:CatalogPhase::unavailable;
+    }
+    [[nodiscard]] ConfigurationStatus configurationStatus(const PluginKey& key) const noexcept {
+        const CatalogRow* row=nullptr;
+        for (const auto& item:catalog_) {
+            if (item.candidate.key!=key) continue;
+            if (row) return ConfigurationStatus::collision;
+            row=&item;
+        }
+        if (!row) return ConfigurationStatus::unverified;
+        if (row->candidate.allowed) return ConfigurationStatus::independent;
+        return row->configurationApproved?ConfigurationStatus::temporary:ConfigurationStatus::notApproved;
+    }
     [[nodiscard]] bool reviewableForConfiguration(const PluginKey& key) const noexcept {
-        if (locked() || pending_) return false;
-        const auto match=uniqueRow(key);
-        return match && !catalog_[*match].forConfiguration().allowed;
+        return !locked() && !pending_ && configurationStatus(key)==ConfigurationStatus::notApproved;
     }
 
-    // Called by the desktop owner before presenting the confirmation. A
-    // ticket belongs to one exact identity, catalog, and uninterrupted idle
-    // view. It only changes scene configuration permission, never load policy.
-    [[nodiscard]] std::optional<ConfigurationReview> beginConfigurationReview(const PluginKey& key) noexcept {
+    // A single-use action on one exact identity and unchanged idle view.
+    // Can change only the session bit, never independent approval, policy
+    // for native loading or any insert/scene bytes.
+    [[nodiscard]] std::optional<ConfigurationReview> beginConfigurationReview(
+            const PluginKey& key,bool withdraw=false) noexcept {
         cancelConfigurationReview();
-        if (!reviewableForConfiguration(key) || reviewSequence_==std::numeric_limits<std::uint64_t>::max())
+        if (!maySetConfiguration(key,withdraw) || reviewSequence_==std::numeric_limits<std::uint64_t>::max())
             return {};
-        return review_=ConfigurationReview{++reviewSequence_,key};
+        return review_=ConfigurationReview{++reviewSequence_,key,withdraw};
     }
     bool finishConfigurationReview(ConfigurationReview review,bool confirmed) noexcept {
-        if (!review_ || review.ticket!=review_->ticket || review.key!=review_->key) return false;
-        cancelConfigurationReview(); // even a negative response is single use
-        if (!confirmed || !reviewableForConfiguration(review.key)) return false;
+        if (!review_ || *review_!=review) return false;
+        cancelConfigurationReview();
+        if (!confirmed || !maySetConfiguration(review.key,review.withdraw)) return false;
         if (const auto match=uniqueRow(review.key)) {
-            catalog_[*match].configurationApproved=true;
+            catalog_[*match].configurationApproved=!review.withdraw;
             invalidateRecovery();
             return true;
         }
@@ -225,6 +242,10 @@ public:
     }
 
 private:
+    bool maySetConfiguration(const PluginKey& key,bool withdraw) const noexcept {
+        const auto needed=withdraw?ConfigurationStatus::temporary:ConfigurationStatus::notApproved;
+        return !locked() && !pending_ && configurationStatus(key)==needed;
+    }
     [[nodiscard]] bool canReviewRecovery() const noexcept {
         return !locked() && !pending_ && recoveryEpoch_!=std::numeric_limits<std::uint64_t>::max();
     }

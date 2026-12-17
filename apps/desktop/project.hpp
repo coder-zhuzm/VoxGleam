@@ -127,7 +127,7 @@ inline void validate(const Project& p) {
     if (!revision(p.dryRevision) || (!p.roomPath.isEmpty() && !revision(p.roomRevision)) ||
         (p.roomPath.isEmpty() && p.roomRevision.isNotEmpty()))
         throw Invalid("invalid project source revision");
-    if (!p.range.frameCount || p.range.startFrame > 0x1'0000'0000ULL || p.range.frameCount > 192000ULL * 30 ||
+    if (!p.range.frameCount || p.range.startFrame > 0x1'0000'0000ULL || p.range.frameCount > 48000ULL * api::maxSelectionSeconds ||
         (p.channel && *p.channel > 1)) throw Invalid("invalid project selection");
     if (p.goal != "natural" && p.goal != "clarity" && p.goal != "warmth")
         throw Invalid("unknown project goal");
@@ -215,13 +215,13 @@ inline void validateAudio(const Project& p,const Resolved& paths,const Source& s
     if (token(s.info.revision)!=p.dryRevision) throw Invalid("dry WAV revision changed since save");
     const auto length=s.info.totalFrames;
     if (p.range.startFrame>=length || p.range.frameCount>length-p.range.startFrame ||
-        p.range.frameCount>uint64_t(s.info.sampleRate)*30 ||
+        p.range.frameCount>uint64_t(s.info.sampleRate)*api::maxSelectionSeconds ||
         (s.info.channels==2 && !p.channel) || (p.channel && *p.channel>=s.info.channels))
         throw Invalid("saved range or channel no longer applies");
     if (paths.room != File()) {
         const auto room=api::inspectWav(nativePath(paths.room));
         if (token(room.revision)!=p.roomRevision || room.channels!=1 ||
-            room.sampleRate!=s.info.sampleRate || room.totalFrames>uint64_t(room.sampleRate)*30)
+            room.sampleRate!=s.info.sampleRate || room.totalFrames>uint64_t(room.sampleRate)*api::maxRoomSeconds)
             throw Invalid("room WAV changed or is incompatible");
     }
 }

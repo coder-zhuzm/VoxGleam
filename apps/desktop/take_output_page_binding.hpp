@@ -120,7 +120,9 @@ private:
                                outputPage::allowsOutput(v.external)};
         return {v.synthetic,v.mayRecord,v.mayChooseFolder,pairs,v.controls,v.monitor,v.stream,
                 takeNotice(v),v.seen.take.frames,v.seen.local.rate,
-                v.seen.local.folderChosen?(v.synthetic?text("合成目录"):text("目录已选择")):juce::String{}};
+                v.seen.local.folderChosen?(v.synthetic?text("合成目录"):text("目录已选择")):juce::String{},
+                {},false,0,{},{},TakeRouteEvidence{
+                    outputPage::rateReady(v.seen.local),v.seen.local.folderChosen,false,!v.synthetic}};
     }
     void selectFolder() override { if(controller_.folder(shown_)) sync(); }
     void record(takeRecording::Tracks tracks,voxgleam::rack::Id checkpointEpoch) override {

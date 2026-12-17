@@ -4,6 +4,7 @@
 #include "backing_codec_preview.hpp"
 #include "apps/desktop/four_band_eq_panel.hpp"
 #include "apps/desktop/rack_gate_panel.hpp"
+#include "apps/desktop/rack_sends_panel.hpp"
 #include "session.hpp"
 #if VOXGLEAM_DESKTOP_SMOKE
 #include <iostream>
@@ -15,6 +16,7 @@ namespace desktop {
 class RackPanel final : public juce::Component {
     using PanelState = voxgleam::rack::PanelState;
     using Rect = juce::Rectangle<int>;
+    enum class Processor { eq, gate, sends };
 public:
     RackPanel() {
         using namespace juce;
@@ -25,7 +27,9 @@ public:
         addAndMakeVisible(backingPick_);
         addAndMakeVisible(eq_);
         addChildComponent(gate_);
-        for (auto* b:{&gateView_,&eqView_}) {
+        addChildComponent(sendsDraft_);
+        sendsDraft_.onDraftChanged=[this]{ repaint(); };
+        for (auto* b:{&gateView_,&eqView_,&sendsView_}) {
             addAndMakeVisible(*b);
             b->setToggleable(true);
             b->setWantsKeyboardFocus(true);
@@ -36,9 +40,13 @@ public:
         eqView_.setComponentID("rackvoice.eq");
         gateView_.setButtonText(t("噪声门"));
         eqView_.setButtonText(t("四段均衡"));
-        gateView_.onClick=[this]{ showGate(true); };
-        eqView_.onClick=[this]{ showGate(false); };
-        showGate(false);
+        sendsView_.setComponentID("rackvoice.sends");
+        sendsView_.setButtonText(t("混响 / 延迟"));
+        sendsView_.setTooltip(t("编辑发送草稿，不开启监听"));
+        gateView_.onClick=[this]{ show(Processor::gate); };
+        eqView_.onClick=[this]{ show(Processor::eq); };
+        sendsView_.onClick=[this]{ show(Processor::sends); };
+        show(Processor::eq);
         backingPick_.setButtonText(t("导入伴奏"));
         backingPick_.setTitle(t("导入本地伴奏预览，不开启播放"));
         backingPick_.onClick=[this] {
@@ -88,6 +96,7 @@ public:
     [[nodiscard]] bool selectingBackingPreview() const noexcept { return backingInFlight_ || bool(backingChooser_); }
 
     [[nodiscard]] RackGatePanel& gateDraft() noexcept { return gate_; }
+    [[nodiscard]] RackSendsPanel& sendsDraft() noexcept { return sendsDraft_; }
     [[nodiscard]] FourBandEqPanel& eqDraft() noexcept { return eq_; }
 
     void paint(juce::Graphics& g) override {
@@ -141,9 +150,10 @@ public:
         auto stateText=backingNote_.isEmpty()?t("仅预览，播放未开启"):backingNote_;
         label(g,stateText,status.reduced(4,0),subdued,11.f);
 
-        auto c=body(g,sends,t("发送"),{});
-        dial(g,c.removeFromTop(c.getHeight()/2),t("混响"));
-        dial(g,c,t("延迟"));
+        auto c=body(g,sends,t("发送"),t("草稿"));
+        c.removeFromTop(29);
+        row(g,c.removeFromTop(25),t("混响"),sendsDraft_.summary(false));
+        row(g,c.removeFromTop(25),t("延迟"),sendsDraft_.summary(true));
 
         auto d=body(g,output,t("输出"),{});
         auto pair = d.removeFromLeft(d.getWidth()/2);
@@ -157,6 +167,7 @@ public:
         eqArea.removeFromBottom(28);
         eq_.setBounds(eqArea.removeFromBottom(eqHeight()).reduced(1));
         gate_.setBounds(eq_.getBounds());
+        sendsDraft_.setBounds(eq_.getBounds());
         auto mic=eqArea.withTrimmedTop(65).removeFromLeft(juce::jlimit(140,205,getWidth()/5));
         mic.removeFromTop(29);
         mic=mic.reduced(8,7);
@@ -172,15 +183,21 @@ public:
         b.removeFromTop(65);
         b.removeFromLeft(juce::jlimit(140,205,getWidth()/5)+6);
         b.removeFromRight(juce::jlimit(162,248,getWidth()/4)+6);
-        b.removeFromRight(juce::jlimit(107,143,getWidth()/8+12)+6);
+        b.removeFromRight(6);
+        auto sends=b.removeFromRight(juce::jlimit(107,143,getWidth()/8+12));
+        b.removeFromRight(6);
+        sends.removeFromTop(29);
+        sendsView_.setBounds(sends.reduced(8,7).removeFromTop(29).reduced(0,1));
         backingPick_.setBounds(b.removeFromTop(29).removeFromRight(96).reduced(4,3));
     }
 private:
-    void showGate(bool gate) {
-        gateView_.setToggleState(gate,juce::dontSendNotification);
-        eqView_.setToggleState(!gate,juce::dontSendNotification);
-        gate_.setVisible(gate);
-        eq_.setVisible(!gate);
+    void show(Processor p) {
+        gateView_.setToggleState(p==Processor::gate,juce::dontSendNotification);
+        eqView_.setToggleState(p==Processor::eq,juce::dontSendNotification);
+        sendsView_.setToggleState(p==Processor::sends,juce::dontSendNotification);
+        gate_.setVisible(p==Processor::gate);
+        eq_.setVisible(p==Processor::eq);
+        sendsDraft_.setVisible(p==Processor::sends);
     }
     int eqHeight() const noexcept { return juce::jlimit(145,212,getHeight()/3); }
     static void drawPeaks(juce::Graphics& g,Rect area,const std::array<voxgleam::rack::Envelope,
@@ -344,16 +361,6 @@ private:
         label(g,status,r.removeFromTop(19),subdued,11.f,juce::Justification::centred);
         meter(g,r.reduced(juce::jmax(1,r.getWidth()/7),1));
     }
-    static void dial(juce::Graphics& g,Rect r,const juce::String& name) {
-        label(g,name,r.removeFromTop(24).reduced(5,0),subdued,12.f);
-        label(g,t("未启用"),r.removeFromBottom(20),subdued,10.5f,juce::Justification::centred);
-        const auto size=juce::jmax(1,juce::jmin(r.getWidth()-14,r.getHeight()-4,54));
-        auto disc=r.withSizeKeepingCentre(size,size).toFloat();
-        g.setColour(well); g.fillEllipse(disc);
-        g.setColour(rail); g.drawEllipse(disc,1.4f);
-        g.drawLine(disc.getCentreX(),disc.getCentreY(),disc.getX()+disc.getWidth()*.28f,
-                   disc.getY()+disc.getHeight()*.57f,1.3f);
-    }
     void scan() {
         if (inFlight_) return;
         if (worker_.joinable()) worker_.join();
@@ -411,7 +418,8 @@ private:
     juce::TextButton check_,notArmed_,backingPick_;
     FourBandEqPanel eq_;
     RackGatePanel gate_;
-    juce::TextButton gateView_,eqView_;
+    RackSendsPanel sendsDraft_;
+    juce::TextButton gateView_,eqView_,sendsView_;
     juce::Label state_,detail_;
     uint64_t generation_{};
     bool inFlight_{};

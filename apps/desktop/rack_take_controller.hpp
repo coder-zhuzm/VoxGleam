@@ -247,8 +247,11 @@ private:
             const auto folder=fs::canonical(s.folder,e);
             // Never follow a retargeted symlink/alias from the remembered UI
             // directory, create a new root, or guess another destination.
-            if(e || folder!=s.folder || !fs::is_directory(folder,e) || e ||
-               takeCounter_==std::numeric_limits<std::uint64_t>::max()) {
+            if(e || folder!=s.folder || !fs::is_directory(folder,e) || e) {
+                notice_=OutputNotice::directoryUnavailable;
+                return;
+            }
+            if(takeCounter_==std::numeric_limits<std::uint64_t>::max()) {
                 notice_=OutputNotice::writeFailed;
                 return;
             }
@@ -379,7 +382,8 @@ public:
         return {false,v.ready&&!directory_.empty()&&!pickerOpen_,!v.busy&&!pickerOpen_,v.pairs,v.controls,
                 v.monitor,v.stream,v.note,v.frames,v.saved.rate?v.saved.rate:v.rate,
                 directory_.empty()?text("请选择保存目录"):label_,v.saved.clippedSamples,
-                true,v.ready?v.epoch:0,v.saved.tracks,destination};
+                true,v.ready?v.epoch:0,v.saved.tracks,destination,
+                TakeRouteEvidence{v.ready,!directory_.empty(),pickerOpen_}};
     }
     void selectFolder() override {
         if(pickerOpen_ || owner_.view().busy) return;

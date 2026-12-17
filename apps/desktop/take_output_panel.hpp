@@ -3,6 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <functional>
+#include <optional>
 #include <utility>
 
 namespace desktop {
@@ -11,8 +12,14 @@ namespace takeRecording=voxgleam::recording;
 
 enum class OutputNotice {
     unavailable, ready, queued, recording, stopping, writing, saved,
-    captureLost, frameGap, queueFull, writeFailed, invalidAudio, noFrames, targetExists, rejected
+    captureLost, frameGap, queueFull, writeFailed, invalidAudio, noFrames, targetExists, rejected, directoryUnavailable
 };
+// These are observations from the existing port, not driver capabilities.
+// canRecord remains the authoritative owner/UI start gate.
+struct TakeRouteEvidence {
+    bool captureReady{}, folderChosen{}, folderPickerOpen{}, readOnly{};
+};
+
 struct TakePanelSnapshot {
     bool synthetic{}, canRecord{}, canChooseFolder{};
     takeRouting::Pairs pairs;
@@ -27,6 +34,7 @@ struct TakePanelSnapshot {
     voxgleam::rack::Id checkpointEpoch{}; // exact lease supplying the opt-in
     takeRecording::Tracks savedTracks{};
     juce::String savedDirectory{}; // committed take, not the next recording root
+    std::optional<TakeRouteEvidence> route{};
 };
 
 // Message-thread port. Implementations translate fresh explicit intents to
@@ -53,6 +61,7 @@ public:
         label(title_,t("录音与输出"),paper_,16,true);
         label(mode_,{},muted_,12); mode_.setJustificationType(Justification::centredRight);
         label(route_,{},muted_,12);
+        route_.setComponentID("take.route");
         label(leaf_,{},muted_,12);
         label(clock_,{},paper_,18,true);
         clock_.setComponentID("take.clock");
@@ -60,6 +69,8 @@ public:
         label(status_,{},paper_,13); status_.setComponentID("take.status");
         label(tapLabel_,t("分轨 / WAV 24-bit"),muted_,12);
         button(folder_,t("目录"),"take.folder",[this]{port_.selectFolder(); refresh();});
+        folder_.setTitle(t("选择本地保存目录"));
+        folder_.setTooltip(t("选择本地保存目录"));
         button(record_,t("录音"),"take.record",[this]{act();});
         record_.setColour(TextButton::buttonColourId,juce::Colour::fromRGB(102,47,53));
         button(checkpoint_,t("中断恢复 · 本次额外写盘"),"take.checkpoint",[this]{
@@ -110,15 +121,20 @@ public:
         checkpoint_.setEnabled(mayChooseCheckpoint(s));
         if(!checkpoint_.isEnabled() || armedCheckpoint_!=s.checkpointEpoch) armedCheckpoint_=0;
         checkpoint_.setToggleState(armedCheckpoint_!=0,dontSendNotification);
-        setBus(monitor_,s.pairs.monitor,s.controls.monitor,s.monitor);
-        setBus(broadcast_,s.pairs.stream,s.controls.stream,s.broadcast);
+        const bool captureReady=s.route?s.route->captureReady:s.canRecord;
+        setBus(monitor_,s.pairs.monitor,s.controls.monitor,s.monitor,captureReady,false);
+        setBus(broadcast_,s.pairs.stream,s.controls.stream,s.broadcast,captureReady,true);
         hear_.setEnabled(s.pairs.monitor && s.controls.monitor.enabled);
         hear_.setToggleState(hear_.isEnabled() && s.controls.monitorVoice,dontSendNotification);
         clock_.setText(elapsed(s.elapsedFrames,s.rate),dontSendNotification);
         leaf_.setText(s.folder.isEmpty()?t("未选目录"):s.folder,dontSendNotification);
-        route_.setText(s.canRecord?t("采集已准备"):t("采集未准备"),dontSendNotification);
-        route_.setColour(Label::textColourId,s.canRecord?accent_:muted_);
-        showStatus(s);
+        route_.setText(captureReady?t("采集已准备"):t("采集未准备"),dontSendNotification);
+        route_.setColour(Label::textColourId,captureReady?accent_:muted_);
+        const auto guide=nextAction(s);
+        route_.setTooltip(guide);
+        record_.setDescription(guide);
+        record_.setTooltip(guide);
+        showStatus(s,guide);
         showManifest(s);
     }
 
@@ -246,10 +262,27 @@ private:
         manifest_.setVisible(body.isNotEmpty() && manifest_.getHeight()>=44);
     }
 
-    void showStatus(const TakePanelSnapshot& s) {
-        // Report only the committed writer counts, not the live bus limiter
-        // or the editable track selection for the user's next take.
-        const auto line=notice(s.notice,!anyTrack());
+    juce::String nextAction(const TakePanelSnapshot& s) const {
+        if(isBusy(s.notice)) return notice(s.notice,false);
+        if(!s.route) return {};
+        const auto facts=*s.route;
+        if(facts.readOnly) return t("仅显示收到的状态 · 不接管设备");
+        if(facts.folderPickerOpen) return t("完成或取消目录选择");
+        if(!facts.captureReady) {
+            if(s.synthetic) return t("等待合成采集路由");
+            return facts.folderChosen?t("目录已选 · 等待已验证的采集路由"):
+                t("未接入已验证的采集路由 · 可先选目录和分轨");
+        }
+        if(!facts.folderChosen) return t("请选择本地保存目录");
+        if(!anyTrack()) return t("勾选至少一条分轨");
+        if(!s.canRecord) return t("暂不能开始录音 · 等待当前操作结束");
+        return t("可开始录音 · 不会自动开启监听或推流");
+    }
+    void showStatus(const TakePanelSnapshot& s,const juce::String& guide) {
+        // Do not replace a terminal writer receipt with the instructions
+        // for a hypothetical next take (those stay on the transport control).
+        const bool setup=s.notice==OutputNotice::ready || s.notice==OutputNotice::unavailable;
+        const auto line=setup && guide.isNotEmpty()?guide:notice(s.notice,!anyTrack());
         juce::String detail,tracks;
         if(s.notice==OutputNotice::saved) {
             for(unsigned i=0;i<s.clippedSamples.size();++i) {
@@ -275,7 +308,7 @@ private:
         return n==OutputNotice::captureLost || n==OutputNotice::frameGap ||
                n==OutputNotice::queueFull || n==OutputNotice::writeFailed ||
                n==OutputNotice::invalidAudio || n==OutputNotice::targetExists ||
-               n==OutputNotice::rejected;
+               n==OutputNotice::rejected || n==OutputNotice::directoryUnavailable;
     }
     static juce::String notice(OutputNotice n,bool empty) {
         switch(n) {
@@ -293,6 +326,7 @@ private:
             case OutputNotice::invalidAudio: return t("录音数据无效 · 未保存");
             case OutputNotice::noFrames: return t("没有录到有效帧");
             case OutputNotice::targetExists: return t("目标已存在 · 未覆盖");
+            case OutputNotice::directoryUnavailable: return t("上次保存目录不可用 · 未保存");
             default: return t("录音未开始");
         }
     }
@@ -352,6 +386,7 @@ private:
         using namespace juce;
         label(row.name,name,paper_,14,true);
         label(row.ready,{},muted_,11);
+        row.ready.setComponentID(id+".readiness");
         button(row.on,t("启用"),id+".on",[this]{sendControls();},true);
         button(row.mute,t("静音"),id+".mute",[this]{sendControls();},true);
         row.on.setTitle(name+t("启用"));
@@ -371,9 +406,21 @@ private:
         addAndMakeVisible(row.meter);
         row.meter.setTitle(name+t("输出峰值"));
     }
-    static void setBus(BusRow& row,bool ready,takeRouting::BusControls intended,takeRouting::BusMeter meter) {
+    static void setBus(BusRow& row,bool ready,takeRouting::BusControls intended,
+                       takeRouting::BusMeter meter,bool captureReady,bool stream) {
         using namespace juce;
-        row.ready.setText(ready?t("已准备"):t("不可用"),dontSendNotification);
+        const auto state=ready?(intended.enabled?(intended.mute?t("已静音"):t("已启用")):t("未启用")):
+                               (captureReady?t("无通道"):t("未接入"));
+        const auto explanation=ready?(stream?t("只控制当前已验证的推流通道；启用推流不会启用监听"):
+                                             t("只控制当前已验证的监听通道；耳返人声另开")):
+                              (captureReady?(stream?t("本次路由未批准推流通道；不会复用监听通道"):
+                                                   t("本次路由未批准监听通道；不会复用推流通道")):
+                                            t("尚无已验证的路由；不会自动打开设备或选择其他通道"));
+        row.ready.setText(state,dontSendNotification);
+        row.ready.setDescription(explanation);
+        row.ready.setTooltip(explanation);
+        row.on.setDescription(explanation);
+        row.on.setTooltip(explanation);
         row.ready.setColour(Label::textColourId,ready?accent_:muted_);
         row.on.setToggleState(ready && intended.enabled,dontSendNotification);
         row.mute.setToggleState(ready && intended.mute,dontSendNotification);

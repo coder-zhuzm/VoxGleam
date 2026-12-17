@@ -74,9 +74,10 @@ public:
     double cursor{-1};
     bool locked{};
     int channel{};
-    std::function<void(float,float)> choose;
+    Wave() { setWantsKeyboardFocus(true); }
+    std::function<void(uint64_t,uint64_t)> choose;
     std::function<void()> startSelection;
-    std::function<void(float)> seek;
+    std::function<void(uint64_t)> seek;
     void paint(Graphics& g) override {
         const auto r = graphBounds();
         g.fillAll(graph);
@@ -111,10 +112,9 @@ public:
             }
         }
         if (total == 0) return;
-        const auto from = drag ? std::min(anchor, edge) : static_cast<float>(static_cast<double>(a) / total);
-        const auto to = drag ? std::max(anchor, edge) : static_cast<float>(static_cast<double>(b) / total);
-        auto left = r.getX() + from * r.getWidth();
-        auto right = r.getX() + to * r.getWidth();
+        const auto [first,last] = displayedRange();
+        const auto left = pixelAt(first);
+        const auto right = pixelAt(last);
         g.setColour(mint.withAlpha(.12f));
         g.fillRect(left, static_cast<float>(r.getY()), right - left, static_cast<float>(r.getHeight()));
         g.setColour(line.withAlpha(.7f));
@@ -138,36 +138,110 @@ public:
             g.fillPath(pointer);
         }
         g.setColour(muted);
-        g.drawText(tr("拖拉选区  •  最长 30 秒  •  点击选区内定位"), r.getX() + 7, r.getBottom() + 3,
-                   r.getWidth() - 12, 20, Justification::centredLeft);
+        const auto caption = dragging
+            ? timeAt(static_cast<double>(first)/source->info.sampleRate) + "  –  " +
+              timeAt(static_cast<double>(last)/source->info.sampleRate) + "   " +
+              String(static_cast<double>(last-first)/source->info.sampleRate,2) + tr(" 秒") +
+              (last-first == limit() ? tr("（已达上限）") : String())
+            : tr("拖边调整 · 框内移动 · Shift 拖选 · 点击定位 · 最长 ")+String(api::maxSelectionSeconds)+tr(" 秒");
+        g.drawText(caption, r.getX() + 7, r.getBottom() + 3, r.getWidth() - 12, 20, Justification::centredLeft);
+    }
+    using Range = std::pair<uint64_t,uint64_t>;
+    Range displayedRange() const { return dragging ? preview : Range{a,b}; }
+    void cancelDrag() {
+        mode=Mode::none;
+        dragging=false;
+        repaint();
+    }
+    void focusLost(FocusChangeType) override { cancelDrag(); }
+    void visibilityChanged() override { if (!isVisible()) cancelDrag(); }
+    bool keyPressed(const KeyPress& key) override {
+        if (key!=KeyPress::escapeKey || mode==Mode::none) return false;
+        cancelDrag();
+        return true;
+    }
+    void mouseMove(const MouseEvent& e) override {
+        const auto hit=hitTestAt(e);
+        setMouseCursor(hit==Mode::left || hit==Mode::right ? MouseCursor::LeftRightResizeCursor :
+                       hit==Mode::move ? MouseCursor::DraggingHandCursor :
+                       hit==Mode::create ? MouseCursor::CrosshairCursor : MouseCursor::NormalCursor);
     }
     void mouseDown(const MouseEvent& e) override {
-        if (!source || locked || !graphBounds().contains(e.getPosition())) return;
+        cancelDrag();
+        const auto hit=hitTestAt(e);
+        if (hit==Mode::none) return;
         if (startSelection) startSelection();
-        anchor = edge = xAt(e.x); armed = true;
+        if (isShowing()) grabKeyboardFocus();
+        mode=hit;
+        downX=e.x;
+        anchor=frameAt(e.x);
     }
-    void mouseDrag(const MouseEvent& e) override {
-        if (!armed || locked) return;
-        edge = xAt(e.x);
-        drag = e.getDistanceFromDragStart() > 3;
-        repaint();
-    }
-    void mouseUp(const MouseEvent&) override {
-        if (!armed) return;
-        armed = false;
-        if (drag && !locked && choose) choose(std::min(anchor, edge), std::max(anchor, edge));
-        else if (!locked && seek) seek(anchor);
-        drag = false;
-        repaint();
+    void mouseDrag(const MouseEvent& e) override { track(e.x); }
+    void mouseUp(const MouseEvent& e) override {
+        // The last drag event may precede the actual release position.
+        track(e.x);
+        if (mode==Mode::none) return;
+        const auto [first,last]=displayedRange();
+        const bool commit=dragging;
+        cancelDrag();
+        if (commit) {
+            if ((first!=a || last!=b) && choose) choose(first,last);
+        } else if (seek) seek(anchor);
     }
 private:
+    enum class Mode { none,create,left,right,move };
     juce::Rectangle<int> graphBounds() const { return getLocalBounds().reduced(8, 0).withTrimmedTop(27).withTrimmedBottom(26); }
-    float xAt(int x) const {
-        auto r = graphBounds();
-        return jlimit(0.f, 1.f, static_cast<float>(x - r.getX()) / std::max(1, r.getWidth()));
+    uint64_t limit() const { return uint64_t(source->info.sampleRate)*api::maxSelectionSeconds; }
+    float pixelAt(uint64_t frame) const {
+        const auto r=graphBounds();
+        return static_cast<float>(r.getX()+r.getWidth()*static_cast<double>(frame)/source->info.totalFrames);
     }
-    bool drag{}, armed{};
-    float anchor{}, edge{};
+    uint64_t frameAt(int x) const {
+        const auto r=graphBounds();
+        const auto width=static_cast<uint64_t>(std::max(1,r.getWidth()));
+        const auto px=static_cast<uint64_t>(jlimit(r.getX(),r.getRight(),x)-r.getX());
+        return (source->info.totalFrames*px + width/2)/width;
+    }
+    Mode hitTestAt(const MouseEvent& e) const {
+        if (!source || locked || channel<0 || !source->info.totalFrames || graphBounds().isEmpty() ||
+            !graphBounds().expanded(5,0).contains(e.getPosition())) return Mode::none;
+        if (e.mods.isShiftDown()) return Mode::create;
+        const auto left=std::abs(pixelAt(a)-e.x), right=std::abs(pixelAt(b)-e.x);
+        if (std::min(left,right)<=5.f) return left<right ? Mode::left : Mode::right;
+        const auto at=frameAt(e.x);
+        return at>a && at<b && b-a<source->info.totalFrames ? Mode::move : Mode::create;
+    }
+    void track(int x) {
+        if (mode==Mode::none) return;
+        if (locked || !source) { cancelDrag(); return; }
+        const bool resize=mode==Mode::left || mode==Mode::right;
+        if (!dragging && std::abs(x-downX)<(resize ? 1 : 3)) return;
+        dragging=true;
+        const uint64_t total=source->info.totalFrames;
+        const uint64_t minLength=std::min<uint64_t>(source->info.sampleRate/2,total);
+        const uint64_t maxLength=std::min(limit(),total);
+        const auto at=frameAt(x);
+        // Same half-open frame range for live paint and commit. Never round
+        // the stationary edge (or a moved selection's length) through pixels.
+        if (mode==Mode::move) {
+            const auto first=at>=anchor ? a+std::min(at-anchor,total-b) : a-std::min(anchor-at,a);
+            preview={first,first+(b-a)};
+        } else if (resize && x==downX) {
+            preview={a,b};
+        } else if (mode==Mode::left || (mode==Mode::create && at<anchor)) {
+            const auto last=std::max(mode==Mode::left ? b : anchor,minLength);
+            preview={std::clamp(at,last-std::min(last,maxLength),last-minLength),last};
+        } else {
+            const auto first=std::min(mode==Mode::right ? a : anchor,total-minLength);
+            preview={first,std::clamp(at,first+minLength,std::min(first+maxLength,total))};
+        }
+        repaint();
+    }
+    Mode mode{Mode::none};
+    bool dragging{};
+    int downX{};
+    uint64_t anchor{};
+    Range preview{};
 };
 
 
@@ -721,11 +795,10 @@ public:
             else if (!busy && !clipsReady && session.isDirectory())
                 session.getChildFile("analysis.json").revealToUser();
         };
-        wave.choose = [this](float l, float r) { changeRange(l, r); };
-        wave.seek = [this](float at) {
+        wave.choose = [this](uint64_t l, uint64_t r) { changeRange(l, r); };
+        wave.seek = [this](uint64_t at) {
             if (!source || !clipsReady || end <= start) return;
-            const auto n = static_cast<uint64_t>(std::round(at * source->info.totalFrames));
-            pendingSeek = static_cast<size_t>(std::clamp(n, start, end - 1) - start);
+            pendingSeek = static_cast<size_t>(std::clamp(at, start, end - 1) - start);
             if (output.opened()) output.player.seek(pendingSeek);
         };
         devices.setTextWhenNothingSelected(tr("选择输出…"));
@@ -1075,7 +1148,7 @@ private:
         if (rackVisible || interactionsLocked() || !clipsReady || session==File()) return;
         if (clipsReady->count<2 || clipsReady->count>4 ||
             (clipsReady->rate!=44100 && clipsReady->rate!=48000) ||
-            clipsReady->length<=0 || clipsReady->length>clipsReady->rate*30) {
+            clipsReady->length<=0 || clipsReady->length>clipsReady->rate*api::maxSelectionSeconds) {
             statusText(tr("试听文件不可用，请重新生成。"));
             return;
         }
@@ -1280,13 +1353,12 @@ private:
             if (picked.isDirectory() && !self.interactionsLocked() && !self.rackVisible) self.startExport(picked);
         });
     }
-    void changeRange(float l, float r) {
+    void changeRange(uint64_t first, uint64_t last) {
         if (!source || interactionsLocked()) return;
         const auto& i = source->info;
-        const auto first = std::min<uint64_t>(static_cast<uint64_t>(std::round(l * i.totalFrames)), i.totalFrames - 1);
-        const auto last = std::min({static_cast<uint64_t>(std::round(r * i.totalFrames)), i.totalFrames, first + static_cast<uint64_t>(i.sampleRate) * 30});
-        if (last <= first || last - first < std::min<uint64_t>(i.sampleRate / 2, i.totalFrames)) {
-            statusText(tr("选区至少需要半秒。")); return;
+        if (last>i.totalFrames || last<=first || last-first>uint64_t(i.sampleRate)*api::maxSelectionSeconds ||
+            last-first<std::min<uint64_t>(i.sampleRate/2,i.totalFrames)) {
+            statusText(tr("选区超出范围。")); return;
         }
         start = first; end = last; invalidate(); statusText(tr("选区已更新。")); update();
     }
@@ -1517,6 +1589,7 @@ void Workbench::update() {
     openProject.setEnabled(!locked);
     saveProject.setEnabled(!locked && canSaveProject());
     wave.locked = locked || !channelReady;
+    if (wave.locked || !hasSource || wave.a!=start || wave.b!=end) wave.cancelDrag();
     wave.channel = channelReady ? (stereo ? channel.getSelectedId() - 1 : 0) : -1;
 #if JUCE_WINDOWS
     play.setEnabled(!locked && ready); loop.setEnabled(!locked && ready);
@@ -1678,7 +1751,7 @@ void Workbench::load(const File& input,const File& demoFolder) {
             } else {
                 safe->source = *result;
                 if (isDemo && safe->parent==File()) safe->parent=demoFolder;
-                safe->end = std::min<uint64_t>(result->info.totalFrames, result->info.sampleRate * 30ULL);
+                safe->end = std::min<uint64_t>(result->info.totalFrames, uint64_t(result->info.sampleRate) * api::maxSelectionSeconds);
                 safe->statusText(tr("已打开。拖拉波形可调整选区。"));
             }
             safe->update();
@@ -1695,7 +1768,9 @@ void Workbench::load(const File& input,const File& demoFolder) {
                 const auto file = safe->proofTarget;
                 safe->proofTarget = File();
                 if (safe->source) {
-                    safe->changeRange(0.125f, 0.875f);
+                    const auto frames=safe->source->info.totalFrames;
+                    const auto first=(frames+4)/8;
+                    safe->changeRange(first,std::min<uint64_t>((frames*7+4)/8,first+uint64_t(safe->source->info.sampleRate)*api::maxSelectionSeconds));
                     safe->goal.setSelectedId(2, dontSendNotification);
                     safe->saveProjectTo(file);
                 }
@@ -2076,7 +2151,7 @@ void Workbench::loadCheckedProject(const Switch& op) {
                 safe->source=std::move(*opened);
                 safe->start=0;
                 safe->end=std::min<uint64_t>(safe->source->info.totalFrames,
-                                             safe->source->info.sampleRate*30ULL);
+                                             uint64_t(safe->source->info.sampleRate)*api::maxSelectionSeconds);
             } else if (apply) {
                 const auto& next=*op->checked;
                 const auto& p=next.manifest;

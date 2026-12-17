@@ -75,7 +75,7 @@ int main(int argc,char** argv) {
         const auto bounds=session(r,"bounds");
         refused([&]{ a::publish(bounds,"../escaped",shape); },bounds);
         refused([&]{ a::publish(bounds,seed,{5,48000,10}); },bounds);
-        refused([&]{ a::publish(bounds,seed,{2,48000,1440001}); },bounds);
+        refused([&]{ a::publish(bounds,seed,{2,48000,48000ULL*180+1}); },bounds);
         refused([&]{ a::publish(bounds,seed,{2,44100,shape.frames}); },bounds);
         std::cout<<"PASS path and dimensions validated\n";
         const auto dir=session(r,"nonregular",1); fs::create_directory(dir/"B.wav");

@@ -264,8 +264,8 @@ private:
             if (matched) return {Error::ambiguous,t("插件身份冲突")};
             matched=&c;
         }
-        if (!matched) return {Error::missing,t("插件缺失")};
-        if (!matched->candidate.allowed) return {Error::blocked,t("插件被禁止")};
+        if (!matched) return {Error::missing,t("精确版本未核验")};
+        if (!matched->candidate.allowed) return {Error::blocked,t("未批准用于配置")};
         return {Error::ok,matched->displayName.isEmpty()?t("未命名插件"):matched->displayName};
     }
     bool mutableNow() const { return !editor_.locked(); }
@@ -392,12 +392,17 @@ private:
         note(t("已移除副本 · 当前配置保留"),false);
         if (scene_.isShowing()) scene_.grabKeyboardFocus();
     }
-    bool commit(rackScene::Scene draft) {
-        const auto r=editor_.replace(draft,inventory_);
-        if (!r) { describe(r); return false; }
+    void changed() {
         ++inventoryEpoch_;
         active_=t("工作配置");
         note(t("机架配置已更新"),false);
+    }
+    bool commit(rackScene::Scene draft) {
+        if (auto result=editor_.replace(draft,inventory_); !result) {
+            describe(result);
+            return false;
+        }
+        changed();
         return true;
     }
     void bypass(std::size_t i) {
@@ -407,10 +412,9 @@ private:
         commit(std::move(draft));
     }
     void remove(std::size_t i) {
-        auto draft=editor_.snapshot().current;
-        if (!draft.slots[i]) return;
-        draft.slots[i].reset();
-        if (commit(std::move(draft)) && scene_.isShowing()) scene_.grabKeyboardFocus();
+        if (auto result=editor_.removeSlot(i); !result) return describe(result);
+        changed();
+        if (scene_.isShowing()) scene_.grabKeyboardFocus();
     }
     void move(std::size_t i,int delta) {
         auto draft=editor_.snapshot().current;

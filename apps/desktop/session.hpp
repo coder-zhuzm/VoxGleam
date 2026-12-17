@@ -120,7 +120,7 @@ inline std::unique_ptr<ClipSet> clips(const File& session, std::stop_token stop)
     auto result = std::make_unique<ClipSet>();
     const auto samples = static_cast<int64>(manifest.getProperty("sampleCount", 0));
     const auto rate = static_cast<double>(manifest.getProperty("sampleRateHz", 0));
-    if (!std::isfinite(rate) || rate < 44100 || rate > 192000 || samples <= 0 || samples > rate * 30)
+    if ((rate!=44100 && rate!=48000) || samples <= 0 || samples > rate * api::maxSelectionSeconds)
         throw std::runtime_error("Invalid audition length");
     result->rate = rate;
     result->length = static_cast<int>(samples);

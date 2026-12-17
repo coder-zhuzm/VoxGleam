@@ -49,7 +49,7 @@ inline fs::path publish(const fs::path& session, std::string_view suffix, Shape 
     if (suffix.size()<8 || suffix.size()>32 ||
         suffix.find_first_not_of("0123456789abcdef")!=std::string_view::npos ||
         shape.tracks<2 || shape.tracks>4 || (shape.rate!=44100 && shape.rate!=48000) ||
-        shape.frames==0 || shape.frames>std::uint64_t(shape.rate)*30)
+        shape.frames==0 || shape.frames>std::uint64_t(shape.rate)*voxgleam::app::maxSelectionSeconds)
         throw dd::Invalid("invalid external audition parameters");
     detail::requireSession(session);
     const auto destination=session/("Listen-"+std::string(suffix));

@@ -65,10 +65,29 @@ def run(exe,probe,root,rate):
     assert report["selection"]["frameCount"]==count
     assert report["selection"]["sourceFrames"]==length
     assert report["sampleCount"]==count
+    # A clean, 180s + one-frame source: reject overlength independently of
+    # the NaNs in song.wav. Accept the exact upper limit starting on frame 1.
+    boundary=work/"limit.wav"
+    wav(boundary,rate,length+1,1,data)
+    bound_hash=content(boundary)
+    exact=work/"exact"
+    call("analyze","--input",boundary,"--out",exact,"--start-frame",1,"--frame-count",length)
+    exact_doc=json.loads((exact/"analysis.json").read_text())
+    assert exact_doc["selection"]["startFrame"]==1 and exact_doc["sampleCount"]==length
+    for n,flags in enumerate([(),("--start-frame",0,"--frame-count",length+1)]):
+        bad=work/f"too-long-{n}"
+        call("analyze","--input",boundary,"--out",bad,*flags,expected=2)
+        assert not bad.exists()
+    assert content(boundary)==bound_hash
+    # Raising the dry selection cap must not expand the separate room sample.
+    room=work/"long-room.wav"
+    wav(room,rate,rate*30+1,0,data)
+    bad=work/"room-rejected"
+    call("analyze","--input",excerpt,"--room",room,"--out",bad,expected=2)
+    assert not bad.exists()
     for n,flags in enumerate([(),("--start-frame",start),
                                ("--start-frame",length,"--frame-count",1),
                                ("--start-frame",start,"--frame-count",0),
-                               ("--start-frame",start,"--frame-count",rate*31),
                                ("--start-frame",2**64-1,"--frame-count",count),
                                ("--start-frame",start-1,"--frame-count",count)]):
         bad=work/f"invalid-{n}"
@@ -106,7 +125,7 @@ def run(exe,probe,root,rate):
     assert not list(work.glob(".voxgleam-pending*"))
     assert content(p)==before, "source content changed"
     assert p.stat().st_mtime_ns==mtime, "source mtime changed"
-    print(f"PASS {rate} Hz: 180 s -> exactly 20 s, off-interval NaNs ignored, "
+    print(f"PASS {rate} Hz: 180s allowed, +1 frame refused, room still bounded at 30s; 180 s -> exactly 20 s, off-interval NaNs ignored, "
           "byte-matched WAVs, stereo channel checks, source SHA unchanged, stale/invalid/raced/cancelled rejected")
 
 if __name__=="__main__":

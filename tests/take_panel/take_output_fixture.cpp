@@ -19,6 +19,95 @@ namespace rack=voxgleam::rack;
 namespace rec=voxgleam::recording;
 namespace fs=std::filesystem;
 
+// Exercise distinct prerequisites without using the native picker/device.
+void routeCheck() {
+    const auto check=[](bool yes,const char* why) {if(!yes) throw std::runtime_error(why);};
+    const auto text=[](const char* value) {return String::fromUTF8(value);};
+    struct Port final : TakeOutputPort {
+        TakePanelSnapshot state;
+        unsigned actions{};
+        [[nodiscard]] TakePanelSnapshot snapshot() const override {return state;}
+        void selectFolder() override {++actions;}
+        void record(rec::Tracks,rack::Id) override {++actions;}
+        void stopRecording() override {++actions;}
+        void updateBuses(routing::DualControls) override {++actions;}
+    } port;
+    desktop::TakeOutputPanel panel(port);
+    panel.setSize(880,405);
+    const auto label=[&](const char* id)->const Label& {
+        const auto* item=dynamic_cast<Label*>(panel.findChildWithID(id));
+        check(item!=nullptr,id);
+        return *item;
+    };
+    const auto button=[&](const char* id)->TextButton& {
+        auto* item=dynamic_cast<TextButton*>(panel.findChildWithID(id));
+        check(item!=nullptr,id);
+        return *item;
+    };
+    const auto& why=label("take.status");
+    const auto& capture=label("take.route");
+    const auto& monitoring=label("take.monitor.readiness");
+    const auto& broadcast=label("take.broadcast.readiness");
+    auto& record=button("take.record");
+    auto& s=port.state;
+    s.route=desktop::TakeRouteEvidence{};
+    s.canChooseFolder=true;
+    panel.refresh();
+    check(why.getText()==text("未接入已验证的采集路由 · 可先选目录和分轨") &&
+          capture.getText()==text("采集未准备") &&
+          broadcast.getText()==text("未接入") &&
+          button("take.folder").isEnabled() && !record.isEnabled(),"no native lease");
+    s.route->folderChosen=true;
+    panel.refresh();
+    check(why.getText()==text("目录已选 · 等待已验证的采集路由") && !record.isEnabled(),"folder is not a lease");
+    s.notice=OutputNotice::ready;
+    s.route->captureReady=true;
+    s.route->folderChosen=false;
+    s.pairs={true,false};
+    panel.refresh();
+    check(capture.getText()==text("采集已准备") && why.getText()==text("请选择本地保存目录") &&
+          monitoring.getText()==text("未启用") && broadcast.getText()==text("无通道") &&
+          !button("take.broadcast.on").isEnabled() && !record.isEnabled(),"route missing only a folder");
+    check(broadcast.getDescription().contains(text("不会复用监听通道")),"unsafe channel advice");
+    s.route->folderPickerOpen=true;
+    s.canChooseFolder=false;
+    panel.refresh();
+    check(why.getText()==text("完成或取消目录选择") && !button("take.folder").isEnabled(),"picker is not a route error");
+    s.route->folderPickerOpen=false;
+    s.route->folderChosen=true;
+    s.canRecord=true;
+    s.pairs={false,true};
+    s.controls.stream={true,true,.5f};
+    button("take.track.0").setToggleState(false, dontSendNotification);
+    panel.refresh();
+    check(why.getText()==text("勾选至少一条分轨") && !record.isEnabled() &&
+          monitoring.getText()==text("无通道") && broadcast.getText()==text("已静音") &&
+          !button("take.monitor.on").isEnabled() && button("take.broadcast.on").isEnabled(),
+          "stream-only route or empty selection");
+    s.controls.stream.mute=false;
+    button("take.track.0").setToggleState(true,dontSendNotification);
+    panel.refresh();
+    check(why.getText().contains(text("不会自动开启监听或推流")) && record.isEnabled() &&
+          broadcast.getText()==text("已启用"),"separate output intent");
+    s.notice=OutputNotice::recording;
+    panel.refresh();
+    check(record.isEnabled() && why.getText()==text("录音中") &&
+          !button("take.track.0").isEnabled(),"guide overrode active transport");
+    s.notice=OutputNotice::writeFailed;
+    s.route->folderPickerOpen=true;
+    panel.refresh();
+    check(why.getText()==text("写盘失败 · 未保存") &&
+          record.getTooltip()==text("完成或取消目录选择"),"guide overrode terminal receipt");
+    s.notice=OutputNotice::unavailable;
+    s.route=desktop::TakeRouteEvidence{true,true,false,true};
+    s.canRecord=false;
+    s.canChooseFolder=false;
+    panel.refresh();
+    check(why.getText()==text("仅显示收到的状态 · 不接管设备") &&
+          !record.isEnabled() && !port.actions,"observation inferred a start");
+    std::cout<<"PASS route help: independent capture/folder/picker/stems, monitor-only/stream-only, busy/error priority, no action"<<std::endl;
+}
+
 // Exercise the actual owner, snapshot and label. Only the clock and taps
 // are synthetic. No chooser, native audio, user folder or stream is opened.
 void receiptCheck(const fs::path& directory) {
@@ -176,7 +265,9 @@ void receiptCheck(const fs::path& directory) {
     savedFiles(10,n);
     check(manifest->getText().contains(String::fromUTF8("分轨 02")),"lost Unicode path");
     check(owner.postStart(id,extra/"absent",all),"start with missing root");
-    owner.service(); cleared(OutputNotice::writeFailed);
+    owner.service(); cleared(OutputNotice::directoryUnavailable);
+    check(status->getText()==String::fromUTF8("上次保存目录不可用 · 未保存") &&
+          fs::is_directory(*defaultTake) && !fs::exists(extra/"absent"),"unusable path or prior take changed");
     close();
     std::cout<<"PASS manifest: unarmed preview, four/raw-only/dry+mix, Unicode path, read-only selection, stale suppression"<<std::endl;
     std::cout<<"PASS receipt: PCM24 clipping, stop and close duration, writer failure, "
@@ -244,7 +335,8 @@ private:
         }
         const bool route=ready_ && graph_.canSubmit(epoch_);
         return {true,route,false,{route,route},controls_,meter(local_),meter(stream_),note,
-                note==OutputNotice::saved?lastFrames_:elapsed_.load(),hz,"Fixture folder",{},true,route?epoch_:0};
+                note==OutputNotice::saved?lastFrames_:elapsed_.load(),hz,"Fixture folder",{},true,route?epoch_:0,{}, {},
+                desktop::TakeRouteEvidence{route,true,false}};
     }
     void selectFolder() override {} // Destination set by the explicit fixture argument only.
     void record(rec::Tracks chosen,rack::Id checkpointEpoch) override {
@@ -419,7 +511,7 @@ public:
         auto p=fs::absolute(fs::path(std::u8string(utf8.begin(),utf8.end())));
         if(!fs::is_directory(p) || !fs::is_empty(p)) throw std::invalid_argument("fixture destination is not empty");
         if(args.size()==2) {
-            if(args[1]=="--receipts") {receiptCheck(p); quit(); return;}
+            if(args[1]=="--receipts") {routeCheck(); receiptCheck(p); quit(); return;}
 #ifndef _WIN32
             rlimit limit{};
             if(args[1]!="--disk-limit" || getrlimit(RLIMIT_FSIZE,&limit)!=0) throw std::runtime_error("fixture limit");

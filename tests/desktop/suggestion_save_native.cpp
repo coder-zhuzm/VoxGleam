@@ -64,9 +64,9 @@ private:
         button->triggerClick();
         return true;
     }
-    void grabCapture(const char* name="save-panel-synthetic.png") {
+    void grabCapture(const char* name="save-panel-synthetic.png",Image picture={}) {
         if (hosted_) return; // No screenshots from disposable-runner mode.
-        const auto picture=panel_.createComponentSnapshot(panel_.getLocalBounds());
+        if (!picture.isValid()) picture=panel_.createComponentSnapshot(panel_.getLocalBounds());
         FileOutputStream out(root_.getChildFile(name));
         if (out.openedOk()) PNGImageFormat().writeImageToStream(picture,out);
     }
@@ -129,8 +129,29 @@ private:
                 if (!status("重复")) return;
                 if (input->getHighlightedRegion().getStart()!=input->getText().lastIndexOf(R"("hpfHz")") ||
                     apply->isEnabled()) return done(false,"wrong duplicate key highlighted");
-                input->setText(R"({"schemaVersion":1,"params":{"hpfHz":75,"eq[0].db":-4.5}})");
+                input->setText(R"({"schemaVersion":1,"params":{"eq[0].hz":2e3}})");
+                step_=124; break;
+            case 124:
+                if (!status("重新校验")) return;
+                validate->triggerClick(); ++step_; break;
+            case 125:
+                if (!status("不加引号或指数")) return;
+                if (!status("eq[0].hz") || status("2e3") ||
+                    input->getHighlightedText()!=R"("eq[0].hz")" || apply->isEnabled() || target_.revision!=1)
+                    return done(false,"numeric spelling leaked or did not mark its safe field");
+                if (!hosted_) decimalSnapshot_=panel_.createComponentSnapshot(panel_.getLocalBounds());
+                input->setText(R"({"schemaVersion":1,"params":{"eq[1].hz":0,"eq[1].db":1.25}})");
                 ++step_; break;
+            case 126:
+                if (!status("重新校验")) return;
+                validate->triggerClick(); ++step_; break;
+            case 127:
+                if (!status("EQ 2 先设频率")) return;
+                if (!status("增益设为 0") || input->getHighlightedText()!="0" ||
+                    apply->isEnabled() || target_.revision!=1)
+                    return done(false,"EQ dependency did not explain how to fix the disabled band");
+                input->setText(R"({"schemaVersion":1,"params":{"hpfHz":75,"eq[0].db":-4.5}})");
+                step_=106; break;
             case 106:
                 if (!status("重新校验")) return;
                 validate->triggerClick(); ++step_; break;
@@ -197,6 +218,7 @@ private:
                     !file.loadFileAsString().contains("\"hpfHz\": 75.000000")) return done(false,"saved wrong object");
                 approved_=file.loadFileAsString();
                 grabCapture();
+                grabCapture("paste-decimal-synthetic.png",decimalSnapshot_);
                 if (!root_.getChildFile("old.json").replaceWithText(
                         R"({"schemaVersion":0,"params":{"hpfHz":88}})")) return done(false,"no synthetic old file");
                 if (!root_.getChildFile("range.json").replaceWithText(
@@ -204,6 +226,11 @@ private:
                     !root_.getChildFile("forbidden.json").replaceWithText(
                         "{\n\"schemaVersion\":1,\n\"params\":{\n\"private-name\":6}}"))
                     return done(false,"no synthetic file rejection fixtures");
+                if (!root_.getChildFile("decimal.json").replaceWithText(
+                        "{\n\"schemaVersion\":1,\n\"params\":{\n\"comp.attackMs\":1e2}}") ||
+                    !root_.getChildFile("inactive.json").replaceWithText(
+                        "{\n\"schemaVersion\":1,\n\"params\":{\n\"eq[0].hz\":0,\"eq[0].db\":1}}"))
+                    return done(false,"no synthetic value-format fixtures");
                 // Review another proposal without giving up the saved version.
                 input->setText(R"({"schemaVersion":1,"params":{"hpfHz":97}})");
                 validate->triggerClick(); step_=120; break;
@@ -285,6 +312,25 @@ private:
                 if (!status("第 4 行") || !status("未打开") || status("private-name") || status("forbidden.json") ||
                     apply->isEnabled() || input->getText()!=approved_ || target_.revision!=beforeOpen_)
                     return done(false,"forbidden file key leaked or left an Apply armed");
+                open->triggerClick(); step_=128; break;
+            case 128:
+                if (modalButton(true,"decimal.json")) ++step_; break;
+            case 129:
+                if (!status("不加引号或指数")) return;
+                if (!status("第 4 行") || !status("comp.attackMs") || !status("未打开") || status("1e2") ||
+                    status("decimal.json") || apply->isEnabled() || input->getText()!=approved_ ||
+                    target_.revision!=beforeOpen_)
+                    return done(false,"decimal file diagnostic changed state or echoed payload");
+                open->triggerClick(); ++step_; break;
+            case 130:
+                if (modalButton(true,"inactive.json")) ++step_; break;
+            case 131:
+                if (!status("EQ 1 先设频率")) return;
+                if (!status("第 4 行") || !status("增益设为 0") || !status("未打开") ||
+                    status("inactive.json") || apply->isEnabled() || input->getText()!=approved_ ||
+                    target_.revision!=beforeOpen_)
+                    return done(false,"dependent EQ file diagnostic changed state or echoed path");
+                grabCapture("file-inactive-eq-synthetic.png");
                 open->triggerClick(); step_=15; break;
             case 15:
                 if (!Component::getCurrentlyModalComponent()) return;
@@ -326,8 +372,8 @@ private:
                 if (save->isEnabled() || copy->isEnabled() || root_.getChildFile("approved.json").loadFileAsString()!=approved_)
                     return done(false,"undo rewrote previous explicitly saved file or allowed stale copy");
                 return done(true,testClipboard_ ?
-                    "real JUCE clipboard handoff, validation guidance/save-open; discard, cancel, stale refusal, Apply/undo" :
-                    "real JUCE validation guidance/save-open; discard, cancel, stale refusal, Apply/undo (clipboard skipped)");
+                    "real JUCE clipboard handoff, decimal/EQ diagnostics, validation, save/open, discard, cancel, stale refusal, Apply/undo" :
+                    "real JUCE decimal/EQ diagnostics, validation, save/open, discard, cancel, stale refusal, Apply/undo (clipboard skipped)");
         }
     }
     File root_;
@@ -338,6 +384,7 @@ private:
     rv::Target target_{{},rv::Transport::stopped,rv::Transport::stopped,1};
     desktop::SuggestionPanel panel_;
     String approved_,oldText_,copied_;
+    Image decimalSnapshot_;
     std::uint64_t beforeOpen_{};
     bool source_{true},owner_{true},advanced_{};
     int step_{},ticks_{};

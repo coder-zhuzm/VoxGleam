@@ -95,8 +95,8 @@ struct WavSource {
         auto r=wanted.value_or(SampleRange{0,info.totalFrames});
         if(!r.frameCount||r.startFrame>=info.totalFrames||r.frameCount>info.totalFrames-r.startFrame)
             throw Invalid("selection outside source WAV");
-        if(r.frameCount>std::uint64_t(info.sampleRate)*30)
-            throw Invalid("select a mono excerpt of no more than 30 seconds");
+        if(r.frameCount>std::uint64_t(info.sampleRate)*maxSelectionSeconds)
+            throw Invalid("select a mono excerpt of no more than "+std::to_string(maxSelectionSeconds)+" seconds");
         return r;
     }
     [[nodiscard]] Wav decode(SampleRange r,std::stop_token stop={},std::optional<unsigned> channel={}) {

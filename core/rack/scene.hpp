@@ -1,6 +1,7 @@
 #pragma once
 #include "core/rack/callback.hpp"
 #include "core/rack/four_band_eq.hpp"
+#include "core/rack/send_draft.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -116,12 +117,9 @@ inline bool validName(std::u8string_view value) {
 }
 inline Result validate(const Scene& s,std::size_t& budget) {
     const auto gain=[](float v,float hi) { return std::isfinite(v) && v>=0 && v<=hi; };
-    const auto& cfg=s.sendSettings;
     Engine probe;
     if (!gain(s.mic.gain,2) || !gain(s.backing.gain,2) || !gain(s.mainGain,2) ||
-        !gain(s.sends.delay,1) || !gain(s.sends.room,1) ||
-        cfg.delayMs<20 || cfg.delayMs>750 || !gain(cfg.delayFeedback,.65f) ||
-        !gain(cfg.roomFeedback,.70f) || !probe.configure(s.gate,s.effects,s.extraEq))
+        !SendDraft{s.sendSettings,s.sends}.valid() || !probe.configure(s.gate,s.effects,s.extraEq))
         return {Error::invalid};
     const auto blank=[](const auto& a) {
         return std::all_of(a.begin(),a.end(),[](auto byte) { return byte==0; });
@@ -215,8 +213,18 @@ public:
         saved_.current.gate=proposed;
         return {};
     }
-    // Edit a copy of current, then commit once. This is the only path for
-    // insert, removal, bypass, reordering and recall of factory/custom scenes.
+    // Stopped send-only edit. Never arm, instantiate plugs or rewrite other fields.
+    [[nodiscard]] Result replaceSends(const SendDraft& displayed,const SendDraft& proposed) noexcept {
+        if (locked()) return {Error::locked};
+        auto& current=saved_.current;
+        if (displayed!=SendDraft{current.sendSettings,current.sends} || !proposed.valid())
+            return {Error::invalid};
+        current.sendSettings=proposed.settings;
+        current.sends=proposed.amounts;
+        return {};
+    }
+    // Edit a copy of current, then commit once. All occupied slots are checked on
+    // insertion, bypass, reordering and recall of factory/custom scenes.
     [[nodiscard]] Result replace(const Scene& draft,Inventory inventory={}) {
         if (locked()) return {Error::locked};
         if (auto r=resolve(draft,inventory); !r) return r;
@@ -225,6 +233,14 @@ public:
         if (auto r=detail::validate(draft,budget); !r) return r;
         Scene next=draft;
         saved_.current=std::move(next);
+        return {};
+    }
+    // Narrow removal stays available after a catalog is revoked. Removing
+    // one insert cannot grant authority to any of the remaining inserts.
+    [[nodiscard]] Result removeSlot(std::size_t index) noexcept {
+        if (locked()) return {Error::locked};
+        if (index>=slotCount || !saved_.current.slots[index]) return {Error::notFound};
+        saved_.current.slots[index].reset();
         return {};
     }
     [[nodiscard]] Result saveAs(std::u8string_view name) {

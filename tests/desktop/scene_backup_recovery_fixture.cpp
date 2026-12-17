@@ -109,6 +109,50 @@ private:
             {7,voxgleam::rack::scan::Status::listed,{{key.uid,"Synthetic FX"}}}};
         check(ws_.acceptCatalog(ws_.beginCatalogRefresh(),{&row,1},{&key,1}),"synthetic inventory refused");
     }
+    bool chooseCatalog(const char* caption,int row=-1,const char* action="关闭",const char* state=nullptr) {
+        auto* dialog=dynamic_cast<AlertWindow*>(Component::getCurrentlyModalComponent());
+        if(!dialog || dialog->getComponentID()!="rackscene.catalog-window") return false;
+        auto* heading=find<Label>(*dialog,[](const auto& c){return c.getComponentID()=="rackscene.catalog-caption";});
+        auto* list=find<ListBox>(*dialog,[](const auto& c){return c.getComponentID()=="rackscene.catalog-list";});
+        auto* allow=dialog->getButton(t("允许配置…"));
+        auto* withdraw=dialog->getButton(t("撤回许可…"));
+        check(heading && heading->getText().contains(t(caption)) && allow && withdraw,"catalog title or actions wrong");
+        if(row>=0) {
+            check(list && row<list->getListBoxModel()->getNumRows(),"catalog row missing");
+            list->selectRow(row);
+            auto* id=find<TextEditor>(*dialog,[](const auto& c){return c.getComponentID()=="rackscene.catalog-identity";});
+            check(id && id->getText().startsWith("UID: ") && id->getText().contains("SHA-256: ") &&
+                  !id->getText().contains(".vst3") && list->getListBoxModel()->getNameForRow(row).contains(t(state)),
+                  "wrong status, missing exact identity, or path exposed");
+            check(allow->isEnabled()==(t(state)==t("未获配置许可")) &&
+                  withdraw->isEnabled()==(t(state)==t("本会话许可")),"wrong action for row state");
+        } else check(!list && !allow->isEnabled() && !withdraw->isEnabled(),"empty catalog actionable");
+        auto* button=dialog->getButton(t(action));
+        check(button && button->isEnabled(),"cannot take intended catalog action");
+        button->triggerClick();
+        return true;
+    }
+    bool acceptPermission(const char* action) {
+        auto* dialog=dynamic_cast<AlertWindow*>(Component::getCurrentlyModalComponent());
+        if(!dialog || dialog->getComponentID()!="rackscene.catalog-confirm") return false;
+        auto* button=dialog->getButton(t(action));
+        check(button && button->isEnabled(),"permission action missing");
+        button->triggerClick();
+        return true;
+    }
+    void mixedCatalog(std::uint64_t generation) {
+        const auto a=original_.users[0].scene.slots[0]->key;
+        const auto b=original_.users[0].scene.slots[2]->key;
+        auto c=b;
+        c.uid[0]=23;
+        const std::array<rs::ScannedModule,4> rows{{
+            {11,"/synthetic/hold.vst3",a.sha256,a.sha256,{11,voxgleam::rack::scan::Status::listed,{{a.uid,"Temporary FX"}}}},
+            {12,"/synthetic/local.vst3",b.sha256,b.sha256,{12,voxgleam::rack::scan::Status::listed,{{b.uid,"Local FX"}}}},
+            {13,"/synthetic/dupe1.vst3",c.sha256,c.sha256,{13,voxgleam::rack::scan::Status::listed,{{c.uid,"Dupe FX"}}}},
+            {14,"/synthetic/dupe2.vst3",c.sha256,c.sha256,{14,voxgleam::rack::scan::Status::listed,{{c.uid,"Dupe FX"}}}}
+        }};
+        check(ws_.acceptCatalog(generation,rows,{&b,1}),"mixed inert catalog refused");
+    }
     bool ready() {
         return !Component::getCurrentlyModalComponent() && control<Button>("rackscene.recall").isEnabled();
     }
@@ -258,8 +302,64 @@ private:
                 check(rs::archive::encode(rs::archive::readBackup(root_,"input"))==rs::archive::encode(original_) &&
                       rs::archive::readBackup(target_,*rs::backupFolderKey(saved_)).users.size()==1 &&
                       std::distance(fs::directory_iterator(target_),{})==1,"session repair rewrote a backup");
-                stopTimer();
                 std::puts("PASS user scene: cancel, reselect, busy, leave, inventory change, name collision, explicit copy, recheck then recall");
+                ws_.revokeCatalog();
+                press("rackscene.catalog"); break;
+            case 40: if(!chooseCatalog("没有可核验的目录")) return; break;
+            case 41:
+                if(!ready()) return;
+                catalogGeneration_=ws_.beginCatalogRefresh();
+                press("rackscene.catalog"); break;
+            case 42: if(!chooseCatalog("等待目录核验")) return; break;
+            case 43:
+                if(!ready()) return;
+                mixedCatalog(catalogGeneration_);
+                press("rackscene.catalog"); break;
+            case 44: if(!chooseCatalog("4 条",2,"关闭","身份重复")) return; break;
+            case 45: if(!ready()) return; press("rackscene.catalog"); break;
+            case 46: if(!chooseCatalog("4 条",1,"关闭","独立许可")) return; break;
+            case 47: if(!ready()) return; press("rackscene.catalog"); break;
+            case 48: if(!chooseCatalog("4 条",0,"允许配置…","未获配置许可")) return; break;
+            case 49: if(!acceptPermission("允许配置")) return; break;
+            case 50:
+                if(!shown("已允许场景配置")) return;
+                unchanged();
+                select(5); press("rackscene.recall"); break;
+            case 51:
+                if(!control<Label>("rackscene.status").getText().contains(t("已召回配置"))) return;
+                expected_.current=original_.users[0].scene;
+                unchanged();
+                press("rackscene.catalog"); break;
+            case 52: if(!chooseCatalog("4 条",0,"撤回许可…","本会话许可")) return; break;
+            case 53:
+                if(!acceptPermission("撤回本会话许可")) return;
+                ws_.acceptTransport(rs::TransportOwner::recording,{2,rs::TransportPhase::active});
+                ws_.acceptTransport(rs::TransportOwner::recording,{3,rs::TransportPhase::stoppedAndDrained});
+                break;
+            case 54:
+                if(!ready()) return;
+                unchanged(); press("rackscene.catalog"); break;
+            case 55: if(!chooseCatalog("4 条",0,"撤回许可…","本会话许可")) return; break;
+            case 56: if(!acceptPermission("撤回本会话许可")) return; break;
+            case 57:
+                if(!shown("已撤回本会话许可")) return;
+                unchanged();
+                check(control<Label>("rackscene.1.name").getText()==t("未批准用于配置") &&
+                      control<Label>("rackscene.3.name").getText()=="Local FX","wrong slot affected");
+                ws_.revokeCatalog();
+                press("rackscene.1.remove"); break;
+            case 58:
+                if(ws_.sceneBank().snapshot().current.slots[0]) return;
+                expected_.current.slots[0].reset();
+                unchanged();
+                press("rackscene.3.remove"); break;
+            case 59:
+                if(ws_.sceneBank().snapshot().current.slots[2]) return;
+                expected_.current.slots[2].reset();
+                unchanged();
+                check(!control<Button>("rackscene.editor").isEnabled(),"native editor incorrectly enabled");
+                stopTimer();
+                std::puts("PASS catalog: absent/pending/verified, exact row states, stale/explicit withdrawal, partial slot removal retains originals");
                 JUCEApplicationBase::getInstance()->quit();
                 break;
         }
@@ -275,6 +375,7 @@ private:
     rs::Snapshot original_,expected_;
     desktop::SceneWorkspace ws_{rs::TransportBinding::noInAppTransportsInThisBuild};
     rs::Bytes initial_;
+    std::uint64_t catalogGeneration_{};
     unsigned step_{},ticks_{},settle_{};
 };
 class App final : public JUCEApplication {

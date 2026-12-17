@@ -34,6 +34,7 @@ struct FileProblem {
     std::size_t line{};
     std::string_view parameter{};
     double low{},high{};
+    suggestion::Hint hint{};
 };
 struct Result {
     Status status{Status::unreadable};
@@ -326,7 +327,7 @@ template <typename Current>
             // Count LF, CRLF, or bare CR as one physical new line. No raw
             // text, rejected value, unknown key, offset or path is returned.
             if (hint.length && hint.offset<text.size() && hint.length<=text.size()-hint.offset) {
-                issue={1,hint.parameter,hint.low,hint.high};
+                issue={1,hint.parameter,hint.low,hint.high,hint.hint};
                 for (std::size_t i=0;i<hint.offset;++i)
                     if (text[i]=='\n' || (text[i]=='\r' && text[i+1]!='\n')) ++issue.line;
             }
