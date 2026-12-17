@@ -1,4 +1,8 @@
 #pragma once
+#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+#include "apps/desktop/mac_capture_snapshot_provider.hpp"
+#include "apps/desktop/reviewed_capture_folder.hpp"
+#endif
 #include "apps/desktop/raw_capture_host.hpp"
 #include "core/recording/mac_capture_bridge.hpp"
 #include "core/rack/endpoint_inventory.hpp"
@@ -106,13 +110,24 @@ class Workspace final : public gui::Component,private gui::Timer {
 public:
 #if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
     explicit Workspace(bool offerSavedPathCopy=false)
+#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+        : Workspace(voxgleam::recording::mac_capture::makeNativeBackend(
+                        [this](const fs::path& folder){return reviewedGrant(folder);}),
+                    &checkLocalFolder,true,offerSavedPathCopy) { setupSnapshotPane(); }
+#else
         : Workspace(voxgleam::recording::mac_capture::makeNativeBackend(),&checkLocalFolder,
                     true,offerSavedPathCopy) {}
+#endif
 #endif
     Workspace(std::unique_ptr<Backend> backend,InspectFolder check,bool nativeDialogs=true,
               bool offerSavedPathCopy=false)
         : inspectFolder_(std::move(check)),nativeDialogs_(nativeDialogs),
+#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+          bridge_(std::make_shared<Bridge>(std::move(backend))),
+          host_(Host::create(bridge_,{
+#else
           host_(Host::create(std::make_shared<Bridge>(std::move(backend)),{
+#endif
               [this](auto rows,auto complete){showInputs(rows,std::move(complete));},
               [this](auto complete){showFolder(std::move(complete));},
               {}, // Manual System Settings guidance only; never launch an external app.
@@ -127,6 +142,10 @@ public:
         setNote(t("录音测试 · 仅原始干声，不播放、不启用监听。"));
     }
     ~Workspace() override {
+#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+        leaveSnapshotPane();
+        heldFolder_.reset();
+#endif
         stopTimer();
         authority_.retire();
         host_->unmount();
@@ -156,11 +175,66 @@ public:
     void requestQuit(Completion action) { beginDeparture(true,std::move(action)); }
     void resized() override {
         auto area=getLocalBounds().reduced(10,7);
-        notice_.setBounds(area.removeFromBottom(30));
+        auto foot=area.removeFromBottom(30);
+#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+        if (snapshotToggle_.isVisible()) snapshotToggle_.setBounds(foot.removeFromRight(135));
+        if (snapshotPane_) snapshotPane_->setBounds(area);
+#endif
+        notice_.setBounds(foot);
         panel_.setBounds(area);
     }
 
 private:
+#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+    using Grant=voxgleam::recording::native_raw_identity::FolderGrant;
+    [[nodiscard]] std::optional<Grant> reviewedGrant(const fs::path& folder) const {
+        if(!snapshotProvider_ || !heldFolder_ || retiring_ || !isShowing() || !selectedFolder_ ||
+           selectedFolder_->path!=folder) return {};
+        const auto fd=heldFolder_->borrow(folder,heldFolderEpoch_);
+        return fd?std::optional<Grant>{Grant{*fd,true}}:std::nullopt;
+    }
+    [[nodiscard]] bool snapshotScope() const {
+        return !retiring_ && isShowing() && !chooser_ && !inputs_ &&
+            analysisReleased && analysisReleased() && bridge_->mayLeave();
+    }
+    void setupSnapshotPane() {
+        snapshotProvider_=std::make_shared<CaptureSnapshotProvider>(bridge_,[this]{return snapshotScope();});
+        snapshotToggle_.setComponentID("raw.snapshot.toggle");
+        addChildComponent(snapshotToggle_);
+        snapshotToggle_.onClick=[this] {
+            if(snapshotPane_) { leaveSnapshotPane(); updateSnapshotPane(); return; }
+            const auto version=bridge_->view().version;
+            if(!snapshotScope() || snapshotVisit_==std::numeric_limits<std::uint64_t>::max() ||
+               !snapshotProvider_->enter({version,++snapshotVisit_})) return;
+            try {
+                snapshotPane_=std::make_unique<transient::Panel>(snapshotProvider_);
+                panel_.setVisible(false);
+                addAndMakeVisible(*snapshotPane_);
+            } catch(...) { leaveSnapshotPane(); }
+            updateSnapshotPane();
+        };
+    }
+    void leaveSnapshotPane() {
+        if(snapshotPane_) {
+            snapshotPane_->close();
+            snapshotPane_.reset();
+            panel_.setVisible(true);
+        }
+        if(snapshotProvider_) snapshotProvider_->retire();
+    }
+    void updateSnapshotPane() {
+        if(!snapshotProvider_) return;
+        if(snapshotPane_) {
+            snapshotPane_->refresh();
+            if(!snapshotProvider_->current()) leaveSnapshotPane();
+        }
+        const bool show=snapshotPane_ ||
+            (snapshotScope() && bridge_->savedIdentityAvailable(bridge_->view().version));
+        snapshotToggle_.setButtonText(t(snapshotPane_?"返回录音":"录音诊断"));
+        if(snapshotToggle_.isVisible()!=show) snapshotToggle_.setVisible(show);
+        resized();
+    }
+#endif
     using Stage=raw_capture_panel::capture::Stage;
     struct VerifiedFolder {fs::path path;FolderIdentity identity;};
     void setNote(const gui::String& text) {notice_.setText(text,gui::dontSendNotification);notice_.setTooltip(text);}
@@ -185,6 +259,9 @@ private:
     }
     void beginDeparture(bool quitting,Completion action) {
         if (!action) return;
+#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+        leaveSnapshotPane();
+#endif
         if (retiring_) {
             if (quitting && !quitPending_) {quitPending_=true;done_=std::move(action);}
             return;
@@ -202,6 +279,9 @@ private:
         host_->unmount(); // revoke chooser and exact recording intent first
         dismissChoosers();
         selectedFolder_.reset();
+#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+        heldFolder_.reset(); heldFolderEpoch_=0;
+#endif
         setNote(t("等待录音关闭和文件处理结束…"));
         startTimerHz(20);
         timerCallback();
@@ -209,6 +289,9 @@ private:
     void timerCallback() override {
         host_->tick();
         panel_.refresh();
+#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+        updateSnapshotPane();
+#endif
         if (!retiring_ || !host_->mayRelease() || !authority_.analysisAvailable()) return;
         stopTimer();
         retiring_=quitPending_=false;
@@ -325,20 +408,45 @@ private:
             [safe=SafePointer<Workspace>(this),epoch,complete=std::move(complete)](const gui::FileChooser& dialog) mutable {
                 if (!safe || safe->chooser_.get()!=&dialog || safe->chooserEpoch_!=epoch) return;
                 const auto selected=dialog.getResult();
+#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+                std::shared_ptr<ReviewedCaptureFolder> held;
+                if(safe->snapshotProvider_ && safe->nativeDialogs_ && !safe->retiring_ &&
+                   safe->isShowing() && selected!=gui::File{}) {
+                    try {
+                        const fs::path chosen(reinterpret_cast<const char8_t*>(selected.getFullPathName().toRawUTF8()));
+                        auto grant=ReviewedCaptureFolder::pin(chosen,epoch,true);
+                        if(grant) held=std::make_shared<ReviewedCaptureFolder>(std::move(*grant));
+                    } catch(...) {}
+                }
+                gui::MessageManager::callAsync([safe,epoch,selected,complete=std::move(complete),
+                                               held=std::move(held)]() mutable {
+#else
                 gui::MessageManager::callAsync([safe,epoch,selected,complete=std::move(complete)]() mutable {
+#endif
                     if (!safe || safe->chooserEpoch_!=epoch || safe->retiring_ || !safe->isShowing() || !safe->chooser_) return;
                     safe->chooser_.reset();
                     if (selected==gui::File{}) {complete({});return;}
                     // Mac JUCE File paths are UTF-8. Do not canonicalize an
                     // alias into a different folder than the user selected.
                     const fs::path path(reinterpret_cast<const char8_t*>(selected.getFullPathName().toRawUTF8()));
-                    const auto verified=safe->inspectFolder_?safe->inspectFolder_(path):std::nullopt;
+                    auto verified=safe->inspectFolder_?safe->inspectFolder_(path):std::nullopt;
+#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+                    if(safe->snapshotProvider_) {
+                        if(!held || !held->borrow(path,epoch)) verified.reset();
+                        safe->heldFolder_=verified?std::move(held):nullptr;
+                        safe->heldFolderEpoch_=verified?epoch:0;
+                        if(!verified) safe->setNote(t("此试装路径要求本机 APFS 私有目录（0700、无扩展 ACL）。"));
+                    }
+#endif
                     if (verified) {
                         safe->selectedFolder_=VerifiedFolder{path,*verified};
                         safe->setNote(t("当前只录制干声。点击「开始录音」才会打开所选输入。"));
                     } else {
                         safe->selectedFolder_.reset();
-                        safe->setNote(t("请选择本机、可写、由你拥有且不对其他用户开放写入的目录。"));
+#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+                        if(!safe->snapshotProvider_)
+#endif
+                            safe->setNote(t("请选择本机、可写、由你拥有且不对其他用户开放写入的目录。"));
                     }
                     complete({path,true,verified.has_value()});
                     if (safe) safe->panel_.refresh();
@@ -350,7 +458,17 @@ private:
     InspectFolder inspectFolder_;
     bool nativeDialogs_{};
     std::optional<VerifiedFolder> selectedFolder_;
+#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+    std::shared_ptr<Bridge> bridge_;
+#endif
     std::shared_ptr<Host> host_;
+#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+    std::shared_ptr<ReviewedCaptureFolder> heldFolder_;
+    std::uint64_t heldFolderEpoch_{},snapshotVisit_{};
+    std::shared_ptr<CaptureSnapshotProvider> snapshotProvider_;
+    std::unique_ptr<transient::Panel> snapshotPane_;
+    gui::TextButton snapshotToggle_;
+#endif
     raw_capture_panel::RawCapturePanel panel_;
     gui::Label notice_;
     std::unique_ptr<gui::FileChooser> chooser_;

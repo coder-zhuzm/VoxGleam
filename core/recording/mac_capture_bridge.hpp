@@ -106,16 +106,27 @@ public:
     ui::View view() const { return workflow_.view(); }
     bool mayLeave() const noexcept { return !active_; }
 #if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
-    // Optional core handoff only, not a UI action. No fallback to a saved
-    // pathname or bypass of the Workbench's own unsaved-project protection.
-    [[nodiscard]] std::optional<Backend::Result> takeSavedIdentity(Id seen,bool pressed) {
-        if (!pressed || !visible_ || active_ || !savedIdentity_) return {};
-        const auto now=view();
-        if(now.stage!=ui::Stage::saved || now.version!=savedVersion_ || seen!=now.version ||
-           backend_->access()!=ui::Access::granted) {
-            savedIdentity_.reset();
-            return {};
+    // Serialized control owner only. Querying never consumes a receipt or
+    // opens a pathname. The scope survives a one-shot claim so the owner can
+    // still reject a late worker reply for a new take, pane or permission.
+    [[nodiscard]] bool savedIdentityCurrent(Id seen) const noexcept {
+        if (!visible_ || active_ || !backend_ || savedRevoked_ || !savedVersion_ ||
+            !savedIntent_ || !savedLease_ || seen!=savedVersion_ || !workflow_.currentSavedVersion(seen)) return false;
+        if(backend_->access()!=ui::Access::granted) {
+            savedRevoked_=true; // no resurrection after an observed revocation
+            return false;
         }
+        return true;
+    }
+    [[nodiscard]] bool savedIdentityAvailable(Id seen) const noexcept {
+        return savedIdentity_ && savedIdentity_->intent==savedIntent_ &&
+               savedIdentity_->take.lease==savedLease_ && savedIdentityCurrent(seen);
+    }
+    // No fallback to a saved pathname or bypass of the Workbench's own
+    // unsaved-project protection. Filesystem identity is verified separately
+    // by the promoted sealed snapshot policy before reading.
+    [[nodiscard]] std::optional<Backend::Result> takeSavedIdentity(Id seen,bool pressed) noexcept {
+        if (!pressed || !savedIdentityAvailable(seen)) return {};
         return std::exchange(savedIdentity_,std::nullopt);
     }
 #endif
@@ -127,7 +138,7 @@ public:
     }
     void leave() {
 #if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
-        savedIdentity_.reset();
+        clearSavedIdentity();
 #endif
         visible_=false;
         prompt_.reset(); promptId_=0;
@@ -210,7 +221,7 @@ public:
         const auto request=workflow_.record(seen,true,{selected_.input,true,true,true},{permissionRevision_,access_});
         if (!request) return false;
 #if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
-        savedIdentity_.reset();
+        clearSavedIdentity();
 #endif
         active_=request->intent; destination_=std::move(pendingDestination); transport_=std::move(retained);
         const auto opened=backend_->open(active_,selected_,destination_);
@@ -238,7 +249,7 @@ public:
         if (!backend_ || (!active_ && !visible_)) return;
         observePermission();
 #if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
-        if(savedIdentity_ && workflow_.view().version!=savedVersion_) savedIdentity_.reset();
+        if(savedVersion_ && !savedIdentityCurrent(savedVersion_)) clearSavedIdentity();
 #endif
         if (!active_) return;
         if (!cancelling_ && !(*transport_)->current()) {
@@ -309,26 +320,40 @@ private:
     void settle() {
         if (!active_ || !backend_->drained()) return;
         auto result=backend_->result();
-        const auto finished=!cancelling_ && result && result->intent==active_ &&
+        const auto intent=active_;
+        const auto finished=!cancelling_ && result && result->intent==intent &&
             (*transport_)->current() && backend_->access()==ui::Access::granted &&
             exactSelection()?result->take:raw_input::Finished{};
         if (!workflow_.closed(active_,raw_input::Drain::closedAndDrained,finished,destination_)) return;
         active_=0; cancelling_=false; destination_.clear(); transport_.reset();
 #if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
-        savedIdentity_.reset();
+        clearSavedIdentity();
         const auto after=view();
-        if(after.stage==ui::Stage::saved && result && result->identity &&
-           finished.lease && result->identity->frames==finished.writer.frames &&
-           result->identity->rate==selected_.input.rate) {
+        if(after.version && workflow_.currentSavedVersion(after.version) && result && result->identity &&
+           result->intent==intent && finished.lease && finished.writer.frames &&
+           result->identity->frames==finished.writer.frames &&
+           result->identity->rate==selected_.input.rate &&
+           (result->identity->rate==44100 || result->identity->rate==48000) &&
+           result->identity->frames<=std::uint64_t(result->identity->rate)*app::maxSelectionSeconds &&
+           result->identity->directory && result->identity->readonly && result->identity->pcmSha.size()==64 &&
+           result->identity->pcmSha.find_first_not_of("0123456789abcdef")==std::string::npos) {
             savedVersion_=after.version;
+            savedIntent_=intent;
+            savedLease_=finished.lease;
             savedIdentity_=std::move(result);
         }
 #endif
     }
     std::unique_ptr<Backend> backend_;
 #if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+    void clearSavedIdentity() noexcept {
+        savedIdentity_.reset();
+        savedVersion_=savedIntent_=savedLease_=0;
+        savedRevoked_=false;
+    }
     std::optional<Backend::Result> savedIdentity_;
-    Id savedVersion_{};
+    Id savedVersion_{},savedIntent_{},savedLease_{};
+    mutable bool savedRevoked_{};
 #endif
     ui::Workflow workflow_;
     endpoints::Snapshot catalog_;

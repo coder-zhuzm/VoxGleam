@@ -7,6 +7,9 @@
 
 namespace m=voxgleam::recording::mac_capture;
 namespace r=voxgleam::recording::raw_input;
+#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+namespace provenance=voxgleam::recording::native_raw_identity;
+#endif
 using m::ui::Access;
 void check(bool value,const char* scenario) { if (!value) throw std::runtime_error(scenario); }
 
@@ -35,6 +38,10 @@ struct Mock final : m::Backend {
     r::Id epoch{};
     std::optional<Result> receipt;
     r::Take take;
+#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+    bool offerIdentity{};
+    std::shared_ptr<provenance::Writer> writer;
+#endif
     std::array<float,4> left{.5f,-.5f,0.f,.5f},right{-.5f,0.f,.5f,-.5f};
     Access access() noexcept override { return permission; }
     bool request(std::weak_ptr<m::Prompt> finish) noexcept override {
@@ -56,15 +63,25 @@ struct Mock final : m::Backend {
             default: return input.input.channels>0?Status::selectable:Status::format;
         }
     }
-    Open open(m::Id id,const mChoice& selected,const m::fs::path& path) noexcept override {
+    Open open(m::Id id,const mChoice& selected,const m::fs::path& path) noexcept override try {
         ++opens;
         intent=id; choice=selected;
         const r::Observation observed{selected.input,true,true,true};
         epoch=take.reserve(selected.input,observed,true);
-        if (!epoch || !take.prepared(epoch,observed) || !take.start(epoch,path,observed)) return Open::mayOwn;
+        if (!epoch || !take.prepared(epoch,observed)) return Open::mayOwn;
+        std::shared_ptr<voxgleam::recording::RawTakeSink> sink;
+#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+        if(offerIdentity) {
+            provenance::fd::Fd dir(::open(path.parent_path().c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_DIRECTORY));
+            writer=provenance::Writer::begin({dir.get(),true},path,selected.input.rate);
+            if(!writer) return Open::mayOwn;
+            sink=writer;
+        }
+#endif
+        if(!take.start(epoch,path,observed,std::move(sink))) return Open::mayOwn;
         if (failOpen) return Open::mayOwn;
         return Open::entered;
-    }
+    } catch(...) { return Open::mayOwn; }
     r::Feed sample(std::uint64_t at) noexcept {
         const std::array<voxgleam::recording::Samples,2> lanes{left,right};
         return take.feed(epoch,{choice.input.input,choice.input.incarnation,at,
@@ -78,6 +95,15 @@ struct Mock final : m::Backend {
         if (phase==r::Phase::capturing || phase==r::Phase::stopping) return;
         if (const auto done=take.close(epoch,r::Drain::closedAndDrained)) {
             receipt=Result{intent-static_cast<m::Id>(corruptReceipt),*done};
+#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+            if(writer) {
+                try {
+                    if(auto identity=writer->takeEvidence())
+                        receipt->identity=std::make_shared<const provenance::Evidence>(std::move(*identity));
+                } catch(...) {}
+                writer.reset();
+            }
+#endif
             epoch=0;
         }
     }
@@ -238,6 +264,38 @@ int main() try {
     native.hold=false; bridge.tick();
     check(bridge.mayLeave() && retained.expired() && !m::fs::exists(parent/"partial-open"),
           "partial open leaked live ownership after drain");
+#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+    check(::chmod(parent.c_str(),0700)==0,"APFS fixture directory private");
+    native.failOpen=native.corruptReceipt=false;
+    native.offerIdentity=true;
+    const auto seal=[&](const char* name) {
+        check(bridge.start(ver(),true,parent/name,acquire()) && native.sample(0)==r::Feed::queued,
+              "explicit writer open");
+        check(!bridge.savedIdentityAvailable(ver()) && !bridge.savedIdentityCurrent(ver()),"active take has no offer");
+        check(bridge.stop(ver(),true) && native.sample(4)==r::Feed::stopBoundary,"exact stop");
+        bridge.tick();
+        check(bridge.view().stage==m::ui::Stage::saved && bridge.savedIdentityAvailable(ver()),"positive offer");
+        return ver();
+    };
+    const auto saved=seal("owned");
+    check(!bridge.savedIdentityAvailable(saved+1) && !bridge.takeSavedIdentity(saved+1,true) &&
+          !bridge.takeSavedIdentity(saved,false) && bridge.savedIdentityAvailable(saved),"stale read did not consume");
+    auto receipt=bridge.takeSavedIdentity(saved,true);
+    check(receipt && receipt->identity && receipt->intent==native.intent &&
+          receipt->take.lease && receipt->identity->frames==4 &&
+          !bridge.savedIdentityAvailable(saved) && bridge.savedIdentityCurrent(saved) &&
+          !bridge.takeSavedIdentity(saved,true),"only matching click consumed; authority remains");
+    native.permission=Access::denied;
+    check(!bridge.savedIdentityCurrent(saved),"live deny invalidates claimed context");
+    native.permission=Access::granted;
+    check(!bridge.savedIdentityCurrent(saved),"observed revocation cannot resurrect former context");
+    const auto next=seal("next-owner");
+    check(next!=saved && !bridge.savedIdentityCurrent(saved) && bridge.savedIdentityAvailable(next),
+          "new exact capture cannot adopt old context");
+    bridge.leave();
+    check(!bridge.savedIdentityAvailable(next) && !bridge.savedIdentityCurrent(next),"leave revokes both scope and offer");
+    std::puts("PASS saved-identity query, one-shot claim, live revocation and old-view rejection");
+#endif
     std::cout << "PASS Mac capture bridge: explicit TCC, exact input, positive drain, real mono PCM24, "
                  "revocation/removal, late reply, stale receipt, no fallback/output\n";
     return 0;
