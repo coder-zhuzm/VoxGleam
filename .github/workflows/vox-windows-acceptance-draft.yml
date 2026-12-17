@@ -1,0 +1,103 @@
+name: Verify and hand off Windows acceptance draft
+on:
+  push:
+    branches: [windows-acceptance-draft-bd1e3a7]
+    paths: [.github/workflows/vox-windows-acceptance-draft.yml]
+permissions:
+  contents: read
+concurrency:
+  group: voxgleam-windows-draft-checkout
+  cancel-in-progress: false
+env:
+  DELIVER_PARENT: 3978519d5d9b58b8c2b1c6d69cfc1071fe618292
+  PRODUCT_SOURCE: bd1e3a7418878bff782cc963106c553881c2505d
+jobs:
+  audience:
+    if: ${{ github.repository == 'coder-zhuzm/VoxGleam' && github.event.before == '3978519d5d9b58b8c2b1c6d69cfc1071fe618292' && !github.event.forced && !github.event.created && github.actor == 'coder-zhuzm' && github.run_attempt == 1 && toJSON(github.event.repository.private) == 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact review parent and check audience without releasing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          PYTHONPATH="$PWD/ops-review/windows-acceptance" python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          from draft_only import GitHub, Refused, validate_delivery_context, verify_audience
+          try:
+              validate_delivery_context(os.environ["DELIVER_PARENT"],Path.cwd().resolve())
+              verify_audience(GitHub(os.environ["GH_TOKEN"]))
+          except Refused as reason:
+              raise SystemExit("Draft access gate stopped: " + str(reason))
+          print("Owner-only repository writer audience verified; no writes performed.")
+          PY
+  windows:
+    needs: audience
+    runs-on: windows-2022
+    env:
+      PYTHONUTF8: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    timeout-minutes: 24
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: delivery
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: product
+          ref: bd1e3a7418878bff782cc963106c553881c2505d
+          persist-credentials: false
+      - name: Check exact event and approved helper bytes under Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:PYTHONPATH = Join-Path $PWD.Path 'delivery/ops-review/windows-acceptance'
+          python -B -c "from pathlib import Path; import draft_only, os; draft_only.validate_delivery_context(os.environ['DELIVER_PARENT'],Path('delivery').resolve())"
+          if ($LASTEXITCODE -ne 0) { throw "Wrong delivery context" }
+      - name: Native build and format, license, source, ZIP, meter and GUI verification
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -B delivery/ops-review/windows-acceptance/build-windows-acceptance.py product
+          if ($LASTEXITCODE -ne 0) { throw "Windows acceptance failed" }
+      - name: Bind exact four files and check locally before enabling delivery
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -B delivery/ops-review/windows-acceptance/make-delivery-manifest.py
+          if ($LASTEXITCODE -ne 0) { throw "Manifest unavailable" }
+          $manifest = Join-Path $env:VOX_DRAFT_WORK 'manifest.json'
+          $assets = Join-Path $env:VOX_DRAFT_WORK 'assets'
+          $sha = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash.ToLowerInvariant()
+          python -B delivery/ops-review/windows-acceptance/draft_only.py --manifest $manifest --approved-manifest-sha $sha --asset-dir $assets
+          if ($LASTEXITCODE -ne 0) { throw "Candidate handoff plan rejected" }
+          Add-Content -Encoding utf8 -Path $env:GITHUB_ENV -Value "VOX_PLAN_DIGEST=$sha"
+          python -B delivery/ops-review/windows-acceptance/plan_only.py --source-checkout product
+          if ($LASTEXITCODE -ne 0) { throw "Native acceptance plan failed" }
+        env:
+          VOX_HOST_CLASS: ${{ runner.environment }}
+      - name: Attach exclusively to a new unpublished acceptance draft
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOX_HOST_CLASS: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $work = $env:VOX_DRAFT_WORK
+          $review = (Resolve-Path -LiteralPath 'delivery').Path
+          $product = (Resolve-Path -LiteralPath 'product').Path
+          python -B delivery/ops-review/windows-acceptance/draft_only.py --manifest "$work/manifest.json" --approved-manifest-sha $env:VOX_PLAN_DIGEST --asset-dir "$work/assets" --execute --journal "$work/handoff-journal.jsonl" --expected-delivery-parent $env:DELIVER_PARENT --delivery-checkout $review --source-checkout $product
+          if ($LASTEXITCODE -ne 0) { throw "Draft attempt stopped; inspect account before any follow-up" }
