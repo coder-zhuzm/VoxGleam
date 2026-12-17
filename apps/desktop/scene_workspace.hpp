@@ -611,7 +611,7 @@ public:
     using ReaderDrain=RackPanel::ReadDrainTicket;
     explicit RackWithScenes(rackScene::TransportBinding binding=rackScene::TransportBinding::requireOwners,
                             std::optional<RackPanel::Readers> readers={})
-        :rack_(readers?RackPanel(std::move(*readers)):RackPanel{}),scene_(binding) {
+        :rack_(readers?std::move(*readers):RackPanel::defaultReaders()),scene_(binding) {
         addAndMakeVisible(rack_);
         addChildComponent(scene_);
         addChildComponent(takePanel_);

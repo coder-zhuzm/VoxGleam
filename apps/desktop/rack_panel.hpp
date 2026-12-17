@@ -43,12 +43,15 @@ public:
         friend class RackPanel;
     };
 
-    RackPanel() : RackPanel(Readers{
-        [](std::stop_token stop) {return voxgleam::rack::readEndpointInventory(stop);},
-        [](const std::filesystem::path& path,std::stop_token stop) {
-            return voxgleam::desktop::readDesktopBackingPreview(path,stop);
-        }
-    }) {}
+    [[nodiscard]] static Readers defaultReaders() {
+        return Readers{
+            [](std::stop_token stop) {return voxgleam::rack::readEndpointInventory(stop);},
+            [](const std::filesystem::path& path,std::stop_token stop) {
+                return voxgleam::desktop::readDesktopBackingPreview(path,stop);
+            }
+        };
+    }
+    RackPanel() : RackPanel(defaultReaders()) {}
     explicit RackPanel(Readers readers) : readers_(std::move(readers)) {
         using namespace juce;
         addAndMakeVisible(check_);
