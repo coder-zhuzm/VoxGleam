@@ -1,0 +1,95 @@
+name: Frozen Mac startup and download-policy diagnosis (no distribution)
+on:
+  push:
+    branches: [mac-native-startup-policy-ec56bf7]
+permissions:
+  contents: read
+concurrency:
+  group: voxgleam-mac-startup-policy-ec56bf7
+  cancel-in-progress: false
+jobs:
+  native:
+    if: github.repository == 'coder-zhuzm/VoxGleam' && !github.event.forced
+    runs-on: xcode-27
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: review
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: product
+          ref: ec56bf720aa6304f474286b54cef6cde38709f45
+          persist-credentials: false
+      - name: Rebuild frozen recipe in isolation, not the delivered ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 && "$(sw_vers -productVersion)" == 27.* ]]
+          sw_vers
+          xcodebuild -version
+          bash "$GITHUB_WORKSPACE/review/ops-review/macos-acceptance/build-mac-acceptance.sh" "$GITHUB_WORKSPACE/product"
+      - name: Observe native signature, Gatekeeper assessment, and normal LaunchServices calls
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          echo 'Fresh macOS runner; no security setting changes, Apple signing credentials or distribution.'
+          work="$(cd "$VOX_DRAFT_WORK"; pwd -P)"
+          [[ "$work/" == "$(cd "$RUNNER_TEMP"; pwd -P)/vox-draft."*"/" ]]
+          stage="$work/build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.app"
+          bin="$stage/Contents/MacOS/VoxGleam"
+          template="$work/assets/$VOX_DRAFT_BINARY"
+          observe() {
+            label="$1"; shift
+            printf '\n--- %s ---\n' "$label"
+            set +e
+            "$@"
+            status=$?
+            set -e
+            printf 'RESULT %s exit=%s\n' "$label" "$status"
+          }
+          inspect() {
+            label="$1"
+            app="$2"
+            observe "$label App full bundle verification" /usr/bin/codesign --verify --deep --strict --verbose=4 "$app"
+            observe "$label inner executable verification" /usr/bin/codesign --verify --strict --verbose=4 "$app/Contents/MacOS/VoxGleam"
+            observe "$label nested meter verification" /usr/bin/codesign --verify --strict --verbose=4 "$app/Contents/Frameworks/libebur128.1.dylib"
+            observe "$label App signature metadata" /usr/bin/codesign --display --verbose=4 "$app"
+            observe "$label inherited quarantine read" /usr/bin/xattr -p com.apple.quarantine "$app"
+          }
+          observe "Default runner policy" /usr/sbin/spctl --status
+          /usr/bin/xcrun swiftc -swift-version 5 "$GITHUB_WORKSPACE/review/ops-review/macos-acceptance/local-launch-probe.swift" -o "$work/local-launch-probe"
+          inspect build-output "$stage"
+          inspect unpacked-roundtrip "$work/unpack/VoxGleam.app"
+          cmp "$bin" "$work/unpack/VoxGleam.app/Contents/MacOS/VoxGleam"
+          cmp "$stage/Contents/Frameworks/libebur128.1.dylib" "$work/unpack/VoxGleam.app/Contents/Frameworks/libebur128.1.dylib"
+          /usr/bin/shasum -a 256 "$template"
+          observe "Build output locally created; ordinary LaunchServices, no audio routes" "$work/local-launch-probe" "$stage"
+          mkdir "$work/download-simulation" "$work/download-simulation/extract"
+          cp "$template" "$work/download-simulation/Ingested.zip"
+          quarantine="0083;$(printf '%x' "$(date +%s)");VoxDistributionDiagnostic;$(uuidgen)"
+          /usr/bin/xattr -w com.apple.quarantine "$quarantine" "$work/download-simulation/Ingested.zip"
+          /usr/bin/ditto -x -k "$work/download-simulation/Ingested.zip" "$work/download-simulation/extract"
+          app="$work/download-simulation/extract/VoxGleam.app"
+          if ! /usr/bin/xattr -p com.apple.quarantine "$app"; then
+            # Add download analogue only to our untrusted test copy. Never remove a mark.
+            /usr/bin/xattr -w com.apple.quarantine "$quarantine" "$app"
+            /usr/bin/xattr -p com.apple.quarantine "$app"
+            echo 'Quarantine added to test-only app because the CLI extraction did not propagate it.'
+          else
+            echo 'CLI extraction propagated the quarantined ZIP flag.'
+          fi
+          cmp "$bin" "$app/Contents/MacOS/VoxGleam"
+          cmp "$stage/Contents/Frameworks/libebur128.1.dylib" "$app/Contents/Frameworks/libebur128.1.dylib"
+          inspect "quarantined-copy" "$app"
+          observe "Quarantined copy distribution check" /usr/bin/syspolicy_check distribution "$app"
+          observe "Quarantined copy notarization ticket check only" /usr/bin/xcrun stapler validate "$app"
+          observe "Quarantined copy default Gatekeeper assessment" /usr/sbin/spctl --assess --type execute --verbose=4 --ignore-cache --no-cache "$app"
+          if /usr/sbin/spctl --status | grep -Fxq 'assessments enabled'; then
+            observe "Quarantined copy first normal LaunchServices, no approval interaction" "$work/local-launch-probe" "$app"
+          else
+            echo 'No quarantined launch probe: default assessment not confirmed enabled.'
+          fi
+          echo 'Diagnosis only. No owner computer, browser download, credentials, artifact upload, signature creation or security bypass.'
