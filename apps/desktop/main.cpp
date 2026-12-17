@@ -7,9 +7,10 @@
 #include "startup_guard_entry.hpp"
 #endif
 #include "scene_workspace.hpp"
+#include "direction_picker_workspace.hpp"
 #include "mac_rack_workspace.hpp"
 #include "win_rack_workspace.hpp"
-#if (defined(__APPLE__) && VOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE) || (defined(_WIN32) && VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE)
+#if VOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER || (defined(__APPLE__) && VOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE) || (defined(_WIN32) && VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE)
 #define VOXGLEAM_HAS_DEVICE_WORKSPACE 1
 #else
 #define VOXGLEAM_HAS_DEVICE_WORKSPACE 0
@@ -1442,7 +1443,9 @@ private:
     TextButton openProject{tr("打开工程")}, saveProject{tr("保存工程")}, rackTab{tr("机架")};
     // The visible recorder has no production lease and this build cannot
     // start either transport. Switch to requireOwners before binding them.
-#if defined(__APPLE__) && VOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE
+#if VOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER
+    DirectionPickerWorkspace rackPanel;
+#elif defined(__APPLE__) && VOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE
     MacRackWorkspace rackPanel;
 #elif defined(_WIN32) && VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE
     WinRackWorkspace rackPanel;

@@ -18,6 +18,9 @@
 namespace voxgleam::rack::wasapi {
 
 enum class Flow : std::uint8_t { capture, playback };
+enum class EndpointKind : std::uint8_t { unknown, microphone, speakers, headphones, headset, digital, line };
+// A container hint is only UI metadata, never a shared-clock guarantee.
+enum class ContainerRelation : std::uint8_t { unknown, same, different };
 struct ContainerId {
     std::uint32_t first{};
     std::uint16_t second{},third{};
@@ -37,6 +40,7 @@ struct RegistryEndpoint {
     std::wstring currentId,stableId,friendlyName;
     ContainerId container;
     bool malformedStableId{};
+    EndpointKind kind{};
 };
 
 class EndpointCatalog;
@@ -79,6 +83,28 @@ private:
     ContainerId container_{};
     std::wstring currentId_,stableId_,label_;
     std::shared_ptr<const CatalogSession::Epoch> epoch_;
+};
+
+// Metadata-only row for independent selectors. No IDs, handle, rebind or
+// conversion to a lab choice. Same-container rows still confer no permission.
+class EndpointPreviewRow {
+public:
+    [[nodiscard]] Flow flow() const noexcept { return flow_; }
+    [[nodiscard]] EndpointKind kind() const noexcept { return kind_; }
+    [[nodiscard]] const std::wstring& label() const noexcept { return label_; }
+    [[nodiscard]] ContainerRelation relation(const EndpointPreviewRow& other) const noexcept {
+        if (flow_==other.flow_ || !container_.assigned() || !other.container_.assigned())
+            return ContainerRelation::unknown;
+        return container_==other.container_?ContainerRelation::same:ContainerRelation::different;
+    }
+private:
+    friend class EndpointCatalog;
+    EndpointPreviewRow(Flow flow,EndpointKind kind,std::wstring label,ContainerId container)
+        :flow_(flow),kind_(kind),label_(std::move(label)),container_(container) {}
+    Flow flow_{};
+    EndpointKind kind_{};
+    std::wstring label_;
+    ContainerId container_{};
 };
 
 class PairChoice {
@@ -134,10 +160,11 @@ public:
         }
         struct Group { std::array<std::size_t,2> metadata{},selectable{}; };
         std::map<ContainerId,Group> groups;
-        std::vector<const RegistryEndpoint*> selectableRows;
+        std::vector<const RegistryEndpoint*> selectableRows,previewRows;
         for(const auto& r:rows) {
-            if(!r.active || !validFlow(r.flow) || !r.container.assigned() ||
-               !validId(r.currentId) || currentCounts.at(r.currentId)!=1) continue;
+            if(!r.active || !validFlow(r.flow) || !validId(r.currentId) || currentCounts.at(r.currentId)!=1) continue;
+            if(result.activeScope()) previewRows.push_back(&r);
+            if(!r.container.assigned()) continue;
             auto& group=groups[r.container];
             const auto role=r.flow==Flow::capture?0u:1u;
             ++group.metadata[role];
@@ -147,6 +174,16 @@ public:
             } else if(!validId(r.stableId) || stableCounts.at(r.stableId)!=1) continue;
             ++group.selectable[role];
             selectableRows.push_back(&r);
+        }
+        // Keep distinct rows even when driver names are identical. No label,
+        // index or group is reused across refreshes by the UI owner.
+        std::sort(previewRows.begin(),previewRows.end(),[](const auto* a,const auto* b) {
+            return std::tie(a->flow,a->friendlyName,a->currentId)<std::tie(b->flow,b->friendlyName,b->currentId);
+        });
+        for(const auto* r:previewRows) {
+            auto label=labelFor(*r);
+            label+=L"  ["+std::to_wstring(result.preview_.size()+1)+L"]";
+            result.preview_.push_back(EndpointPreviewRow(r->flow,r->kind,std::move(label),r->container));
         }
         for(const auto& [group,counts]:groups) {
             (void)group;
@@ -162,8 +199,7 @@ public:
             choice.currentId_=r->currentId;
             choice.stableId_=r->stableId;
             choice.epoch_=result.epoch_;
-            const auto suspicious=r->friendlyName==r->currentId || r->friendlyName==r->stableId;
-            choice.label_=displayName(suspicious?std::wstring_view{}:std::wstring_view(r->friendlyName),r->flow);
+            choice.label_=labelFor(*r);
             result.choices_.push_back(std::move(choice));
         }
         std::sort(result.choices_.begin(),result.choices_.end(),[](const auto& a,const auto& b) {
@@ -185,6 +221,10 @@ public:
         return activeScope()?std::span<const EndpointChoice>(choices_):std::span<const EndpointChoice>{};
     }
     std::span<const EndpointChoice> choices() const &&=delete;
+    [[nodiscard]] std::span<const EndpointPreviewRow> previewRows() const & noexcept {
+        return activeScope()?std::span<const EndpointPreviewRow>(preview_):std::span<const EndpointPreviewRow>{};
+    }
+    std::span<const EndpointPreviewRow> previewRows() const &&=delete;
 
     [[nodiscard]] std::optional<PairChoice> choose(const EndpointChoice& capture,
                                                     const EndpointChoice& playback) const {
@@ -205,6 +245,10 @@ private:
     static bool validFlow(Flow f) noexcept { return f==Flow::capture || f==Flow::playback; }
     static bool validId(std::wstring_view s) noexcept {
         return !s.empty() && s.size()<=maxIdentityLength && s.find(L'\0')==s.npos;
+    }
+    static std::wstring labelFor(const RegistryEndpoint& r) {
+        const bool suspicious=r.friendlyName==r.currentId || r.friendlyName==r.stableId;
+        return displayName(suspicious?std::wstring_view{}:std::wstring_view(r.friendlyName),r.flow);
     }
     static std::wstring displayName(std::wstring_view text,Flow f) {
         std::wstring name;
@@ -231,14 +275,15 @@ private:
     }
     Counts counts_{};
     std::vector<EndpointChoice> choices_;
+    std::vector<EndpointPreviewRow> preview_;
     std::shared_ptr<const CatalogSession::Epoch> epoch_;
 };
 
-#ifdef _WIN32
 struct CatalogRead {
     Inventory inventory;
     EndpointCatalog catalog;
 };
+#ifdef _WIN32
 [[nodiscard]] CatalogRead readEndpointCatalog(CatalogSession::Lease session={},
                                               std::stop_token stop={}) noexcept;
 [[nodiscard]] std::optional<MetadataBinding> revalidateSelection(const PairChoice& choice,
