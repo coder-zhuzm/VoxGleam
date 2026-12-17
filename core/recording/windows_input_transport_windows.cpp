@@ -5,6 +5,12 @@ namespace voxgleam::recording::windows_input_transport {
 namespace {
 struct CaptureRelease {void operator()(IAudioCaptureClient* x) const noexcept {if (x) x->Release();}};
 struct FormatFree {void operator()(WAVEFORMATEX* x) const noexcept {CoTaskMemFree(x);}};
+using NativeMix=std::unique_ptr<WAVEFORMATEX,FormatFree>;
+[[nodiscard]] bool activeMta() noexcept {
+    APTTYPE type{};
+    APTTYPEQUALIFIER qualifier{};
+    return CoGetApartmentType(&type,&qualifier)==S_OK && type==APTTYPE_MTA;
+}
 struct HandleClose {void operator()(void* x) const noexcept {if (x) CloseHandle(x);}};
 struct EventHandle : std::unique_ptr<void,HandleClose> {
     using std::unique_ptr<void,HandleClose>::unique_ptr;
@@ -36,7 +42,50 @@ public:
     [[nodiscard]] wf::Access permission() const noexcept override {
         return onOwnerThread()?access_.load(std::memory_order_acquire):wf::Access::unknown;
     }
+    [[nodiscard]] bool bind(const ReviewedMixDescriptor& descriptor,const Control& controls) noexcept {
+        if (!onOwnerThread()) return false;
+        if (reviewBound_ || inspected_ || !authorized() || !client_ || !activeMta() ||
+            controls.revoked() || controls.stopping() ||
+            descriptor.authorizationGeneration!=trusted_.authorization || descriptor.catalog!=trusted_.catalog ||
+            descriptor.incarnation!=trusted_.incarnation ||
+            (descriptor.rate!=44100 && descriptor.rate!=48000) ||
+            !descriptor.channels || descriptor.channels>32 ||
+            descriptor.bitsPerSample!=32 || descriptor.bytesPerFrame!=descriptor.channels*sizeof(float) ||
+            !descriptor.channelMask || (descriptor.channelMask&~0x3ffffu) ||
+            static_cast<unsigned>(std::popcount(descriptor.channelMask))!=descriptor.channels) {
+            reviewBound_=reviewFailed_=true;
+            snapshot_.reset();
+            return false;
+        }
+        reviewBound_=true;
+        expected_=descriptor;
+        controls_=&controls;
+        return true;
+    }
+    [[nodiscard]] std::optional<VerifiedMixSnapshot> snapshot() const noexcept {
+        // Never re-enter the client from an inspector or from the UI.
+        if (!onOwnerThread() || !reviewBound_ || reviewStatus()!=Traffic::ready) return {};
+        return snapshot_;
+    }
     [[nodiscard]] wf::NativeFormat inspect() noexcept override {
+        if (!onOwnerThread()) return {};
+        inspected_=true;
+        if (reviewBound_) {
+            if (initializeTried_) return {};
+            snapshot_.reset();
+            NativeMix fresh;
+            ReviewedMixDescriptor observed;
+            if (readReviewedMix(fresh,observed)!=Traffic::ready) {
+                reviewFailed_=true;
+                format_={};
+                return {};
+            }
+            // The compared descriptor was normalized from this very buffer;
+            // only the public metadata is retained. Prepare has to re-read.
+            format_={observed.rate,observed.channels,observed.bytesPerFrame,true};
+            snapshot_=VerifiedMixSnapshot{observed,MixCheckpoint::inspected};
+            return format_;
+        }
         if (!authorized() || !client_ || initialized_) return {};
         WAVEFORMATEX* raw{};
         const auto hr=client_->GetMixFormat(&raw);
@@ -46,14 +95,35 @@ public:
         return format_;
     }
     [[nodiscard]] Traffic prepare() noexcept override {
-        if (!authorized()) return Traffic::denied;
-        if (!client_ || !format_.sharedFloat32 || initialized_ || !mix_) return Traffic::faulty;
+        if (!onOwnerThread()) return Traffic::denied;
+        ReviewedMixDescriptor verifiedForInitialize;
+        if (reviewBound_) {
+            if (const auto still=reviewStatus();still!=Traffic::ready) return failReview(still);
+            if (initializeTried_ || initialized_ || !snapshot_ || snapshot_->checkpoint!=MixCheckpoint::inspected)
+                return failReview(Traffic::faulty);
+            NativeMix fresh;
+            if (const auto checked=readReviewedMix(fresh,verifiedForInitialize);checked!=Traffic::ready)
+                return failReview(checked);
+            // This exact fresh Windows buffer is what Initialize consumes.
+            // Never pass the old Inspect snapshot/debug copy or negotiate a
+            // replacement format. The audio engine can still change later.
+            mix_=std::move(fresh);
+            if (const auto still=reviewStatus();still!=Traffic::ready) return failReview(still);
+            initializeTried_=true;
+        } else {
+            if (!authorized()) return Traffic::denied;
+            if (!client_ || !format_.sharedFloat32 || initialized_ || !mix_) return Traffic::faulty;
+        }
         // Capture-only client returned by the exact prior activation. No
         // LOOPBACK, auto-conversion, default fallback, render client or DSP.
         auto hr=client_->Initialize(AUDCLNT_SHAREMODE_SHARED,AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
                                      0,0,mix_.get(),nullptr);
-        if (hr!=S_OK) return error(hr);
+        if (hr!=S_OK) return reviewBound_?failReview(error(hr)):error(hr);
         initialized_=true;
+        if (reviewBound_) {
+            if (const auto still=reviewStatus();still!=Traffic::ready) return failReview(still);
+            snapshot_=VerifiedMixSnapshot{verifiedForInitialize,MixCheckpoint::initialized};
+        }
         signal_.reset(CreateEventW(nullptr,FALSE,FALSE,nullptr));
         if (!signal_) return Traffic::faulty;
         hr=client_->SetEventHandle(signal_.get());
@@ -63,10 +133,12 @@ public:
         capture_.reset(static_cast<IAudioCaptureClient*>(raw));
         // Passing a render client cannot provide this service or start.
         if (hr!=S_OK || !capture_) return error(hr);
+        if (reviewBound_) return reviewStatus();
         return authorized()?Traffic::ready:Traffic::denied;
     }
     [[nodiscard]] Traffic start() noexcept override {
         if (!authorized()) return Traffic::denied;
+        if (reviewBound_) if (const auto still=reviewStatus();still!=Traffic::ready) return still;
         if (!capture_ || !signal_ || !client_ || !initialized_ || startAttempted_)
             return Traffic::faulty;
         startAttempted_=true;
@@ -131,6 +203,7 @@ public:
         client_.reset();
         signal_.reset();
         mix_.reset();
+        snapshot_.reset();
         return raw::Drain::closedAndDrained;
     }
 
@@ -140,6 +213,34 @@ private:
         return onOwnerThread() && target_.active() && trusted_.captureOnly && trusted_.fromExactActivation &&
                permission()==wf::Access::allowed;
     }
+    [[nodiscard]] Traffic reviewStatus() const noexcept {
+        if (!onOwnerThread() || !activeMta() || reviewFailed_ || !expected_ || !controls_ || !client_)
+            return Traffic::faulty;
+        if (!target_.active()) return Traffic::deviceLost;
+        if (!authorized() || controls_->revoked() || controls_->stopping()) return Traffic::denied;
+        return Traffic::ready;
+    }
+    [[nodiscard]] Traffic failReview(Traffic why) noexcept {
+        reviewFailed_=true;
+        snapshot_.reset();
+        if (!initialized_) mix_.reset();
+        return why;
+    }
+    [[nodiscard]] Traffic readReviewedMix(NativeMix& fresh,ReviewedMixDescriptor& observed) noexcept {
+        if (const auto still=reviewStatus();still!=Traffic::ready) return still;
+        WAVEFORMATEX* fromOs{};
+        const auto hr=client_->GetMixFormat(&fromOs);
+        fresh.reset(fromOs);
+        if (const auto still=reviewStatus();still!=Traffic::ready) return still;
+        if (hr!=S_OK || !fresh) return error(hr);
+        const auto shape=rack::wasapi::inspect_detail::normalize(*fresh);
+        if (!shape) return Traffic::faulty;
+        const ReviewedMixDescriptor actual{shape->rate,shape->channels,shape->mask,
+            fresh->wBitsPerSample,fresh->nBlockAlign,trusted_.authorization,trusted_.catalog,trusted_.incarnation};
+        if (actual!=*expected_) return Traffic::faulty;
+        observed=actual;
+        return Traffic::ready;
+    }
     const DWORD ownerThread_=GetCurrentThreadId();
     const act::Target target_;
     AuthorizedIdentity trusted_;
@@ -147,8 +248,12 @@ private:
     EventHandle signal_; // destroyed after client/services even on unwinding
     ExactClient client_;
     std::unique_ptr<IAudioCaptureClient,CaptureRelease> capture_;
-    std::unique_ptr<WAVEFORMATEX,FormatFree> mix_;
+    NativeMix mix_;
     wf::NativeFormat format_;
+    const Control* controls_{};
+    std::optional<ReviewedMixDescriptor> expected_;
+    std::optional<VerifiedMixSnapshot> snapshot_;
+    bool reviewBound_{},reviewFailed_{},inspected_{},initializeTried_{};
     bool initialized_{},startAttempted_{},started_{},acquired_{};
     UINT32 acquiredFrames_{};
     UINT64 previousQpc_{};
@@ -164,5 +269,19 @@ std::unique_ptr<Port> adoptAuthorizedClient(ExactClient client,act::Target targe
         return {};
     return std::make_unique<Driver>(std::move(client),std::move(target),trusted,livePermission);
 }
+bool bindExpectedMix(Port& port,const ReviewedMixDescriptor& exact,const Control& controls) noexcept {
+    auto* native=dynamic_cast<Driver*>(&port);
+    return native && native->bind(exact,controls);
+}
+std::optional<VerifiedMixSnapshot> verifiedMixSnapshot(const Port& port) noexcept {
+    const auto* native=dynamic_cast<const Driver*>(&port);
+    return native?native->snapshot():std::nullopt;
+}
+std::optional<ReviewedMixDescriptor> reviewedMixAfterInspect(const Port& port) noexcept {
+    const auto last=verifiedMixSnapshot(port);
+    if (!last || last->checkpoint!=MixCheckpoint::inspected) return {};
+    return last->descriptor;
+}
+
 }
 #endif

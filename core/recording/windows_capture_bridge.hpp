@@ -3,6 +3,7 @@
 #include "core/recording/windows_capture_selector.hpp"
 #include "core/recording/windows_input_handoff.hpp"
 #include <chrono>
+#include <condition_variable>
 #include <thread>
 
 namespace voxgleam::recording::windows_capture {
@@ -24,6 +25,21 @@ struct Backend {
         // thread. Production worker must hold an MTA and use exact one-use
         // takeForExplicitStart; no pre-open from names or MMDevice ids.
         virtual std::optional<Delivered> take(const std::shared_ptr<ho::Broker>&,Id) noexcept=0;
+        // Optional retained-client review and later Start, called on one
+        // persistent worker. Default implementations deny the native path.
+        virtual std::optional<ho::FormatReview> review(const std::shared_ptr<ho::Broker>&,
+                                                        Id,ho::ReviewAction) noexcept {return {};}
+        virtual std::optional<Delivered> takeReviewed(const std::shared_ptr<ho::Broker>&,
+                                      Id,ho::ReviewAction,Id,unsigned) noexcept {return {};}
+        // Arm a native pre-Initialize guard on the exact adopted port,
+        // before any Inspect. Control outlives this port on the worker.
+        virtual bool bindReviewedMix(in::Port&,const ho::ReviewFormat&,
+                                     const ho::Lease&,const in::Control&) noexcept {return false;}
+        // Attest the exact descriptor cached by this Port's preceding
+        // inspect() that its following Prepare will consume, including mask.
+        // A reviewed GIT loan alone doesn't prove a *later* descriptor.
+        // Must not query or activate a new/default client.
+        virtual std::optional<ho::ReviewFormat> preparedMix(in::Port&) noexcept {return {};}
     };
     virtual ~Backend()=default;
     virtual sel::Read read(const sel::Refresh&)=0;
@@ -37,6 +53,7 @@ struct Backend {
 
 struct InputRow { Id catalog{},object{}; std::string name; unsigned channels{},rate{}; };
 enum class Issue { none, inputListUnavailable, exactFormatUnavailable, inputChanged };
+enum class Mode { legacy, retainedReviewCandidate };
 
 class Bridge final {
 public:
@@ -48,15 +65,17 @@ public:
     };
     using Lease=std::shared_ptr<const TransportLease>;
     Bridge(std::shared_ptr<Backend> sdk,std::shared_ptr<ho::CookieOwner> cookies,
-           std::shared_ptr<ho::PermissionSource> trusted,bool enable=false)
-        : sdk_(std::move(sdk)),broker_(std::make_shared<ho::Broker>(cookies,trusted,enable)),
-          workflow_(ui::Platform::windows,enable && sdk_ && cookies && trusted) {}
+           std::shared_ptr<ho::PermissionSource> trusted,bool enable=false,Mode mode=Mode::legacy)
+        : sdk_(std::move(sdk)),
+          broker_(std::make_shared<ho::Broker>(cookies,trusted,enable,mode==Mode::retainedReviewCandidate?
+                                                                        ho::ReviewMode::required:ho::ReviewMode::disabled)),
+          workflow_(ui::Platform::windows,enable && sdk_ && cookies && trusted), mode_(mode) {}
     Bridge(const Bridge&)=delete;
     Bridge& operator=(const Bridge&)=delete;
     ~Bridge() { try { leave(); } catch (...) {} }
 
     [[nodiscard]] bool mayLeave() const noexcept {
-        return !job_ && broker_->phase()==ho::Phase::idle;
+        return !job_ && !reviewWorker_ && broker_->phase()==ho::Phase::idle;
     }
     void appear() {
         if (!mayLeave() || visible_) return;
@@ -76,7 +95,7 @@ public:
         if (!visible_) return v;
         v.version=version_;
         const auto phase=broker_->phase();
-        if (phase!=ho::Phase::idle && phase!=ho::Phase::ready && !job_) {
+        if (phase!=ho::Phase::idle && phase!=ho::Phase::ready && phase!=ho::Phase::reviewed && !job_) {
             v.permission=ui::PermissionAction::waiting;
             v.mayChooseInput=v.mayChooseFolder=v.mayStart=false;
         } else if (phase==ho::Phase::idle && selected_ && selected_->active() && !job_) {
@@ -84,12 +103,15 @@ public:
             // not Windows Settings or a generic privacy status check.
             v.permission=ui::PermissionAction::askSystem;
         }
-        if (phase!=ho::Phase::ready || !allowed_) v.mayStart=false;
+        if (reviewedMode()) {
+            if (phase!=ho::Phase::reviewed || !review_ || !chosenChannel_) v.mayStart=false;
+        } else if (phase!=ho::Phase::ready) v.mayStart=false;
+        if(!allowed_) v.mayStart=false;
         return v;
     }
 
     [[nodiscard]] std::vector<InputRow> refresh(bool pressed) {
-        if (!pressed || !visible_ || job_ || broker_->phase()!=ho::Phase::idle) return {};
+        if (!pressed || !visible_ || job_ || reviewWorker_ || broker_->phase()!=ho::Phase::idle) return {};
         invalidate();
         preferred_.clear(); issue_=Issue::none;
         const auto ticket=selector_.begin(true);
@@ -101,6 +123,11 @@ public:
         for (const auto& row:selector_.items()) {
             const auto target=selector_.choose(row.refreshed,row.slot);
             if (!target) continue;
+            if (reviewedMode()) {
+                out.push_back({row.refreshed,row.slot,label(row.display),0,0});
+                preferred_.push_back(out.back());
+                continue; // unknown shape must not prevent exact selection
+            }
             const auto fmt=sdk_->shape(*target);
             if (!usable(fmt)) {issue_=Issue::exactFormatUnavailable; continue;}
             out.push_back({row.refreshed,row.slot,label(row.display),fmt.channels,fmt.rate});
@@ -109,7 +136,7 @@ public:
         return out;
     }
     bool choose(Id seen,Id registry,Id slot,unsigned channel) {
-        if (!current(seen) || job_ || broker_->phase()!=ho::Phase::idle ||
+        if (reviewedMode() || !current(seen) || job_ || broker_->phase()!=ho::Phase::idle ||
             incarnation_==std::numeric_limits<Id>::max()) return false;
         auto target=selector_.choose(registry,slot);
         if (!target) return false;
@@ -124,8 +151,57 @@ public:
         selected_=std::move(target); choice_=next; bump();
         return true;
     }
+    // Optional future UI: select *identity*, then authorize, review format,
+    // confirm a channel, and finally Start. The old Host requires channels
+    // up front; it deliberately cannot drive this mode unchanged.
+    bool chooseExact(Id seen,Id registry,Id slot,bool pressed) {
+        if(!reviewedMode() || !pressed || !current(seen) || job_ || reviewWorker_ ||
+           broker_->phase()!=ho::Phase::idle || incarnation_==std::numeric_limits<Id>::max() ||
+           std::none_of(preferred_.begin(),preferred_.end(),[&](const auto& r) {
+               return r.catalog==registry && r.object==slot;
+           })) return false;
+        auto target=selector_.choose(registry,slot);
+        if(!target) return false;
+        selected_=std::move(target);
+        choice_={slot,++incarnation_,registry,0,0,0}; // no inferred channel or sample rate
+        bump(); return true;
+    }
+    [[nodiscard]] std::optional<InputRow> selectedUnformattedRow() const {
+        if(!reviewedMode() || !visible_ || !selected_ || !selected_->active()) return {};
+        for(const auto& row:preferred_)
+            if(row.catalog==choice_.catalog && row.object==choice_.input) return row;
+        return {};
+    }
+    [[nodiscard]] bool mayReview() const noexcept {
+        return reviewedMode() && visible_ && !job_ && !reviewWorker_ && selected_ && selected_->active() &&
+            offer_ && allowed_ && broker_->phase()==ho::Phase::ready && fresh(*offer_);
+    }
+    bool reviewFormat(Id seen,bool pressed) {
+        if(!current(seen) || !pressed || !mayReview()) return false;
+        const auto gesture=nextGesture();
+        if(!gesture) return false;
+        auto work=std::make_shared<ReviewWorker>(sdk_,broker_,*offer_,ho::ReviewAction{gesture,seen,true});
+        reviewWorker_=work; bump();
+        try {std::thread([work]{work->run();}).detach();}
+        catch (...) {work->done.store(true); revoke(); return false;}
+        return true;
+    }
+    [[nodiscard]] std::optional<ho::ReviewFormat> verifiedFormat() const noexcept {
+        return review_ && visible_ && !job_ && offer_ && broker_->phase()==ho::Phase::reviewed &&
+            fresh(*offer_)?std::optional{review_->format}:std::nullopt;
+    }
+    bool confirmChannel(Id seen,std::optional<unsigned> channel,bool pressed) {
+        if(!current(seen) || !pressed || !channel) return false;
+        const auto format=verifiedFormat();
+        if(!format || *channel>=format->channels) return false;
+        auto next=choice_;
+        next.channels=format->channels; next.rate=format->rate; next.monoChannel=*channel;
+        if(!workflow_.chooseInput(workflow_.view().version,{next,true,true,true})) return false;
+        choice_=next; chosenChannel_=channel;
+        bump(); return true;
+    }
     bool askPermission(Id seen,bool pressed) {
-        if (!current(seen) || !pressed || job_ || attempt_ || !matchesSelection()) return false;
+        if (!current(seen) || !pressed || job_ || reviewWorker_ || attempt_ || !matchesSelection()) return false;
         const auto id=broker_->begin(*selected_,choice_,true);
         if (!id) return false;
         attempt_=id; offer_=ho::Offer{id,*selected_,choice_}; bump();
@@ -153,14 +229,31 @@ public:
         const auto parent=workflow_.view().folder;
         if (!exactLocalParent(parent) || path!=path.lexically_normal() || path.parent_path()!=parent ||
             !in::detail::freshDestination(path)) return false;
-        auto next=std::make_shared<Job>(sdk_,broker_,*offer_,path,std::move(exclusive),allowed_);
+        std::optional<ReviewedCommand> launch;
+        if (reviewedMode()) {
+            const auto format=verifiedFormat();
+            if(!format || !reviewWorker_ || !review_ || !chosenChannel_) return false;
+            const auto gesture=nextGesture();
+            if(!gesture) return false;
+            // Broker's view is the stability scope of the reviewed loan,
+            // not a mutable widget revision. User freshness was checked
+            // above on the current bridge view.
+            launch=ReviewedCommand{{gesture,review_->view,true},review_->gesture,*chosenChannel_,*format};
+        }
+        auto next=std::make_shared<Job>(sdk_,broker_,*offer_,choice_,path,std::move(exclusive),allowed_,std::move(launch));
         const auto request=workflow_.record(workflow_.view().version,true,{choice_,true,true,true},
                                             {permissionSequence_,ui::Access::granted});
         if (!request) return false;
         next->intent=request->intent;
         job_=next; bump();
         try {
-            std::thread([next] {next->run();}).detach();
+            if (reviewedMode()) {
+                if (!reviewWorker_->dispatch(next)) {
+                    revoke();
+                    if(broker_->phase()==ho::Phase::idle) next->closed.store(true);
+                    return false;
+                }
+            } else std::thread([next] {next->run();}).detach();
         } catch (...) {
             next->control.revoke(); broker_->cancel(attempt_);
             if(broker_->phase()==ho::Phase::idle) next->closed.store(true);
@@ -174,8 +267,13 @@ public:
         return true;
     }
     bool cancel(Id seen,bool pressed) {
-        if (!current(seen) || !pressed || !job_) return false;
-        (void)workflow_.cancel(workflow_.view().version,true);
+        if (!current(seen) || !pressed) return false;
+        if (!job_) {
+            if (!reviewedMode() || !attempt_) return false;
+            (void)workflow_.forgetInput(choice_);
+            choice_.rate=choice_.channels=choice_.monoChannel=0;
+            review_.reset(); chosenChannel_.reset();
+        } else (void)workflow_.cancel(workflow_.view().version,true);
         revoke(); bump(); return true;
     }
 
@@ -189,18 +287,33 @@ public:
     }
 
     void tick() {
-        if (!visible_ && !job_ && !attempt_) return;
+        if (!visible_ && !job_ && !attempt_ && !reviewWorker_) return;
         const auto phase=broker_->phase();
         if (phase!=lastPhase_) {lastPhase_=phase; bump();}
         if (attempt_ && offer_) {
             if (phase==ho::Phase::idle && !job_) clearGrant();
             else if (!offer_->target.active()) invalidate();
-            else if (phase==ho::Phase::ready) {
+            else if (phase==ho::Phase::ready || phase==ho::Phase::reviewed) {
                 const auto e=broker_->permission(*offer_);
                 broker_->observe(attempt_,e);
-                if (ho::verifies(*offer_,e) && broker_->phase()==ho::Phase::ready) {
+                if (ho::verifies(*offer_,e) && (broker_->phase()==ho::Phase::ready ||
+                                                broker_->phase()==ho::Phase::reviewed)) {
                     if (!allowed_) {allowed_=e.policyRevision; observe(ui::Access::granted);}
                 } else observe(e.access==ho::Access::denied?ui::Access::denied:ui::Access::unknown);
+            }
+        }
+        if (reviewWorker_ && !job_) {
+            if(!visible_ || !offer_ || !fresh(reviewWorker_->authorization) ||
+               !reviewWorker_->authorization.target.active()) revoke();
+            if(!review_ && visible_ && offer_ && broker_->phase()==ho::Phase::reviewed && fresh(*offer_)) {
+                const auto outcome=reviewWorker_->result();
+                if(outcome && outcome->format.valid()) {
+                    review_=outcome; chosenChannel_.reset(); bump();
+                }
+            }
+            if(reviewWorker_->done.load()) {
+                if (visible_ && !review_) {issue_=Issue::exactFormatUnavailable; bump();}
+                reviewWorker_.reset();
             }
         }
         if (!job_) return;
@@ -218,16 +331,20 @@ public:
         }
     }
 private:
+    struct ReviewedCommand {ho::ReviewAction press; Id ticket; unsigned channel; ho::ReviewFormat format;};
     struct Job {
-        Job(std::shared_ptr<Backend> s,std::shared_ptr<ho::Broker> b,ho::Offer o,fs::path p,Lease x,Id permission)
-            : sdk(std::move(s)),broker(std::move(b)),offer(std::move(o)),path(std::move(p)),
-              exclusive(std::move(x)),policy(permission) {}
+        Job(std::shared_ptr<Backend> s,std::shared_ptr<ho::Broker> b,ho::Offer o,raw_input::Choice choice,
+            fs::path p,Lease x,Id permission,std::optional<ReviewedCommand> command)
+            : sdk(std::move(s)),broker(std::move(b)),offer(std::move(o)),chosen(choice),path(std::move(p)),
+              exclusive(std::move(x)),policy(permission),reviewed(std::move(command)) {}
         std::shared_ptr<Backend> sdk;
         std::shared_ptr<ho::Broker> broker;
         const ho::Offer offer;
+        const raw_input::Choice chosen;
         const fs::path path;
         const Lease exclusive;
         const Id policy;
+        const std::optional<ReviewedCommand> reviewed;
         Id intent{};
         in::Control control;
         in::Outcome outcome;
@@ -238,19 +355,30 @@ private:
             return current.policyRevision==policy && ho::verifies(offer,current);
         }
         struct BoundPort final : in::Port {
-            BoundPort(Job& j,Port& p,std::shared_ptr<const std::atomic<ho::Access>> a)
-                :job(j),original(p),relay(std::move(a)) {}
+            BoundPort(Job& j,Port& p,std::shared_ptr<const std::atomic<ho::Access>> a,Backend::Worker& w)
+                :job(j),original(p),relay(std::move(a)),worker(w) {}
             Job& job;
             Port& original;
             std::shared_ptr<const std::atomic<ho::Access>> relay;
+            Backend::Worker& worker;
             raw_input::Drain drain{};
+            bool knownMix() noexcept {
+                if(!job.reviewed) return true;
+                const auto shape=worker.preparedMix(original);
+                return shape && *shape==job.reviewed->format;
+            }
             in::AuthorizedIdentity identity() const noexcept override {return original.identity();}
             wasapi_raw::Access permission() const noexcept override {
                 return relay && relay->load()==ho::Access::allowed && job.permit()?
                     original.permission():wasapi_raw::Access::denied;
             }
-            wasapi_raw::NativeFormat inspect() noexcept override {return original.inspect();}
-            in::Traffic prepare() noexcept override {return original.prepare();}
+            wasapi_raw::NativeFormat inspect() noexcept override {
+                const auto format=original.inspect();
+                return knownMix()?format:wasapi_raw::NativeFormat{};
+            }
+            in::Traffic prepare() noexcept override {
+                return knownMix() && permission()==ho::Access::allowed?original.prepare():in::Traffic::faulty;
+            }
             in::Traffic start() noexcept override {
                 const auto status=original.start();
                 if(status==in::Traffic::ready) job.started.store(true);
@@ -264,9 +392,11 @@ private:
                 return drain;
             }
         };
-        void run() noexcept {
-            auto owner=sdk->ownerThread();
-            auto delivery=owner && permit()?owner->take(broker,offer.nonce):std::nullopt;
+        void run() noexcept { runOn(sdk->ownerThread()); }
+        void runOn(std::unique_ptr<Backend::Worker> owner) noexcept {
+            auto delivery=owner && permit()?(reviewed?
+                owner->takeReviewed(broker,offer.nonce,reviewed->press,reviewed->ticket,reviewed->channel):
+                owner->take(broker,offer.nonce)):std::nullopt;
             if (!delivery || !delivery->port) {
                 broker->cancel(offer.nonce);
                 // Real native take contract never returns an empty client with
@@ -275,15 +405,16 @@ private:
                 while (broker->phase()!=ho::Phase::idle) std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 closed.store(true); return;
             }
-            BoundPort port(*this,*delivery->port,delivery->lease.currentAccess);
+            BoundPort port(*this,*delivery->port,delivery->lease.currentAccess,*owner);
             raw_input::Take raw;
             std::unique_ptr<in::Transport> transport;
             try {
-                if (delivery->lease.sameOffer.nonce==offer.nonce && delivery->lease.sameOffer.input==offer.input &&
+                if (delivery->lease.sameOffer.nonce==offer.nonce && delivery->lease.sameOffer.input==chosen &&
                     delivery->lease.sameOffer.target.pathForActivation()==offer.target.pathForActivation() &&
-                    delivery->lease.currentAccess && permit()) {
+                    delivery->lease.currentAccess && permit() &&
+                    (!reviewed || owner->bindReviewedMix(*delivery->port,reviewed->format,delivery->lease,control))) {
                     transport=std::make_unique<in::Transport>(true);
-                    outcome=transport->run({offer.target,offer.input,path,offer.nonce,true},control,port,raw);
+                    outcome=transport->run({offer.target,chosen,path,offer.nonce,true},control,port,raw);
                 }
             } catch (...) {control.revoke();}
             // Transport can bail out before it tries close. Handle both that
@@ -306,6 +437,52 @@ private:
         }
     };
 
+    struct ReviewWorker {
+        ReviewWorker(std::shared_ptr<Backend> d,std::shared_ptr<ho::Broker> b,ho::Offer a,ho::ReviewAction press)
+            :sdk(std::move(d)),broker(std::move(b)),authorization(std::move(a)),action(press) {}
+        std::shared_ptr<Backend> sdk;
+        std::shared_ptr<ho::Broker> broker;
+        const ho::Offer authorization;
+        const ho::ReviewAction action;
+        std::atomic_bool done{};
+        std::mutex mutex;
+        std::condition_variable wake;
+        std::optional<ho::FormatReview> review;
+        std::shared_ptr<Job> start;
+        bool cancelled{};
+        std::optional<ho::FormatReview> result() {
+            std::scoped_lock lock(mutex); return cancelled?std::nullopt:review;
+        }
+        bool dispatch(const std::shared_ptr<Job>& job) {
+            std::scoped_lock lock(mutex);
+            if(cancelled || !review || start || done.load()) return false;
+            start=job; wake.notify_one(); return true;
+        }
+        void cancel() {
+            std::scoped_lock lock(mutex);
+            cancelled=true; wake.notify_one();
+        }
+        void run() noexcept {
+            auto owner=sdk->ownerThread();
+            const auto r=owner?owner->review(broker,authorization.nonce,action):std::nullopt;
+            std::shared_ptr<Job> job;
+            {
+                std::unique_lock lock(mutex);
+                if(!cancelled && r && r->gesture==action.gesture && r->view==action.view && r->format.valid()) {
+                    review=r;
+                    wake.wait(lock,[&] {return cancelled || bool(start);});
+                    job=std::move(start);
+                }
+            }
+            if(job) job->runOn(std::move(owner)); // exactly the original MTA; never remarshal to UI
+            else broker->cancel(authorization.nonce);
+            owner.reset();
+            done.store(true);
+        }
+    };
+
+    [[nodiscard]] bool reviewedMode() const noexcept {return mode_==Mode::retainedReviewCandidate;}
+    Id nextGesture() noexcept {return gesture_==std::numeric_limits<Id>::max()?0:++gesture_;}
     static bool usable(const wasapi_raw::NativeFormat& f) noexcept {
         return f.sharedFloat32 && (f.rate==44100 || f.rate==48000) && f.channels &&
             f.channels<=32 && f.bytesPerFrame==sizeof(float)*f.channels;
@@ -317,7 +494,8 @@ private:
                fs::is_directory(p,e) && !e;
     } catch (...) {return false;}
     bool matchesSelection() const noexcept {
-        if (!selected_ || !selected_->active()) return false;
+        if (!selected_ || !selected_->active() || !choice_.input) return false;
+        if(reviewedMode()) return true;
         const auto fmt=sdk_->shape(*selected_);
         return usable(fmt) && fmt.rate==choice_.rate && fmt.channels==choice_.channels;
     }
@@ -331,6 +509,7 @@ private:
     }
     void revoke() noexcept {
         if (job_) job_->control.revoke();
+        if (reviewWorker_) reviewWorker_->cancel();
         if (attempt_) broker_->cancel(attempt_);
     }
     void invalidate() {
@@ -343,6 +522,7 @@ private:
     }
     void clearGrant() {
         offer_.reset(); attempt_=allowed_=0;
+        review_.reset(); chosenChannel_.reset();
         observe(ui::Access::unknown);
     }
     bool fresh(const ho::Offer& offer) const noexcept {
@@ -377,6 +557,11 @@ private:
     raw_input::Choice choice_;
     std::optional<ho::Offer> offer_;
     std::shared_ptr<Job> job_;
+    const Mode mode_;
+    std::shared_ptr<ReviewWorker> reviewWorker_;
+    std::optional<ho::FormatReview> review_;
+    std::optional<unsigned> chosenChannel_;
+    Id gesture_{};
     Id version_{1},incarnation_{},permissionSequence_{},attempt_{},allowed_{};
     ho::Phase lastPhase_{};
     bool visible_{};

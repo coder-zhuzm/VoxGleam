@@ -16,3 +16,38 @@ c++ -pthread -std=c++20 -Wall -Wextra -Werror -I. tests/windows_capture_bridge/b
 - While running, a denied/revised scoped grant or a stale selection revokes the transport and prevents a success receipt. A valid Stop requires a later real packet boundary and proven owner release. Unknown driver shutdown retains the original owner, writer and exclusive transport lease. This candidate does not assert atomic revocation of a physical device or an already committed file; after an owner has actually published, subsequent UI observations can suppress a receipt, not undo the file.
 
 Primary SDK sources: [GetMixFormat](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient-getmixformat), [ActivateAudioInterfaceAsync](https://learn.microsoft.com/en-us/windows/win32/api/mmdeviceapi/nf-mmdeviceapi-activateaudiointerfaceasync), [opaque endpoint IDs](https://learn.microsoft.com/en-us/windows/win32/coreaudio/endpoint-id-strings), [endpoint audio properties](https://learn.microsoft.com/en-us/windows/win32/coreaudio/audio-endpoint-properties).
+
+## Optional retained review orchestration
+
+The separate fixture review_bridge.cpp requires the exact-client review
+loan. Compile and run it on its own on Windows, for example:
+
+    cl /nologo /std:c++20 /EHsc /W4 /I. tests\windows_capture_bridge\review_bridge.cpp
+    review_bridge.exe
+
+It does not reference a Windows SDK device or permission API. The legacy fixture
+and unmodified Host<Bridge> remain unchanged in behavior.
+
+The unformatted picker provides only a scoped WinRT row (chooseExact).
+Then authorize that row, explicitly call reviewFormat, display the
+read-back verifiedFormat, explicitly confirmChannel, and press Start
+as a distinct action. The worker that claims the review remains alive and
+owns the one-use Record transfer; it never passes a COM reference to the UI.
+view().version validates each gesture; the loan internally preserves the
+original review-view epoch and nonce for the separate Start. Cancellation,
+device change, permission/revision change or leave withdraws the proof; a
+submitted loan must settle before the owner can be released.
+
+The SDK provider must implement Worker::review and takeReviewed on the
+same entered MTA, via the exact retained loan, and bind an exact native
+pre-Initialize descriptor guard (bindReviewedMix) to the adopted port and
+job Control. At inspect and immediately before prepare, preparedMix
+must attest the exact cached capture descriptor, including channel mask.
+The native guard must also verify the descriptor that is actually handed
+to Initialize; a generic rate/channel result or a caller's expected mask
+is not this proof. Missing/mismatching proof closes rather than starting.
+The bridge does not create a production provider or mount a page. The
+generic host's legacy picker contract needs separate future UI controls
+for identity, optional format, explicit channel and Record. Windows API
+format metadata and app privacy diagnostics still cannot supply the
+independently trusted same-attempt permission/revocation lease.
