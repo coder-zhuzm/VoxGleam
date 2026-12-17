@@ -1,9 +1,33 @@
-# Mac 本机构建：Rack Capture Test（本机脚本待验）
+# 声择 Mac 合体测试版：本机构建
 
-产品源码 ae5056045ce1bc8400ab250dbe751a24bcbcaed6 已通过原生 arm64 编译与空闲开窗、正常退出；未启动任何音频设备。[原生证据](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49978239715/job/154052792512)。本机构建脚本已固定为同一源码，但仍待该脚本自己的只构建验收和负责人放行；不要发给用户。若后续选择合并交付，可一次构建验证「分析试听」与「录音」，不重建之前两个产品。候选变了就重新审核，不使用浮动分支或其他网址。
+**仅适用于 macOS 27 / Apple Silicon。** 在同一个测试版里使用分析试听、经典机架和单轨干声录音。它不做机架耳返或直播。普通版和上一版独立录音测试应用都保留；如果你正在测上一版，不必重装。
 
-- 只用现有原生 arm64、macOS 27、已选 Xcode 的 SDK ≥ 27 与 CMake/Ninja/Python。固定已有 JUCE、libebur128 源码 pin，只编译新变体，不拿旧 app 或旧二进制来代验。
-- 放行后唯一脚本入口：bash build-voxgleam-rack-capture-test.sh --build-only。脚本与 prepare_local_bundle.py 必须来自同一冻结提交。只在新的 ~/VoxGleam-rack-capture-local.XXXXXXXX 内产生 VoxGleam Rack Capture Test.app，身份 app.voxgleam.desktop.rack-capture-test；完全不启动、安装、录音、试听或请求权限。Ad-hoc 只封印新本机产物，不是付费签名、下载包或发版，不覆盖正常版、旧 Capture Test、工程，不改 Gatekeeper。
-- 原生门槛：xcode-27 隔离 HOME，先验 Gatekeeper 开启，放置普通应用、旧 Capture Test 和工程的合成哨兵；核对冻结脚本和精确源码 SHA，按上述唯一入口编译一次。查真实构建缓存与 ninja 命令：Rack Capture ON、Mac Analysis Output ON、standalone raw app 和旧设备页/Lab/预览启动试验 OFF；mac_raw_input.mm 与 mac_capture_bridge.mm 的 ARC 仍限于两文件。核对 app 名、arm64/内置固定 meter 的加载路径、单一预期 mic 用途键及本地封印；比较哨兵 SHA 并再次核对 Gatekeeper。该 job 不开 app、不开设备；已有原生空窗证明或设备假夹具可以作为单独证据，不重复构建或操作 I/O。
+## 在终端构建
 
-需要真机验收时另行批准。正常启动无自动音频：在分析页导入合成 WAV，明确选输出后点击播放，再断开；在同一个 app 的录音页单独验证显式麦克风授权、精确输入/通道、停止后 24-bit PCM 单声道 raw.wav，以及录音中退出或拔线的提示和关闭。分析试听不等于机架监听或推流。普通版与旧 Capture Test 保留，可退出合并版后从 Finder 回去，不用删除或改变安全设置。
+需要原生 arm64 终端、当前 Xcode 的 macOS SDK ≥ 27、CMake ≥ 3.24、Ninja、Python ≥ 3.10。下面的命令下载两份固定脚本，先验证 SHA-256，只在全新目录构建；不会启动应用、开麦或修改 Gatekeeper。
+
+```bash
+(
+  set -e
+  d="$(mktemp -d -t voxgleam-rack-capture)"
+  cd "$d"
+  base='https://raw.githubusercontent.com/coder-zhuzm/VoxGleam/dad0e4b6c2b35d22e68dcc7f310f6978354e05b3/ops-review/mac-rack-capture-test'
+  for f in build-voxgleam-rack-capture-test.sh prepare_local_bundle.py; do
+    curl -fsSL --proto '=https' --proto-redir '=https' -o "$f" "$base/$f"
+  done
+  printf '%s  %s\n' \
+    'a7a1b6a19718fea730a95bd4fbda3d882889e7a9ba41ded039e99cb893f37920' 'build-voxgleam-rack-capture-test.sh' \
+    '061df35ece38ba418c66ddaca3485fedab2d15c85488fa6e96b5dafec4de6857' 'prepare_local_bundle.py' | shasum -a 256 -c -
+  /bin/bash ./build-voxgleam-rack-capture-test.sh --build-only
+)
+```
+
+## 打开与测试
+
+打开终端末尾打印的 `VoxGleam Rack Capture Test.app`。
+
+- **试听：**分析页打开干声、生成对比，刷新并选择扬声器或耳机，点播放。切到机架前先断开试听输出。
+- **录干声：**机架页进入「录音」，选明确的输入及一个通道，再选本地保存目录。授权和「开始录音」是两个操作。停止后核对新建的 `raw.wav` 为 24-bit PCM 单声道。
+- **回旧版：**退出测试版，打开原来的应用。不覆盖旧 app 或工程，不需要修改系统安全设置。
+
+[Apple Silicon 空闲开窗和退出](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49978239715)及[这条构建命令的原生验收](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49979047200)已通过。真实内建麦、耳机麦和扬声器未在这两组 CI 中操作。
