@@ -1,0 +1,37 @@
+name: Validate explicit AUHAL output via local samples only
+on:
+  push:
+    branches: [validation/mac-explicit-endpoints-auhal-b]
+permissions:
+  contents: read
+jobs:
+  registry:
+    timeout-minutes: 8
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Link the real reader with cancellation, run synthetic Core Audio scopes
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          sw_vers -productVersion
+          xcrun --show-sdk-version
+          for target in mac_endpoint_registry_test mac_endpoint_hal_fixture; do
+            xcrun clang++ -std=c++20 -arch arm64 -I. -Wall -Wextra -framework CoreAudio -framework CoreFoundation "tests/rack/$target.cpp" -o "$RUNNER_TEMP/$target"
+            "$RUNNER_TEMP/$target"
+          done
+          for target in mac_output_lease_test mac_auhal_output_test; do
+            xcrun clang++ -std=c++20 -arch arm64 -I. -Wall -Wextra -framework CoreAudio -framework CoreFoundation -framework AudioToolbox -framework AudioUnit "tests/desktop/$target.cpp" -o "$RUNNER_TEMP/$target"
+            "$RUNNER_TEMP/$target"
+          done
+      - name: Compile the non-Lab JUCE workspace and its synthetic UI test without launching an app
+        shell: bash
+        run: |
+          set -euo pipefail
+          juce="$RUNNER_TEMP/JUCE"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          xcrun clang++ -std=c++20 -arch arm64 -I. -Icore/dsp/include -I"$juce/modules" -DJUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 -DJUCE_WEB_BROWSER=0 -DJUCE_USE_CURL=0 -DVOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE=1 -DVOXGLEAM_ENABLE_MAC_LIVE_RACK=0 -DNDEBUG=1 -fsyntax-only -include apps/desktop/mac_analysis_output.hpp apps/desktop/main.cpp
