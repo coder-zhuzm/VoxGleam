@@ -152,21 +152,25 @@ inline Result validate(const Snapshot& s) {
     return detail::validateUsers(s.users,budget);
 }
 
-// Check *every* occupied slot, including bypassed ones. Missing, disabled or
+inline Error resolveKey(const PluginKey& key,Inventory inventory) noexcept {
+    const Candidate* match=nullptr;
+    for (const auto& c:inventory) {
+        if (c.key!=key) continue;
+        if (match) return Error::ambiguous;
+        match=&c;
+    }
+    if (!match) return Error::missing;
+    return match->allowed?Error::ok:Error::blocked;
+}
+
+// Check occupied slots, including bypassed ones. Missing, disabled or
 // ambiguous entries never fall back to a same-name or different-build binary.
 inline Result resolve(const Scene& s,Inventory inventory) {
     auto budget=maxStateBytes;
     if (auto r=detail::validate(s,budget); !r) return r;
     for (std::size_t i=0;i<slotCount;++i) {
         if (!s.slots[i]) continue;
-        const Candidate* match=nullptr;
-        for (const auto& c:inventory) {
-            if (!(c.key==s.slots[i]->key)) continue;
-            if (match) return {Error::ambiguous,i};
-            match=&c;
-        }
-        if (!match) return {Error::missing,i};
-        if (!match->allowed) return {Error::blocked,i};
+        if (const auto error=resolveKey(s.slots[i]->key,inventory); error!=Error::ok) return {error,i};
     }
     return {};
 }

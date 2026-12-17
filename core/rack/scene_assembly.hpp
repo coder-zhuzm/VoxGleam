@@ -47,6 +47,12 @@ struct ConfigurationReview {
     std::uint64_t ticket{};
     PluginKey key;
 };
+struct RecoveryPlan {
+    std::array<Error,slotCount> slots{};
+    bool reviewedCatalog{};
+    std::uint64_t epoch{};
+    bool operator==(const RecoveryPlan&) const noexcept=default;
+};
 
 // Serialized Workbench owner only. This has no scanner launch, device,
 // stream, plug-in instance, auto-repair or auto-open path. A future owner
@@ -99,7 +105,8 @@ public:
     }
 
     void revokeCatalog() noexcept {
-        catalog_.clear(); pending_=0; cancelConfigurationReview();
+        catalog_.clear(); pending_=0; catalogReviewed_=false; cancelConfigurationReview();
+        invalidateRecovery();
     }
 
     [[nodiscard]] bool acceptCatalog(std::uint64_t generation,
@@ -140,6 +147,8 @@ public:
             }
         }
         catalog_=std::move(out);
+        catalogReviewed_=true;
+        invalidateRecovery();
         return true;
     }
     [[nodiscard]] std::span<const CatalogRow> catalog() const noexcept { return catalog_; }
@@ -164,6 +173,7 @@ public:
         if (!confirmed || !reviewableForConfiguration(review.key)) return false;
         if (const auto match=uniqueRow(review.key)) {
             catalog_[*match].configurationApproved=true;
+            invalidateRecovery();
             return true;
         }
         return false;
@@ -173,12 +183,39 @@ public:
     [[nodiscard]] Result previewRestore(const Snapshot& candidate) const {
         if (locked()) return {Error::locked};
         if (auto r=validate(candidate); !r) return r;
-        std::vector<Candidate> lookup;
-        for (const auto& row:catalog_) lookup.push_back(row.forConfiguration());
-        return resolve(candidate.current,lookup);
+        return resolve(candidate.current,configurationInventory());
+    }
+
+    // Inspect only the current configuration to be restored. The archived
+    // library is offline data and stays byte-equivalent in the repaired copy.
+    // "missing" is relative to this session's verified inventory, not a
+    // search of the user's computer or permission to resolve by name.
+    [[nodiscard]] std::optional<RecoveryPlan> previewRecovery(const Snapshot& candidate) const {
+        if (locked() || pending_ || recoveryEpoch_==std::numeric_limits<std::uint64_t>::max() ||
+            !validate(candidate)) return {};
+        RecoveryPlan result{{},catalogReviewed_,recoveryEpoch_};
+        const auto inventory=configurationInventory();
+        bool found=false;
+        for(std::size_t i=0;i<slotCount;++i) {
+            if(const auto& slot=candidate.current.slots[i]) {
+                result.slots[i]=resolveKey(slot->key,inventory);
+                found|=result.slots[i]!=Error::ok;
+            }
+        }
+        if(!found) return {};
+        return result;
     }
 
 private:
+    void invalidateRecovery() noexcept {
+        if(recoveryEpoch_!=std::numeric_limits<std::uint64_t>::max()) ++recoveryEpoch_;
+    }
+    std::vector<Candidate> configurationInventory() const {
+        std::vector<Candidate> lookup;
+        lookup.reserve(catalog_.size());
+        for(const auto& row:catalog_) lookup.push_back(row.forConfiguration());
+        return lookup;
+    }
     [[nodiscard]] std::optional<std::size_t> uniqueRow(const PluginKey& key) const noexcept {
         std::optional<std::size_t> found;
         for (std::size_t i=0;i<catalog_.size();++i) {
@@ -196,17 +233,19 @@ private:
         }
     }
     void observe() noexcept {
+        const bool wasLocked=locked();
         editor_.recording(offlineOnly_?Activity::idle:from(transport_[0].phase));
         editor_.streaming(offlineOnly_?Activity::idle:from(transport_[1].phase));
+        if(wasLocked!=locked()) invalidateRecovery();
         if (locked()) cancelConfigurationReview();
     }
 
     Editor editor_;
-    bool offlineOnly_{};
+    bool offlineOnly_{},catalogReviewed_{};
     std::array<TransportReceipt,2> transport_{};
     std::vector<CatalogRow> catalog_;
     std::optional<ConfigurationReview> review_;
-    std::uint64_t sequence_{},pending_{},reviewSequence_{};
+    std::uint64_t sequence_{},pending_{},reviewSequence_{},recoveryEpoch_{};
 };
 
 // Run on the explicit file worker. Accept only our local backup folder, not a

@@ -2,7 +2,7 @@
 #include "apps/desktop/rack_panel.hpp"
 #include "apps/desktop/rack_take_controller.hpp"
 #include "apps/desktop/scene_rack_panel.hpp"
-#include "core/rack/scene_assembly.hpp"
+#include "core/rack/scene_recovery.hpp"
 #include <memory>
 #include <optional>
 #include <span>
@@ -38,7 +38,11 @@ public:
         reviewPlugin_.onClick=[this]{ reviewPlugin(); };
         backup_.onClick=[this]{ choose(Operation::backup); };
         open_.onClick=[this]{ choose(Operation::read); };
-        restore_.onClick=[this]{ commit(); };
+        open_.setComponentID("rackscene.open-backup");
+        restore_.setComponentID("rackscene.restore");
+        cancel_.setComponentID("rackscene.backup-cancel");
+        note_.setComponentID("rackscene.backup-status");
+        restore_.onClick=[this]{ if(repair_) confirmRecovery(); else commit(); };
         cancel_.onClick=[this] {
             const auto writing=inFlight_ && *inFlight_==generation_ && operation_==Operation::backup;
             abandon(writing?t("已请求取消 · 已完成的备份保留"):t("已取消"));
@@ -52,6 +56,7 @@ public:
         ++generation_;
         chooser_.reset();
         closePluginReview();
+        closeRecoveryReview();
         worker_.request_stop();
         // The file worker is not a device callback and never waits for UI.
         // Final teardown joins it so no JUCE delivery survives app shutdown.
@@ -121,7 +126,7 @@ public:
         open_.setBounds(bar.removeFromLeft(87));
         bar.removeFromLeft(4);
         if (restore_.isVisible()) {
-            restore_.setBounds(bar.removeFromRight(83));
+            restore_.setBounds(bar.removeFromRight(repair_?122:83));
             bar.removeFromRight(4);
         }
         if (reviewPlugin_.isVisible()) {
@@ -137,21 +142,23 @@ public:
     }
 
 private:
-    enum class Operation { backup,read };
-    enum class Detail { written,read,cancelled,badPath,error };
+    enum class Operation { backup,read,repair };
+    enum class Detail { written,read,repairStaged,cancelled,badPath,error };
     struct Reply {
         Detail detail{Detail::error};
         std::optional<rackScene::Snapshot> snapshot;
         std::filesystem::path path;
+        std::unique_ptr<rackScene::StagedSceneRecovery> repair;
     };
     using Error=rackScene::Error;
 
     static juce::String t(const char* src) { return juce::String::fromUTF8(src); }
 
     void refresh() {
-        const auto allow=front_ && !assembly_.locked() && !chooser_ && !inFlight_ && !reviewingPlugin_;
+        const auto allow=front_ && !assembly_.locked() && !chooser_ && !inFlight_ &&
+                         !reviewingPlugin_ && !reviewingRecovery_;
         const auto catalog=assembly_.catalog();
-        const auto canReview=front_ && std::any_of(catalog.begin(),catalog.end(),[&](const auto& row) {
+        const auto canReview=front_ && !staged_ && std::any_of(catalog.begin(),catalog.end(),[&](const auto& row) {
             return assembly_.reviewableForConfiguration(row.candidate.key);
         });
         panel_.setEnabled(allow && !staged_);
@@ -161,6 +168,9 @@ private:
         const auto canShowRestore=front_ && staged_.has_value();
         const auto canShowCancel=front_ && (staged_ || chooser_ || (inFlight_ && *inFlight_==generation_));
         restore_.setEnabled(canShowRestore && allow);
+        restore_.setButtonText(repair_?t("另存修复副本…"):t("确认恢复"));
+        restore_.setTooltip(repair_?t("仅从新副本移除下列不可用槽位，保留原备份和当前配置"):
+                                   t("替换工作配置和本会话场景库，不启动声音"));
         if (restore_.isVisible()!=canShowRestore || cancel_.isVisible()!=canShowCancel ||
             reviewPlugin_.isVisible()!=canReview) {
             restore_.setVisible(canShowRestore);
@@ -175,14 +185,65 @@ private:
         ++generation_;
         panel_.invalidateInteraction();
         chooser_.reset();
-        staged_.reset();
+        clearStage();
         closePluginReview();
+        closeRecoveryReview();
         worker_.request_stop();
         fullNote_.clear();
         status_=std::move(reason);
     }
     void invalidateStaged(const juce::String& reason) {
         if (reviewingPlugin_ || chooser_ || staged_ || (inFlight_ && *inFlight_==generation_)) abandon(reason);
+    }
+    void clearStage() {
+        staged_.reset();
+        repair_.reset();
+        stagedSource_.clear();
+    }
+    void closeRecoveryReview() {
+        reviewingRecovery_=false;
+        if(auto* dialog=recoveryDialog_.getComponent()) {
+            recoveryDialog_=nullptr;
+            dialog->exitModalState(0);
+        }
+    }
+    static juce::String recoveryDetails(const rackScene::RecoveryPlan& plan) {
+        auto result=t("以下槽位在当前会话不可用：");
+        for(std::size_t i=0;i<plan.slots.size();++i) {
+            const auto reason=plan.slots[i];
+            if(reason==Error::ok) continue;
+            result+="\n"+t("槽 ")+juce::String(static_cast<int>(i+1))+t("：");
+            if(reason==Error::blocked) result+=t("未批准用于场景配置");
+            else if(reason==Error::ambiguous) result+=t("有多个完全相同的身份，无法唯一对应");
+            else result+=plan.reviewedCatalog?t("当前目录未核验到精确版本"):t("尚无可验证的插件目录");
+        }
+        return result;
+    }
+    void confirmRecovery() {
+        if(!front_ || assembly_.locked() || !staged_ || !repair_ || inFlight_ || chooser_ ||
+           reviewingPlugin_ || reviewingRecovery_ || assembly_.previewRecovery(*staged_)!=repair_) return;
+        const auto view=++generation_;
+        reviewingRecovery_=true;
+        const auto text=recoveryDetails(*repair_)+t("\n\n只从新副本的当前配置移除这些槽，不移位。"
+             "\n原备份、正在编辑的配置和自定义场景库不变。"
+             "\n不会批准、替换或加载任何插件。");
+        auto dialog=std::make_unique<juce::AlertWindow>(t("确认另存修复副本？"),text,
+            juce::MessageBoxIconType::QuestionIcon,this);
+        dialog->setComponentID("rackscene.recovery-confirm");
+        dialog->setDescription(text);
+        dialog->addButton(t("取消"),0,juce::KeyPress(juce::KeyPress::escapeKey),
+                          juce::KeyPress(juce::KeyPress::returnKey));
+        dialog->addButton(t("选择副本保存位置"),1);
+        recoveryDialog_=dialog.get();
+        refresh();
+        dialog.release()->enterModalState(true,juce::ModalCallbackFunction::create(
+            [weak=SafePointer<SceneWorkspace>(this),view](int answer) {
+                if(!weak || !weak->reviewingRecovery_ || weak->generation_!=view) return;
+                weak->recoveryDialog_=nullptr;
+                weak->reviewingRecovery_=false;
+                if(answer==1) weak->choose(Operation::repair);
+                weak->refresh();
+            }),true);
     }
     void reactTransport() {
         if (assembly_.locked()) invalidateStaged(t("运输状态变动 · 已完成的备份保留"));
@@ -266,12 +327,15 @@ private:
             }),true);
     }
     void choose(Operation operation) {
-        if (!front_ || assembly_.locked() || chooser_ || inFlight_ || staged_ || reviewingPlugin_) return;
+        const bool isRepair=operation==Operation::repair;
+        if (!front_ || assembly_.locked() || chooser_ || inFlight_ || reviewingPlugin_ || reviewingRecovery_ ||
+            (isRepair?(!staged_ || !repair_ || assembly_.previewRecovery(*staged_)!=repair_):bool(staged_))) return;
         const auto ticket=++generation_;
         panel_.invalidateInteraction();
-        fullNote_.clear();
+        if(!isRepair) fullNote_.clear();
         chooser_=std::make_unique<juce::FileChooser>(
-            operation==Operation::backup ? t("选本地目录，保存新场景备份"):t("选 VoxGleam 场景备份目录"),
+            isRepair?t("选本地目录，另存新修复副本"):
+            operation==Operation::backup?t("选本地目录，保存新场景备份"):t("选 VoxGleam 场景备份目录"),
             juce::File{},juce::String{});
         refresh();
         chooser_->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectDirectories,
@@ -282,7 +346,7 @@ private:
                     if (!weak || weak->generation_!=ticket) return;
                     weak->chooser_.reset();
                     if (picked==juce::File{} || !weak->front_ || weak->assembly_.locked()) {
-                        weak->status_=t("已取消");
+                        weak->status_=operation==Operation::repair?t("未另存 · 原备份与当前配置保留"):t("已取消");
                         weak->refresh();
                         return;
                     }
@@ -292,17 +356,35 @@ private:
     }
     void startWorker(const juce::File& picked,Operation operation,std::uint64_t ticket) {
         if (inFlight_) return;
+        const auto isRepair=operation==Operation::repair;
+        if(isRepair && (!staged_ || !repair_ || assembly_.previewRecovery(*staged_)!=repair_)) {
+            refresh();
+            return;
+        }
         if (worker_.joinable()) worker_.join(); // previous file work already reported completion
         const auto path=desktop::nativePath(picked);
+        std::optional<rackScene::StagedSceneRecovery::Destination> saveTo;
+        if(isRepair) {
+            try {saveTo=rackScene::StagedSceneRecovery::selectDestination(path);}
+            catch(...) {
+                status_=t("请选择实际的本地保存目录 · 原备份与当前配置保留");
+                refresh();
+                return;
+            }
+        }
         std::optional<rackScene::Snapshot> snap;
         if (operation==Operation::backup) snap=assembly_.editor().snapshot();
-        const auto key=std::string(juce::Uuid().toString().toRawUTF8());
+        if(isRepair) snap=*staged_;
+        const auto key=(isRepair?std::string("repair-"):std::string{})+
+                       std::string(juce::Uuid().toString().toRawUTF8());
         inFlight_=ticket;
         operation_=operation;
-        status_=operation==Operation::backup?t("正在备份…"):t("正在读取备份…");
+        status_=isRepair?t("正在准备修复副本…"):
+                operation==Operation::backup?t("正在备份…"):t("正在读取备份…");
         refresh();
+        try {
         worker_=std::jthread([weak=SafePointer<SceneWorkspace>(this),path,key,ticket,operation,
-                              source=std::move(snap)](std::stop_token stop) {
+                              source=std::move(snap),review=repair_,origin=stagedSource_,saveTo](std::stop_token stop) mutable {
             auto reply=std::make_shared<Reply>();
             try {
                 voxgleam::app::detail::checkpoint(stop);
@@ -319,12 +401,18 @@ private:
                         reply->path=std::move(destination);
                         reply->detail=Detail::written;
                     }
-                } else if (auto name=rackScene::backupFolderKey(path)) {
-                    auto snapshot=rackScene::archive::readBackup(path.parent_path(),*name);
-                    voxgleam::app::detail::checkpoint(stop);
-                    reply->snapshot.emplace(std::move(snapshot));
-                    reply->path=path;
-                    reply->detail=Detail::read;
+                } else if (operation==Operation::repair && review && source && saveTo) {
+                    reply->repair=rackScene::StagedSceneRecovery::prepare(
+                        origin,*saveTo,key,std::move(*source),*review,stop);
+                    reply->detail=Detail::repairStaged;
+                } else if (operation==Operation::read) {
+                    if(auto name=rackScene::backupFolderKey(path)) {
+                        auto snapshot=rackScene::archive::readBackup(path.parent_path(),*name);
+                        voxgleam::app::detail::checkpoint(stop);
+                        reply->snapshot.emplace(std::move(snapshot));
+                        reply->path=path;
+                        reply->detail=Detail::read;
+                    } else reply->detail=Detail::badPath;
                 } else reply->detail=Detail::badPath;
             } catch (const voxgleam::app::detail::Cancelled&) {
                 reply->detail=Detail::cancelled;
@@ -335,6 +423,11 @@ private:
                 if (weak) weak->complete(ticket,*reply);
             });
         });
+        } catch(...) {
+            inFlight_.reset();
+            status_=t("无法启动文件操作 · 原备份与当前配置保留");
+            refresh();
+        }
     }
     void complete(std::uint64_t ticket,Reply& reply) {
         if (!inFlight_ || *inFlight_!=ticket) return;
@@ -343,7 +436,17 @@ private:
             refresh();
             return;
         }
-        if (reply.detail==Detail::written) {
+        if (operation_==Operation::repair) {
+            status_=t("未另存 · 原备份与当前配置保留");
+            if(reply.detail==Detail::repairStaged && reply.repair && repair_) {
+                try {
+                    const auto saved=reply.repair->publish(assembly_,*repair_);
+                    clearStage();
+                    status_=t("已另存修复副本 · 未恢复至当前配置");
+                    fullNote_=desktop::asFile(saved).getFullPathName();
+                } catch(...) { /* The reviewed source remains available for retry. */ }
+            }
+        } else if (reply.detail==Detail::written) {
             status_=t("已保存新备份");
             fullNote_=desktop::asFile(reply.path).getFullPathName();
         } else if (reply.detail==Detail::read && reply.snapshot) {
@@ -352,6 +455,16 @@ private:
                 staged_=std::move(reply.snapshot);
                 status_=t("将替换当前配置和场景库 · ")+juce::String(static_cast<int>(staged_->users.size()))+t(" 个自定义场景");
                 fullNote_=status_;
+            } else if(auto plan=assembly_.previewRecovery(*reply.snapshot)) {
+                repair_=*plan;
+                staged_=std::move(reply.snapshot);
+                stagedSource_=std::move(reply.path);
+                juce::String slots;
+                for(std::size_t i=0;i<plan->slots.size();++i) if(plan->slots[i]!=Error::ok)
+                    slots+=(slots.isEmpty()?juce::String{}:t("、"))+juce::String(static_cast<int>(i+1));
+                status_=t("槽 ")+slots+t(" 在当前会话不可用");
+                fullNote_=recoveryDetails(*plan);
+                resized();
             } else status_=failure(r);
         } else if (reply.detail==Detail::badPath) status_=t("请选择有效的本地备份目录");
         else if (reply.detail==Detail::cancelled) status_=t("已取消");
@@ -360,7 +473,7 @@ private:
         if (restore_.isVisible() && restore_.isEnabled()) restore_.grabKeyboardFocus();
     }
     void commit() {
-        if (!front_ || assembly_.locked() || !staged_ || inFlight_ || chooser_) return;
+        if (!front_ || assembly_.locked() || !staged_ || repair_ || inFlight_ || chooser_) return;
         auto candidate=std::move(*staged_);
         staged_.reset();
         // Same serialized transport owner; preview does NOT permit the commit.
@@ -397,11 +510,13 @@ private:
     juce::String status_,fullNote_;
     std::unique_ptr<juce::FileChooser> chooser_;
     std::optional<rackScene::Snapshot> staged_;
+    std::optional<rackScene::RecoveryPlan> repair_;
+    std::filesystem::path stagedSource_;
     std::optional<std::uint64_t> inFlight_;
     Operation operation_{Operation::read};
     std::uint64_t generation_{};
-    bool front_{},reviewingPlugin_{};
-    SafePointer<juce::AlertWindow> reviewDialog_;
+    bool front_{},reviewingPlugin_{},reviewingRecovery_{};
+    SafePointer<juce::AlertWindow> reviewDialog_,recoveryDialog_;
     std::jthread worker_;
     inline static const auto dark_=juce::Colour::fromRGB(15,25,28),well_=juce::Colour::fromRGB(11,22,25),
         paper_=juce::Colour::fromRGB(225,236,231),muted_=juce::Colour::fromRGB(156,175,174);

@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <type_traits>
 
@@ -162,16 +163,21 @@ inline fs::path folder(const fs::path& root,std::string_view key) {
         throw Invalid("invalid backup root");
     return fs::canonical(root)/("vg-scenes-"+std::string(key));
 }
-inline void backup(const fs::path& root,std::string_view key,const Snapshot& s,std::stop_token stop={}) {
+inline void writeBackup(app::detail::Batch& transaction,const Snapshot& s,std::stop_token stop) {
     app::detail::checkpoint(stop);
-    const auto destination=folder(root,key);
     const auto bytes=encode(s);
-    app::detail::Batch transaction(destination,false);
+    app::detail::checkpoint(stop);
     std::ofstream file;
     file.exceptions(std::ios::failbit|std::ios::badbit);
     file.open(transaction.create("bank.vgsc"),std::ios::binary|std::ios::out);
     file.write(reinterpret_cast<const char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));
     file.close();
+    app::detail::checkpoint(stop);
+}
+inline void backup(const fs::path& root,std::string_view key,const Snapshot& s,std::stop_token stop={}) {
+    app::detail::checkpoint(stop);
+    app::detail::Batch transaction(folder(root,key),false);
+    writeBackup(transaction,s,stop);
     transaction.publish(stop);
 }
 inline Snapshot readBackup(const fs::path& root,std::string_view key) {

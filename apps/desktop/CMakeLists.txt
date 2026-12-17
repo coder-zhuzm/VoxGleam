@@ -107,6 +107,22 @@ if(VOXGLEAM_BUILD_SCENE_RACK_FIXTURE)
   target_link_libraries(VGSceneRackFixture PRIVATE juce::juce_gui_basics)
 endif()
 
+option(VOXGLEAM_BUILD_SCENE_BACKUP_RECOVERY_FIXTURE "Build the Linux synthetic JUCE backup recovery window" OFF)
+if(VOXGLEAM_BUILD_SCENE_BACKUP_RECOVERY_FIXTURE)
+  if(NOT BUILD_TESTING OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "The scene backup recovery window is a Linux-only graphical test fixture")
+  endif()
+  # Requires an explicitly provided disposable display and an empty private
+  # fixture directory. Do not start it from ordinary headless CTest.
+  juce_add_gui_app(VGSceneBackupRecoveryFixture PRODUCT_NAME "VoxGleam scene backup recovery fixture")
+  target_sources(VGSceneBackupRecoveryFixture PRIVATE "${PROJECT_SOURCE_DIR}/tests/desktop/scene_backup_recovery_fixture.cpp")
+  target_include_directories(VGSceneBackupRecoveryFixture PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+  target_compile_features(VGSceneBackupRecoveryFixture PRIVATE cxx_std_20)
+  target_compile_definitions(VGSceneBackupRecoveryFixture PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+    JUCE_USE_FLAC=0 JUCE_USE_OGGVORBIS=0 JUCE_USE_MP3AUDIOFORMAT=0)
+  target_link_libraries(VGSceneBackupRecoveryFixture PRIVATE juce::juce_gui_basics juce::juce_audio_formats ${CMAKE_DL_LIBS})
+endif()
+
 option(VOXGLEAM_BUILD_TAKE_PANEL_FIXTURE "Build synthetic take/output fixture" OFF)
 if(VOXGLEAM_BUILD_TAKE_PANEL_FIXTURE)
   if(NOT BUILD_TESTING)
