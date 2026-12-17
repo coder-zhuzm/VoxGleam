@@ -101,6 +101,7 @@ struct MpReceipt {
     Outcome outcome{Outcome::ioError};
     std::uint64_t ticket{};
     std::optional<mpWire::Wave> wave;
+    const Snapshot* source{}; // parent-side witness; never serialized by the child
     pid_t pid=-1;
     bool reaped{};
     int status{};
@@ -113,7 +114,7 @@ public:
     [[nodiscard]] const std::shared_ptr<const mpWire::Wave>& saved() const noexcept { return old_; }
     bool publish(const MpReceipt& r,const Snapshot& snapshot) {
         if (!current(r.ticket) || r.outcome!=Outcome::ok || !r.reaped || !r.wave ||
-            r.wave->media!=snapshot.seal.media) return false;
+            r.source!=&snapshot || r.wave->media!=snapshot.seal.media) return false;
         try { snapshot.verify(); }
         catch (...) { return false; }
         if (!current(r.ticket)) return false;
@@ -141,7 +142,7 @@ std::array<Fd,2> socketChannel() {
 MpReceipt superviseMp3(const PreviewOwner& owner,std::uint64_t ticket,const Snapshot& snapshot,
         mpWire::Mode mode,std::chrono::milliseconds budget,std::atomic<std::size_t>& receivedByWorker,
         std::stop_token stop) {
-    MpReceipt receipt; receipt.ticket=ticket;
+    MpReceipt receipt; receipt.ticket=ticket; receipt.source=&snapshot;
     const auto deadline=Clock::now()+budget;
     const auto cancelled=[&] { return stop.stop_requested() || !owner.current(ticket); };
     const auto early=[&](Outcome why) { receipt.outcome=why; return receipt; };
@@ -245,6 +246,8 @@ int mp3Composition() {
     };
     {
         const auto first=run(mono);
+        Snapshot otherCapture(input,monoSeal);
+        require(!owner.publish(first,otherCapture),"result must remain bound to its exact parent snapshot");
         require(owner.publish(first,mono) && owner.saved()->media==monoSeal.media &&
             std::any_of(owner.saved()->left.begin(),owner.saved()->left.end(),[](const auto& e){return e.high>.01f;}),
             "child did not generate the sealed mono waveform");
