@@ -1,0 +1,158 @@
+name: Windows x64 static runtime private handoff
+on:
+  push:
+    branches: ['verify/windows-static-crt-delivery-20261217']
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 44c1df48c9db7672bcdeea24bb9e086effda3f41
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function run([string]$exe,[string[]]$argList) {
+            & $exe @argList
+            if ($LASTEXITCODE -ne 0) { throw "$exe failed with $LASTEXITCODE" }
+          }
+          $src=(Get-Location).Path
+          $pin=git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $pin -ne '44c1df48c9db7672bcdeea24bb9e086effda3f41') { throw 'Source pin mismatch.' }
+          Write-Host "Source HEAD: $pin"
+          $work=Join-Path $env:RUNNER_TEMP 'vg-handoff'
+          New-Item -ItemType Directory $work | Out-Null
+          function fetchPinned([string]$folder,[string]$remote,[string]$revision) {
+            run git @('init','-q',$folder)
+            run git @('-C',$folder,'fetch','-q','--depth=1',$remote,$revision)
+            run git @('-C',$folder,'checkout','-q','--detach','FETCH_HEAD')
+            $actual=git -C $folder rev-parse HEAD
+            if ($LASTEXITCODE -ne 0 -or $actual -ne $revision) { throw 'Dependency pin mismatch.' }
+          }
+          $j=Join-Path $work 'juce'
+          $e=Join-Path $work 'ebur128'
+          $s=Join-Path $work 'proof'
+          fetchPinned $j 'https://github.com/juce-framework/JUCE.git' 'd6181bde38d858c283c3b7bf699ce6340c050b5d'
+          fetchPinned $e 'https://github.com/jiixyj/libebur128.git' '67b33abe1558160ed76ada1322329b0e9e058b02'
+          $recipe=Get-Content -LiteralPath './scripts/windows-desktop-cleanroom.ps1' -Raw
+          $baseGenerator='@(''-G'', ''Visual Studio 17 2022'', ''-A'', ''x64'')'
+          $staticGenerator='@(''-G'', ''Visual Studio 17 2022'', ''-A'', ''x64'', ''-DCMAKE_POLICY_VERSION_MINIMUM=3.5'', ''-DCMAKE_POLICY_DEFAULT_CMP0091=NEW'', ''-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded'', ''-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /Brepro /OPT:REF /OPT:ICF'', ''-DCMAKE_SHARED_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /Brepro /OPT:REF /OPT:ICF'')'
+          if ($recipe.Split($baseGenerator).Count -ne 2) { throw 'Exact build generator recipe did not match once.' }
+          $recipe=$recipe.Replace($baseGenerator,$staticGenerator)
+          $staticRecipe=Join-Path $work 'windows-desktop-cleanroom-static.ps1'
+          Set-Content -LiteralPath $staticRecipe -Value $recipe -Encoding utf8
+          & $staticRecipe -Source $src -Juce $j -Ebur128 $e -Scratch $s
+          $native=Join-Path $s 'build/apps/desktop/VoxGleamDesktop_artefacts/Release'
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          if (!(Test-Path -LiteralPath $vswhere)) { throw 'Missing VS locator for import inspection.' }
+          $vs=(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+          $dump=(Get-ChildItem -Path (Join-Path $vs 'VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe') -File | Sort-Object FullName -Descending | Select-Object -First 1)
+          if (!$dump) { throw 'Missing native x64 import inspector.' }
+          foreach ($runtime in @('VoxGleam.exe','ebur128.dll')) {
+            $import=& ($dump.FullName) /NOLOGO /IMPORTS (Join-Path $native $runtime)
+            if ($LASTEXITCODE -ne 0 -or !$import) { throw "Unable to inspect $runtime imports." }
+            $found=@($import | Select-String -Pattern '(?i)(?:(?:msvcp|vcruntime|concrt|vcomp|msvcr|vcamp|vccorlib)\d+[a-z0-9_]*\.dll|api-ms-win-crt-[a-z0-9_-]+\.dll|ucrtbased\.dll)' -AllMatches)
+            if ($found.Count -ne 0) { $found | Write-Host; throw "Dynamic Microsoft runtime imported by $runtime." }
+            Write-Host "PASS $runtime inspected: no dynamic Microsoft VC runtime in normal or delay imports."
+          }
+          $owned=Start-Process -FilePath (Join-Path $native 'VoxGleam.exe') -WorkingDirectory $native -PassThru
+          try {
+            for ($k=0; $k -lt 120; $k++) {
+              Start-Sleep -Milliseconds 250
+              $owned.Refresh()
+              if ($owned.HasExited) { throw "Native app exited before its idle window (code $($owned.ExitCode))" }
+              if ($owned.MainWindowHandle -ne [IntPtr]::Zero -and $owned.MainWindowTitle -match 'VoxGleam') { break }
+            }
+            if ($owned.MainWindowHandle -eq [IntPtr]::Zero -or $owned.MainWindowTitle -notmatch 'VoxGleam') { throw 'Idle desktop window not found' }
+            Write-Host 'PASS genuine native Windows desktop window, empty/no device.'
+            if (!$owned.CloseMainWindow() -or !$owned.WaitForExit(15000)) { throw 'Idle desktop did not close cleanly.' }
+            if ($owned.ExitCode -ne 0) { throw "Idle desktop returned $($owned.ExitCode)" }
+            Write-Host 'PASS idle desktop closed without opening an audio file, device or permissions.'
+          } finally {
+            if (!$owned.HasExited) { Stop-Process -Id $owned.Id -Force }
+          }
+          $packet=Join-Path $work 'envelope'
+          $app=Join-Path $work 'VoxGleam-Windows-x64'
+          $dep=Join-Path $app 'licenses'
+          $sources=Join-Path $work 'Corresponding-source'
+          foreach ($directory in @($packet,$app,$dep,$sources)) { New-Item -ItemType Directory -Path $directory | Out-Null }
+          foreach ($name in @('VoxGleam.exe','ebur128.dll')) {
+            $path=Join-Path $native $name
+            if (!(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -lt 10000) { throw "Invalid runtime: $name" }
+            Copy-Item -LiteralPath $path -Destination $app
+            Write-Host "SHA256 $name $((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)"
+          }
+          Copy-Item -LiteralPath (Join-Path $src 'LICENSE') -Destination (Join-Path $dep 'VoxGleam-MIT.txt')
+          Copy-Item -LiteralPath (Join-Path $src 'docs/third-party.md') -Destination $dep
+          Copy-Item -LiteralPath (Join-Path $j 'LICENSE.md') -Destination (Join-Path $dep 'JUCE-LICENSE.md')
+          Copy-Item -LiteralPath (Join-Path $e 'COPYING') -Destination (Join-Path $dep 'libebur128-COPYING.txt')
+          $guide=@'
+          VoxGleam · 声择 / Windows x64 便携试装
+          源码：44c1df48c9db7672bcdeea24bb9e086effda3f41
+          解压整个 ZIP，在 Windows 图形桌面中打开 VoxGleam.exe。ebur128.dll 必须留在同一文件夹。
+          不需要运行安装器，不覆盖旧版。需要 x64 Windows 图形桌面；不验证 Server Core。
+          本包依赖均含静态 MSVC 运行库，不需单独安装 VC++ Redistributable。
+          此包未签名，不建议关闭 Defender 或 SmartScreen。未启用正式麦克风录音，本地 WAV 可用于软件检查。
+          与随附 VoxGleam-Windows-StaticCRT-Source.zip 一并交付，源代码版权见 licenses。
+          '@
+          Set-Content -LiteralPath (Join-Path $app '打开说明.txt') -Value $guide -Encoding UTF8
+          $appZip=Join-Path $packet 'VoxGleam-Windows-x64-44c1df48-no-vcredist.zip'
+          $sourceZip=Join-Path $packet 'VoxGleam-Windows-StaticCRT-Source.zip'
+          Compress-Archive -LiteralPath $app -DestinationPath $appZip -CompressionLevel Optimal
+          run git @('-C',$src,'archive','--format=zip','--prefix=VoxGleam/',"--output=$sources/VoxGleam-44c1df48.zip",'HEAD')
+          run git @('-C',$j,'archive','--format=zip','--prefix=JUCE/',"--output=$sources/JUCE-d6181bde.zip",'HEAD')
+          run git @('-C',$e,'archive','--format=zip','--prefix=libebur128/',"--output=$sources/libebur128-67b33abe.zip",'HEAD')
+          Set-Content -LiteralPath (Join-Path $sources 'BUILD.txt') -Encoding UTF8 -Value 'VoxGleam cleanroom build scripts and all sources are in the three exact revision archives. Extract each once and use scripts/windows-desktop-cleanroom.ps1 with VS 2022 x64, CMake, Python and the two pinned dependency source directories. The original script additionally verifies dependency pins in a git checkout. No VST3 plug-in is distributed.'
+          Copy-Item -LiteralPath $staticRecipe -Destination (Join-Path $sources 'windows-desktop-cleanroom-static.ps1')
+          Compress-Archive -LiteralPath $sources -DestinationPath $sourceZip -CompressionLevel Optimal
+          $hashLines=@($appZip,$sourceZip) | ForEach-Object { "$((Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLower())  $(Split-Path $_ -Leaf)" }
+          Set-Content -LiteralPath (Join-Path $packet 'SHA256SUMS.txt') -Value $hashLines -Encoding ascii
+          $hashLines | Write-Host
+          $inner=Join-Path $work 'deliverables.zip'
+          Compress-Archive -Path (Join-Path $packet '*') -DestinationPath $inner -CompressionLevel NoCompression
+          $pem=@'
+          -----BEGIN CERTIFICATE-----
+          MIIERTCCAq2gAwIBAgIUCcG+QotNLI87QCydpuUxTheg6ZYwDQYJKoZIhvcNAQEL
+          BQAwMjEwMC4GA1UEAwwnVm94R2xlYW0gb25lLXRpbWUgc3RhdGljIGJ1aWxkIGRl
+          bGl2ZXJ5MB4XDTI2MTIxNzA3MDgxM1oXDTI2MTIxOTA3MDgxM1owMjEwMC4GA1UE
+          AwwnVm94R2xlYW0gb25lLXRpbWUgc3RhdGljIGJ1aWxkIGRlbGl2ZXJ5MIIBojAN
+          BgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAiNfI+ZcOSzssHPx09ISQdAGgat8e
+          7SPT6lEANPV0vFmGYw2zg7ndr45Ykdko9FV7nNO39q3BiMsZbcDq7aCWo0GxyjTG
+          mLybbtXdW3XwtooM/yOutCY+DgEX2IbEmadf399VYmkjYS6SE3WLGzCTooFQDdl3
+          dihnmUuZ74Whg0w73mkG34TZnSPBabIDT2yQwQzlMszQKDTzzuGE464EOcW2+9Ra
+          +xhvGr5SJdKO5Ez5OX3LJDfyb1y3R1WHwQ8D3tAGkBoe0ipi/vmIm+7bgB5/JQR+
+          AsFf6T9ZATZFeQLtIYiPS+1M1dyaC1FOiKDKj1wquB5zRDlW6pKKJ0SR5qTNRAvL
+          bXbBEeTgGXMY+mvnrA/oqjncct4ztkEB54pv5skGodsCdbY2/Z7LRcjYn/0LM2HQ
+          gqPhZlWRaiFljJtqcYlhpMYxedh07YqHIyMPFP2tvpIqx/+/17x1Plj+gpZsCQpN
+          pzpXNjLHLADp9Pf7Y5eYuQA/Q409Lot9rljTAgMBAAGjUzBRMB0GA1UdDgQWBBQo
+          k6SgYGbdj4ULGquPfsoyhhvBgTAfBgNVHSMEGDAWgBQok6SgYGbdj4ULGquPfsoy
+          hhvBgTAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQAmGkL1aPX+
+          G+8VIzQa6Igut/S7bQr9wixXjDsZCYjjQjnn/LOfn7XC5zJU4eK8t59KFx4SgGV7
+          6Ocyb14e3LQxacPy5sGVaT8XMpWwvK/1nZ+ofgt6/DS1A2U8/Rf5TIooZIq9B4QO
+          UUERrsokamscPeIfJfBrUydxbiomcbJ9oGKuTNEl6vV690lrJJVhsEQZgiEKjtZG
+          8oV7+ndTQKjH3DyXnzij0WeWpqPDQzQ3ov+k7DerFgUvv0vxIxeMtLsogOJ/4Twr
+          xgn8n7T4gPHvvmPzg6QI069BKk/0dcbCG7WM1EvAyHvy+JbkWVZ2kw4EzlilL3ta
+          25aeAshSYowXVvqQYAmtGL1WqyyJ8ydIR3oIF6sRJltCOEi7/lwRxWo07kWXBkGN
+          qWx+cFBOlVCBImueoJXkLRdKz9mFRG7d9KIGeMJV5HuDPP9nGuqWbnkUViCq85ea
+          y6BuUzO6ZP+xCL/RptcIdfr4vSpEpQ1pHuzlZL9hLGKrTFJM1GXYROY=
+          -----END CERTIFICATE-----
+          '@
+          Set-Content -LiteralPath (Join-Path $work 'handoff.pem') -Value $pem -Encoding ascii
+          $cnf=Get-Command openssl.exe -ErrorAction SilentlyContinue
+          $ssl=if ($cnf) { $cnf.Source } else { 'C:\Program Files\Git\usr\bin\openssl.exe' }
+          if (!(Test-Path -LiteralPath $ssl -PathType Leaf)) { throw 'OpenSSL CLI missing.' }
+          $sealed=Join-Path $env:RUNNER_TEMP 'voxgleam-private-static-handoff.cms'
+          run $ssl @('cms','-encrypt','-binary','-aes-256-gcm','-in',$inner,'-outform','DER','-out',$sealed,(Join-Path $work 'handoff.pem'))
+          if ((Get-Item -LiteralPath $sealed).Length -lt 100000) { throw 'Sealed archive is unexpectedly short.' }
+          Write-Host 'PASS portable binary, full corresponding source and checksum assembled; only sealed transport is uploaded.'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: voxgleam-private-static-handoff-sealed
+          path: ${{ runner.temp }}/voxgleam-private-static-handoff.cms
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
