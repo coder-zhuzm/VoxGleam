@@ -15,6 +15,9 @@ public:
                 &status_,&prepare_,&play_,&stop_,&seek_,&loop_}) addAndMakeVisible(control);
         prepare_.setButtonText(t("准备 WAV")); play_.setButtonText(t("播伴奏"));
         stop_.setButtonText(t("停伴奏")); loop_.setButtonText(t("循环"));
+        status_.setComponentID("mac.backing.status");
+        prepare_.setComponentID("mac.backing.prepare");
+        play_.setComponentID("mac.backing.play");
         seek_.setTitle(t("定位伴奏；定位后需要重新点播放"));
         seek_.setTextBoxStyle(juce::Slider::NoTextBox,false,0,0);
         prepare_.onClick=[this]{ emit(Intent::prepare); };
@@ -40,13 +43,16 @@ public:
     }
     void show(Workflow::View status,bool allowed,bool pending=false) {
         const bool armed=allowed && bool(status.state.key);
-        const bool ready=armed && !status.loading && status.state.totalFrames &&
-            !status.state.transport.retiring;
-        prepare_.setEnabled(armed && wavSelected() && !status.loading && !pending);
-        play_.setEnabled(ready && !status.state.transport.stopPending && !pending);
+        const auto& transport=status.state.transport;
+        const bool cached=armed && status.state.totalFrames && !transport.retiring;
+        const bool ready=cached && !status.loading;
+        const bool controllable=ready && status.mounted && !transport.stopPending && !pending;
+        prepare_.setButtonText(cached && wavSelected() && !selectedIsMounted(status)?t("换入 WAV"):t("准备 WAV"));
+        prepare_.setEnabled(armed && wavSelected() && !status.loading && !transport.retiring && !pending);
+        play_.setEnabled(controllable);
         stop_.setEnabled(ready);
-        seek_.setEnabled(ready && status.state.totalFrames>1 && !pending);
-        loop_.setEnabled(ready && !status.state.transport.stopPending && !pending);
+        seek_.setEnabled(controllable && status.state.totalFrames>1);
+        loop_.setEnabled(controllable);
         // Repeated snapshots should not take over a local in-progress drag.
         if (!seek_.isMouseButtonDown()) {
             const auto limit=static_cast<double>(std::max<std::size_t>(1,status.state.totalFrames?status.state.totalFrames-1:0));
@@ -54,20 +60,10 @@ public:
             seek_.setValue(std::min(limit,static_cast<double>(status.state.transport.frame)),juce::dontSendNotification);
         }
         if (!ready) loop_.setToggleState(false,juce::dontSendNotification);
-        auto label=t("先在机架工作台导入 WAV");
-        if (selected_) {
-            const auto name=selected_->source.filename().u8string();
-            label=juce::String::fromUTF8(reinterpret_cast<const char*>(name.c_str()))+t(" · ");
-            if (!wavSelected()) label+=t("仅预览 · 实时播放仅支持 WAV");
-            else if (status.failed) label+=t("读取失败或租约已变");
-            else if (status.loading) label+=t("后台准备中 · 不播放");
-            else if (!armed) label+=t("先确认同设备耳返");
-            else if (!ready) label+=t("待准备");
-            else if (status.state.transport.stopPending) label+=t("等待停播回执");
-            else if (status.state.transport.callbackPlaying) label+=t("回调进行中");
-            else label+=t("已准备 · 手动播放");
-        }
+        const auto label=describe(status,armed,cached);
         status_.setText(label,juce::dontSendNotification);
+        status_.setDescription(label);
+        status_.setTooltip(label);
     }
     void resized() override {
         auto r=getLocalBounds().reduced(8,2);
@@ -81,6 +77,49 @@ public:
     }
 private:
     static juce::String t(const char* s){return juce::String::fromUTF8(s);}
+    static juce::String leaf(const std::shared_ptr<const voxgleam::rack::BackingPreview>& preview) {
+        if(!preview) return {};
+        const auto name=preview->source.filename().u8string();
+        return t(reinterpret_cast<const char*>(name.c_str())).replaceCharacters("\r\n\t","   ");
+    }
+    bool selectedIsMounted(const Workflow::View& v) const {
+        return selected_ && v.mounted && selected_->source==v.mounted->source &&
+               selected_->info.revision==v.mounted->info.revision;
+    }
+    juce::String describe(const Workflow::View& v,bool armed,bool cached) const {
+        using Preparation=Workflow::Preparation;
+        const auto selected=leaf(selected_);
+        if(!armed) {
+            if(selected.isEmpty()) return t("先在机架工作台导入 WAV");
+            return selected+(wavSelected()?t(" · 请先确认同设备耳返"):t(" · 仅预览，实时播放仅支持 WAV"));
+        }
+        const auto active=leaf(v.mounted);
+        const auto target=leaf(v.target);
+        const auto& tr=v.state.transport;
+        const auto actual=tr.stopPending?t(" · 等待停播确认"):
+            tr.callbackPlaying?t(" · 正在播放"):t(" · 已停止，手动播放");
+        const auto loaded=active.isEmpty()?t("已加载伴奏（名称未确认）"):t("已加载：")+active;
+        if(v.preparation==Preparation::rejected) {
+            auto text=t("未换入：")+target;
+            if(!cached) return text+t(" ｜ 当前没有可播伴奏");
+            if(active.isEmpty()) return text+t(" ｜ 当前伴奏来源未确认，请重新准备");
+            return text+t(" ｜ 保留：")+active+actual;
+        }
+        if(v.preparation==Preparation::retiring) return t("正在换入：")+target+t(" ｜ 等待旧伴奏释放");
+        if(v.preparation==Preparation::waitingStop) return t("已读取：")+target+t(" ｜ 等待旧伴奏停止");
+        if(v.preparation==Preparation::reading) {
+            return t("正在读取：")+target+(cached?t(" ｜ ")+loaded+
+                    ((tr.stopPending||tr.callbackPlaying)?t(" · 正在停止"):t(" · 保持停止")):juce::String{});
+        }
+        if(cached) {
+            if(active.isEmpty()) return loaded+t(" · 请重新准备");
+            if(!selectedIsMounted(v) && selected.isNotEmpty())
+                return loaded+actual+(wavSelected()?t(" ｜ 待准备："):t(" ｜ 仅预览："))+selected;
+            return loaded+actual;
+        }
+        if(selected.isEmpty()) return t("先在机架工作台导入 WAV");
+        return selected+(wavSelected()?t(" · 待准备"):t(" · 仅预览，实时播放仅支持 WAV"));
+    }
     void emit(Intent a,std::size_t frame=0,bool actual=false) {
         if (onIntent) onIntent(a,frame,actual);
     }
