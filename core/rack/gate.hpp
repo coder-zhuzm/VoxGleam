@@ -7,6 +7,7 @@ namespace voxgleam::rack {
 struct GateSettings {
     bool enabled{};
     float thresholdDb{-42.0f}, rangeDb{18.0f}, attackMs{4.0f}, holdMs{70.0f}, releaseMs{95.0f};
+    bool operator==(const GateSettings&) const noexcept = default;
 };
 
 // One mono instance, one audio owner. Configuration is committed between

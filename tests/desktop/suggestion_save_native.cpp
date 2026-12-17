@@ -93,10 +93,11 @@ private:
         auto* apply=action("suggest.apply");
         auto* save=action("suggest.save");
         auto* undo=action("suggest.undo");
+        auto* discard=action("suggest.discard");
         auto* open=action("suggest.open");
         auto* copy=action("suggest.copy-draft");
         auto* input=dynamic_cast<TextEditor*>(panel_.findChildWithID("suggest.input"));
-        if (!validate || !apply || !save || !undo || !open || !copy || !input)
+        if (!validate || !apply || !save || !undo || !discard || !open || !copy || !input)
             return done(false,"missing panel controls");
         switch (step_) {
             case 0:
@@ -203,8 +204,26 @@ private:
                     !root_.getChildFile("forbidden.json").replaceWithText(
                         "{\n\"schemaVersion\":1,\n\"params\":{\n\"private-name\":6}}"))
                     return done(false,"no synthetic file rejection fixtures");
-                undo->triggerClick(); ++step_; break;
+                // Review another proposal without giving up the saved version.
+                input->setText(R"({"schemaVersion":1,"params":{"hpfHz":97}})");
+                validate->triggerClick(); step_=120; break;
             }
+            case 120:
+                if (!apply->isEnabled()) return;
+                if (undo->isEnabled() || save->isEnabled() || copy->isEnabled() ||
+                    !discard->isShowing() || !discard->isEnabled() || discard->getBounds().isEmpty())
+                    return done(false,"preview must offer discard instead of undoing the accepted version");
+                static_cast<Component*>(discard)->keyPressed(KeyPress(KeyPress::spaceKey));
+                ++step_; break;
+            case 121:
+                if (!status("已放弃预览")) return;
+                if (target_.revision!=2 || target_.params.hpfHz!=75 || !input->getText().contains("97") ||
+                    !input->hasKeyboardFocus(true) || discard->isVisible() || panel_.hasUnappliedPreview() ||
+                    apply->isEnabled() || !save->isEnabled() || !copy->isEnabled() || !undo->isEnabled() ||
+                    root_.getChildFile("approved.json").loadFileAsString()!=approved_ ||
+                    (testClipboard_ && SystemClipboard::getTextFromClipboard()!=copied_))
+                    return done(false,"discard changed a prior approval, editable text, file or clipboard");
+                undo->triggerClick(); step_=8; break;
             case 8:
                 if (target_.params.hpfHz!=0 || !open->isEnabled()) return;
                 oldText_=input->getText();
@@ -227,7 +246,17 @@ private:
                     !apply->isEnabled() || !panel_.hasUnappliedPreview())
                     return done(false,"file open must only stage exact draft bytes");
                 grabCapture("open-review-synthetic.png");
-                open->triggerClick(); ++step_; break;
+                discard->triggerClick(); step_=122; break;
+            case 122:
+                if (!status("已放弃预览")) return;
+                if (target_.params.hpfHz!=0 || target_.revision!=beforeOpen_ || input->getText()!=approved_ ||
+                    apply->isEnabled() || save->isEnabled() || copy->isEnabled() || undo->isEnabled() ||
+                    panel_.hasUnappliedPreview())
+                    return done(false,"discarding file preview must not create an accepted draft");
+                validate->triggerClick(); ++step_; break;
+            case 123:
+                if (!apply->isEnabled()) return;
+                open->triggerClick(); step_=13; break;
             case 13:
                 if (modalButton(true,"old.json")) ++step_;
                 break;
@@ -297,8 +326,8 @@ private:
                 if (save->isEnabled() || copy->isEnabled() || root_.getChildFile("approved.json").loadFileAsString()!=approved_)
                     return done(false,"undo rewrote previous explicitly saved file or allowed stale copy");
                 return done(true,testClipboard_ ?
-                    "real JUCE clipboard handoff, validation guidance/save-open; cancel, stale refusal, Apply/undo" :
-                    "real JUCE validation guidance/save-open; cancel, stale refusal, Apply/undo (clipboard skipped)");
+                    "real JUCE clipboard handoff, validation guidance/save-open; discard, cancel, stale refusal, Apply/undo" :
+                    "real JUCE validation guidance/save-open; discard, cancel, stale refusal, Apply/undo (clipboard skipped)");
         }
     }
     File root_;

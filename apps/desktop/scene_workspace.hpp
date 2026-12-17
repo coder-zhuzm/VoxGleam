@@ -20,6 +20,7 @@ public:
     explicit SceneWorkspace(rackScene::TransportBinding binding)
         :assembly_(binding),panel_(assembly_.forOwnedPanel()) {
         addAndMakeVisible(panel_);
+        panel_.onRepairUser=[this](std::size_t index){ confirmUserCopy(index); };
         for (auto* c:{&backup_,&open_,&restore_,&cancel_,&reviewPlugin_}) {
             addAndMakeVisible(*c);
             c->setColour(juce::TextButton::buttonColourId,well_);
@@ -117,6 +118,11 @@ public:
         return mayEditRackEq() && bool(assembly_.forOwnedPanel().replacePeakEq(shown,value));
     }
 
+    [[nodiscard]] bool saveRackGate(const RackGatePanel::Settings& shown,
+                                    const RackGatePanel::Settings& value) noexcept {
+        return mayEditRackEq() && bool(assembly_.forOwnedPanel().replaceGate(shown,value));
+    }
+
     void paint(juce::Graphics& g) override { g.fillAll(dark_); }
     void resized() override {
         auto r=getLocalBounds().reduced(8,0);
@@ -193,7 +199,7 @@ private:
         status_=std::move(reason);
     }
     void invalidateStaged(const juce::String& reason) {
-        if (reviewingPlugin_ || chooser_ || staged_ || (inFlight_ && *inFlight_==generation_)) abandon(reason);
+        if (reviewingPlugin_ || reviewingRecovery_ || chooser_ || staged_ || (inFlight_ && *inFlight_==generation_)) abandon(reason);
     }
     void clearStage() {
         staged_.reset();
@@ -201,6 +207,7 @@ private:
         stagedSource_.clear();
     }
     void closeRecoveryReview() {
+        assembly_.cancelUserRecovery();
         reviewingRecovery_=false;
         if(auto* dialog=recoveryDialog_.getComponent()) {
             recoveryDialog_=nullptr;
@@ -218,6 +225,62 @@ private:
             else result+=plan.reviewedCatalog?t("当前目录未核验到精确版本"):t("尚无可验证的插件目录");
         }
         return result;
+    }
+    void confirmUserCopy(std::size_t index) {
+        if (!front_ || !isShowing() || assembly_.locked() || staged_ || inFlight_ || chooser_ ||
+            reviewingPlugin_ || reviewingRecovery_ || panel_.selectedUser()!=index) return;
+        const auto review=assembly_.beginUserRecovery(index);
+        if (!review) {
+            fullNote_.clear();
+            status_=t("请等待目录核验完成后重选场景");
+            refresh();
+            return;
+        }
+        const auto& users=assembly_.editor().snapshot().users;
+        juce::String suggested;
+        int n=0;
+        do {
+            suggested=t("修复副本 ")+juce::String(++n);
+        } while (std::any_of(users.begin(),users.end(),[&](const auto& u) {
+            return suggested==t(reinterpret_cast<const char*>(u.name.c_str()));
+        }));
+        const auto view=++generation_;
+        const auto selection=panel_.selectionEpoch();
+        reviewingRecovery_=true;
+        panel_.invalidateInteraction();
+        const auto text=recoveryDetails(review->plan)+t("\n\n仅从新场景移除这些槽，其余槽不移位。"
+            "\n原场景、工作配置和备份不变，不批准或加载插件。"
+            "\n副本只保存在本会话，请另行召回或备份。");
+        auto dialog=std::make_unique<juce::AlertWindow>(t("另存所选场景的修复副本？"),text,
+            juce::MessageBoxIconType::QuestionIcon,this);
+        dialog->setComponentID("rackscene.user-recovery-confirm");
+        dialog->setDescription(text);
+        dialog->addTextEditor("copy-name",suggested,t("新场景名称"));
+        dialog->getTextEditor("copy-name")->setInputRestrictions(static_cast<int>(rackScene::maxNameBytes));
+        dialog->addButton(t("取消"),0,juce::KeyPress(juce::KeyPress::escapeKey),
+                          juce::KeyPress(juce::KeyPress::returnKey));
+        dialog->addButton(t("另存新场景"),1);
+        recoveryDialog_=dialog.get();
+        refresh();
+        dialog.release()->enterModalState(true,juce::ModalCallbackFunction::create(
+            [weak=SafePointer<SceneWorkspace>(this),view,selection,review=*review](int answer) {
+                if (!weak || !weak->reviewingRecovery_ || weak->generation_!=view) return;
+                auto* window=weak->recoveryDialog_.getComponent();
+                const bool valid=answer==1 && window && weak->front_ && weak->isShowing() &&
+                    weak->panel_.selectionEpoch()==selection && weak->panel_.selectedUser()==review.index;
+                const auto name=valid?window->getTextEditorContents("copy-name").trim():juce::String{};
+                weak->recoveryDialog_=nullptr;
+                weak->reviewingRecovery_=false;
+                if (valid) {
+                    const auto saved=weak->assembly_.finishUserRecovery(review,
+                        reinterpret_cast<const char8_t*>(name.toRawUTF8()));
+                    weak->refresh();
+                    weak->panel_.finishUserCopy(saved);
+                } else {
+                    weak->assembly_.cancelUserRecovery();
+                    weak->refresh();
+                }
+            }),true);
     }
     void confirmRecovery() {
         if(!front_ || assembly_.locked() || !staged_ || !repair_ || inFlight_ || chooser_ ||
@@ -549,6 +612,9 @@ public:
         sceneView_.onClick=[this]{ show(View::scenes); };
         takeView_.onClick=[this]{ show(View::take); };
         rack_.onStateChanged=[this](State state) { if (onStateChanged) onStateChanged(state); };
+        rack_.gateDraft().onSaveDraft=[this](const auto& shown,const auto& proposed) {
+            return front_==View::rack && isShowing() && !rack_.armEnabled() && scene_.saveRackGate(shown,proposed);
+        };
         rack_.eqDraft().onSaveDraft=[this](const rackEq::Bands& shown,const rackEq::Bands& proposed) {
             return front_==View::rack && isShowing() && !rack_.armEnabled() && scene_.saveRackEq(shown,proposed);
         };
@@ -602,8 +668,9 @@ private:
         } else stopTimer();
     }
     void refreshRackEq() {
-        rack_.eqDraft().follow(scene_.peakEq(),
-            front_==View::rack && isShowing() && !rack_.armEnabled() && scene_.mayEditRackEq());
+        const bool allowed=front_==View::rack && isShowing() && !rack_.armEnabled() && scene_.mayEditRackEq();
+        rack_.eqDraft().follow(scene_.peakEq(),allowed);
+        rack_.gateDraft().follow(scene_.sceneBank().snapshot().current.gate,allowed);
     }
     void timerCallback() override {
         if (front_==View::take) takePanel_.refresh();

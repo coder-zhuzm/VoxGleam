@@ -26,6 +26,9 @@ rs::Snapshot sourceFixture() {
     }
     value.current.mic.gain=.75f;
     value.users.push_back({u8"测试原场景",value.current});
+    value.users[0].scene.mic.gain=.41f;
+    value.users[0].scene.effects.eq[0].db=2.5;
+    value.users[0].scene.slots[2]->bypass=true;
     return value;
 }
 class Fixture final : public Component,private Timer {
@@ -77,8 +80,44 @@ private:
         const auto* l=dynamic_cast<Label*>(ws_.findChildWithID("rackscene.backup-status"));
         return l && l->getText().contains(t(phrase));
     }
+    template<class C> C& control(const char* id) {
+        auto* c=find<C>(ws_,[&](const auto& item){return item.getComponentID()==id;});
+        check(c!=nullptr,"missing control");
+        return *c;
+    }
+    void press(const char* id) {
+        auto& b=control<Button>(id);
+        check(b.isShowing() && b.isEnabled(),"scene action unavailable");
+        b.triggerClick();
+    }
+    void select(int id) {control<ComboBox>("rackscene.scene").setSelectedId(id,sendNotificationSync);}
+    bool answerUser(const char* answer,const char* name=nullptr,bool mixed=false) {
+        auto* dialog=dynamic_cast<AlertWindow*>(Component::getCurrentlyModalComponent());
+        if(!dialog || dialog->getComponentID()!="rackscene.user-recovery-confirm") return false;
+        check(dialog->getDescription().contains(mixed?t("槽 1：当前目录未核验到精确版本"):
+                                                     t("槽 1：尚无可验证的插件目录")) &&
+              dialog->getDescription().contains(t("槽 3："))!=mixed,"wrong library review");
+        auto* field=dialog->getTextEditor("copy-name");
+        check(field && field->getText().isNotEmpty() && dialog->getButton(t(answer)),"missing name or action");
+        if(name) field->setText(t(name),false);
+        dialog->triggerButtonClick(t(answer));
+        return true;
+    }
+    void catalog() {
+        const auto key=original_.users[0].scene.slots[2]->key;
+        const rs::ScannedModule row{7,"/synthetic/ok.vst3",key.sha256,key.sha256,
+            {7,voxgleam::rack::scan::Status::listed,{{key.uid,"Synthetic FX"}}}};
+        check(ws_.acceptCatalog(ws_.beginCatalogRefresh(),{&row,1},{&key,1}),"synthetic inventory refused");
+    }
+    bool ready() {
+        return !Component::getCurrentlyModalComponent() && control<Button>("rackscene.recall").isEnabled();
+    }
+    void unchanged() {
+        check(rs::archive::encode(ws_.sceneBank().snapshot())==rs::archive::encode(expected_),
+              "working configuration or user library changed unexpectedly");
+    }
     void timerCallback() override try {
-        check(++ticks_<450,"desktop fixture timeout");
+        check(++ticks_<600,"desktop fixture timeout");
         switch(step_) {
             case 0: click("rackscene.open-backup"); break;
             case 1: if(!choose(source_)) return; break;
@@ -146,11 +185,85 @@ private:
                 check(std::distance(fs::directory_iterator(target_),{})==1 &&
                       rs::archive::encode(ws_.sceneBank().snapshot())==initial_,
                       "late chooser result wrote or changed the editor");
-                stopTimer();
                 std::puts("PASS scene workspace: JUCE selection, all slots, cancel, failed target, save, reopen, revoked chooser");
+                click("rackscene.open-backup"); break;
+            case 20: if(!choose(saved_)) return; break;
+            case 21:
+                if(!shown("将替换当前配置和场景库")) return;
+                click("rackscene.restore"); break;
+            case 22:
+                if(!shown("场景库已恢复")) return;
+                expected_=rs::archive::readBackup(target_,*rs::backupFolderKey(saved_));
+                unchanged();
+                check(!control<Button>("rackscene.repair-user").isVisible(),"repair offered on factory scene");
+                select(5); press("rackscene.recall"); break;
+            case 23:
+                if(!control<Label>("rackscene.status").getText().contains(t("原配置不变"))) return;
+                unchanged(); press("rackscene.repair-user"); break;
+            case 24: if(!answerUser("取消")) return; break;
+            case 25:
+                if(!ready()) return;
+                unchanged(); press("rackscene.repair-user"); break;
+            case 26:
+                if(!answerUser("另存新场景")) return;
+                select(1); select(5); // stale even if the same row is selected again
+                break;
+            case 27:
+                if(!ready()) return;
+                unchanged(); press("rackscene.repair-user"); break;
+            case 28:
+                if(!answerUser("另存新场景")) return;
+                ws_.acceptTransport(rs::TransportOwner::streaming,{2,rs::TransportPhase::active});
+                ws_.acceptTransport(rs::TransportOwner::streaming,{3,rs::TransportPhase::stoppedAndDrained});
+                break;
+            case 29:
+                if(!ready()) return;
+                unchanged(); press("rackscene.repair-user"); break;
+            case 30:
+                if(!answerUser("另存新场景")) return;
+                ws_.setFront(false); ws_.setFront(true);
+                break;
+            case 31:
+                if(!ready()) return;
+                unchanged(); press("rackscene.repair-user"); break;
+            case 32:
+                if(!answerUser("另存新场景")) return;
+                catalog(); // slot 3 can now be retained; the previous plan is stale
+                break;
+            case 33:
+                if(!ready()) return;
+                unchanged(); press("rackscene.repair-user"); break;
+            case 34: if(!answerUser("另存新场景","测试原场景",true)) return; break;
+            case 35:
+                if(!ready() || !control<Label>("rackscene.status").getText().contains(t("场景名已存在"))) return;
+                unchanged(); press("rackscene.repair-user"); break;
+            case 36: if(!answerUser("另存新场景","可用副本",true)) return; break;
+            case 37: {
+                if(!ready() || control<ComboBox>("rackscene.scene").getSelectedId()!=6) return;
+                auto copy=original_.users[0].scene;
+                copy.slots[0].reset();
+                expected_.users.push_back({u8"可用副本",copy});
+                unchanged();
+                check(!control<Button>("rackscene.repair-user").isVisible(),"repair offered on a ready copy");
+                ws_.revokeCatalog();
+                press("rackscene.recall"); break;
+            }
+            case 38:
+                if(!control<Label>("rackscene.status").getText().contains(t("原配置不变"))) return;
+                unchanged(); catalog(); press("rackscene.recall"); break;
+            case 39:
+                if(!control<Label>("rackscene.status").getText().contains(t("已召回配置"))) return;
+                expected_.current=expected_.users.back().scene;
+                unchanged();
+                check(rs::archive::encode(rs::archive::readBackup(root_,"input"))==rs::archive::encode(original_) &&
+                      rs::archive::readBackup(target_,*rs::backupFolderKey(saved_)).users.size()==1 &&
+                      std::distance(fs::directory_iterator(target_),{})==1,"session repair rewrote a backup");
+                stopTimer();
+                std::puts("PASS user scene: cancel, reselect, busy, leave, inventory change, name collision, explicit copy, recheck then recall");
                 JUCEApplicationBase::getInstance()->quit();
                 break;
         }
+        std::fprintf(stderr,"step %u complete at tick %u\n",step_,ticks_);
         ++step_;
     } catch(const std::exception& e) {
         stopTimer();
@@ -159,7 +272,7 @@ private:
         JUCEApplicationBase::getInstance()->quit();
     }
     fs::path root_,source_,target_,saved_;
-    rs::Snapshot original_;
+    rs::Snapshot original_,expected_;
     desktop::SceneWorkspace ws_{rs::TransportBinding::noInAppTransportsInThisBuild};
     rs::Bytes initial_;
     unsigned step_{},ticks_{},settle_{};

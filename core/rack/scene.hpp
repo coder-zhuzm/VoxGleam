@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -204,6 +205,16 @@ public:
         current.extraEq={proposed[2],proposed[3]};
         return {};
     }
+    // Stopped gate-only edit. Do not rewrite slots, mixer or the named bank.
+    [[nodiscard]] Result replaceGate(const GateSettings& displayed,
+                                     const GateSettings& proposed) noexcept {
+        if (locked()) return {Error::locked};
+        NoiseGate probe;
+        if (displayed!=saved_.current.gate || !probe.configure(48000,proposed))
+            return {Error::invalid};
+        saved_.current.gate=proposed;
+        return {};
+    }
     // Edit a copy of current, then commit once. This is the only path for
     // insert, removal, bypass, reordering and recall of factory/custom scenes.
     [[nodiscard]] Result replace(const Scene& draft,Inventory inventory={}) {
@@ -217,22 +228,31 @@ public:
         return {};
     }
     [[nodiscard]] Result saveAs(std::u8string_view name) {
+        return appendUser(name,saved_.current);
+    }
+    // A receipt only identifies this exact library. Even replacing a scene
+    // with a namesake, or deleting then re-adding it, invalidates the view.
+    [[nodiscard]] std::uint64_t libraryRevision() const noexcept { return libraryRevision_; }
+    [[nodiscard]] Result saveRecoveredUser(std::size_t index,std::uint64_t revision,
+            const std::array<Error,slotCount>& reviewed,Inventory inventory,std::u8string_view name) {
         if (locked()) return {Error::locked};
-        if (!detail::validName(name)) return {Error::invalid};
-        if (saved_.users.size()>=maxUserScenes) return {Error::tooLarge};
-        for (const auto& u:saved_.users) if (u.name==name) return {Error::duplicateName};
-        auto budget=maxStateBytes;
-        if (auto r=detail::validateUsers(saved_.users,budget); !r) return r;
-        // Count the current scene and its proposed independent snapshot.
-        for (int i=0;i<2;++i)
-            if (auto r=detail::validate(saved_.current,budget); !r) return r;
-        saved_.users.push_back({std::u8string(name),saved_.current});
-        return {};
+        if (revision!=libraryRevision_ || revision==std::numeric_limits<std::uint64_t>::max() ||
+            index>=saved_.users.size()) return {Error::notFound};
+        auto copy=saved_.users[index].scene;
+        bool changed=false;
+        for (std::size_t i=0;i<slotCount;++i) {
+            auto& slot=copy.slots[i];
+            const auto reason=slot?resolveKey(slot->key,inventory):Error::ok;
+            if (reason!=reviewed[i]) return {Error::invalid,i};
+            if (reason!=Error::ok) { slot.reset(); changed=true; }
+        }
+        if (!changed) return {Error::invalid};
+        return appendUser(name,copy);
     }
     [[nodiscard]] Result erase(std::u8string_view name) {
         if (locked()) return {Error::locked};
         for (auto i=saved_.users.begin();i!=saved_.users.end();++i) {
-            if (i->name==name) { saved_.users.erase(i); return {}; }
+            if (i->name==name) { saved_.users.erase(i); libraryChanged(); return {}; }
         }
         return {Error::notFound};
     }
@@ -244,6 +264,7 @@ public:
         if (auto r=resolve(candidate.current,inventory); !r) return r;
         Snapshot next=candidate;
         saved_=std::move(next);
+        libraryChanged();
         return {};
     }
     // Prepare a stopped D4 engine on its owner thread only. No arm bit or
@@ -261,6 +282,27 @@ public:
         return {};
     }
 private:
+    [[nodiscard]] Result appendUser(std::u8string_view name,const Scene& copy) {
+        if (locked()) return {Error::locked};
+        if (!detail::validName(name)) return {Error::invalid};
+        if (saved_.users.size()>=maxUserScenes) return {Error::tooLarge};
+        for (const auto& u:saved_.users) if (u.name==name) return {Error::duplicateName};
+        auto budget=maxStateBytes;
+        if (auto r=detail::validateUsers(saved_.users,budget); !r) return r;
+        const auto beforeCopy=budget;
+        if (auto r=detail::validate(copy,budget); !r) return r;
+        // Account for both keeping today's working draft and a later
+        // explicit recall. Don't create a copy too large to recall.
+        if (beforeCopy-budget>budget) return {Error::tooLarge};
+        if (auto r=detail::validate(saved_.current,budget); !r) return r;
+        saved_.users.push_back({std::u8string(name),copy});
+        libraryChanged();
+        return {};
+    }
+    void libraryChanged() noexcept {
+        if (libraryRevision_!=std::numeric_limits<std::uint64_t>::max()) ++libraryRevision_;
+    }
+    std::uint64_t libraryRevision_{};
     Activity recording_{Activity::unknown},streaming_{Activity::unknown};
     Snapshot saved_;
 };

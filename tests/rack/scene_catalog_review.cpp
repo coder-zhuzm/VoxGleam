@@ -1,4 +1,4 @@
-// Synthetic owner receipts only. No worker, file, plug-in or audio route is opened.
+// Synthetic owner receipts and disposable local archives. No plug-in or audio route is opened.
 #include "core/rack/scene_recovery.hpp"
 #include <cstdio>
 #include <stdexcept>
@@ -122,6 +122,75 @@ struct Temp final {
     }
     ~Temp() {if(!root.empty()) {std::error_code ec; std::filesystem::remove_all(root,ec);}}
 };
+
+void recoverUserScene(rs::Assembly& a,const rs::Snapshot& original,const rs::Snapshot& actual,
+                      const rs::PluginKey& approved,const auto& reload) {
+    using E=rs::Error;
+    using Owner=rs::TransportOwner;
+    using Phase=rs::TransportPhase;
+
+    // The file repair retained the library exactly. Recover that individual
+    // scene now, without repeating any file operation or changing the draft.
+    auto& e=a.forOwnedPanel();
+    check(bool(e.restore(actual,std::array{rs::Candidate{approved,true}})),"load corrected library");
+    const auto begin=[&] {
+        const auto r=a.beginUserRecovery(0);
+        check(r && r->plan.reviewedCatalog && r->plan.slots==std::array{E::missing,E::blocked,E::ambiguous,E::ok},
+              "review every unavailable user slot, including bypassed and different builds");
+        return *r;
+    };
+    auto review=begin();
+    a.cancelUserRecovery();
+    check(!a.finishUserRecovery(review,u8"撤销"),"cancelled user review committed");
+    review=begin();
+    auto forgedReview=review;
+    forgedReview.plan.slots[3]=E::missing;
+    check(!a.finishUserRecovery(forgedReview,u8"错槽"),"changed consent accepted");
+    check(a.finishUserRecovery(review,actual.users[0].name).error==E::duplicateName &&
+          !a.finishUserRecovery(review,u8"重放"),"duplicate rejection did not consume the confirmation");
+    check(a.finishUserRecovery(begin(),u8"  ").error==E::invalid,"blank name accepted");
+    review=begin();
+    check(a.accept(Owner::streaming,{4,Phase::active}) && !a.beginUserRecovery(0) &&
+          a.accept(Owner::streaming,{5,Phase::stoppedAndDrained}) &&
+          !a.finishUserRecovery(review,u8"过期"),"transient lock did not invalidate user review");
+    review=begin();
+    reload();
+    check(!a.finishUserRecovery(review,u8"旧目录"),"refreshed catalog accepted stale consent");
+    review=begin();
+    check(e.saveAs(u8"已占用") && !a.finishUserRecovery(review,u8"已占用") &&
+          e.erase(u8"已占用"),"concurrent name collision overwrote a scene");
+    review=begin();
+    const std::array configuration{rs::Candidate{approved,true}};
+    auto replacement=actual;
+    replacement.users[0].scene.extraEq[1].db=-1;
+    check(e.restore(replacement,configuration) && !a.finishUserRecovery(review,u8"错场景") &&
+          e.restore(actual,configuration),"same name and slot errors authorized a different scene");
+    check(rs::archive::encode(e.snapshot())==rs::archive::encode(actual),"failed attempts changed library");
+    review=begin();
+    check(a.finishUserRecovery(review,u8"新场景") && !a.finishUserRecovery(review,u8"不可重用"),
+          "explicit single-use recovery failed");
+    auto bank=actual;
+    bank.users.push_back({u8"新场景",actual.current});
+    check(rs::archive::encode(e.snapshot())==rs::archive::encode(bank) && !a.catalog()[1].configurationApproved &&
+          !a.beginUserRecovery(1) && !a.beginUserRecovery(2),"wrong copy, active draft, state, position or permission");
+    check(e.replace(e.snapshot().users.back().scene).error==E::missing &&
+          e.replace(e.snapshot().users.back().scene,configuration),"explicit recall must recheck inventory");
+    bank.current={};
+    while (bank.users.size()<rs::maxUserScenes)
+        bank.users.push_back({std::u8string(1,static_cast<char8_t>('A'+bank.users.size())),{}});
+    check(e.restore(bank) && a.finishUserRecovery(begin(),u8"超限").error==E::tooLarge &&
+          e.snapshot().users.size()==rs::maxUserScenes,"full library accepted a copy");
+    // 3 MiB retained: storing a copy fits 8 MiB but recalling would need 9.
+    rs::Snapshot heavy;
+    heavy.users.push_back(original.users[0]);
+    for (unsigned i=1;i<4;++i)
+        heavy.users[0].scene.slots[i]=rs::Insert{approved,false,rs::Bytes(rs::maxSlotBytes,1)};
+    check(bool(e.restore(heavy)),"seed large user scene");
+    const auto sizeReview=a.beginUserRecovery(0);
+    check(sizeReview && a.finishUserRecovery(*sizeReview,u8"超限").error==E::tooLarge &&
+          e.snapshot().users.size()==1,"unrecallable copy should not be added");
+    std::puts("PASS user scene: slot consent, stale/cancel/replay, name conflict, source identity, explicit recall and limits");
+}
 
 void recoveryCopies() {
     namespace fs=std::filesystem;
@@ -258,6 +327,7 @@ void recoveryCopies() {
           "only reviewed slots may change; original bytes, library, editor and approvals must stay");
     for(const auto& entry:fs::directory_iterator(temp.root))
         check(!entry.path().filename().string().starts_with(".voxgleam-pending"),"stranded staged data");
+    recoverUserScene(a,original,actual,approved,reload);
 }
 }
 int main() try {

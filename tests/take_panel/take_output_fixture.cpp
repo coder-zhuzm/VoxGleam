@@ -29,7 +29,36 @@ void receiptCheck(const fs::path& directory) {
     panel.setSize(545,260);
     auto* status=dynamic_cast<Label*>(panel.findChildWithID("take.status"));
     const auto* time=dynamic_cast<Label*>(panel.findChildWithID("take.clock"));
-    check(status && time,"receipt labels");
+    auto* manifest=dynamic_cast<TextEditor*>(panel.findChildWithID("take.manifest"));
+    auto* dryButton=dynamic_cast<TextButton*>(panel.findChildWithID("take.track.1"));
+    check(status && time && manifest && dryButton,"receipt labels");
+    check(!manifest->isVisible(),"no room at compact height");
+    panel.setSize(856,405); // minimum desktop workbench content after tabs
+    check(manifest->isVisible() && manifest->isReadOnly() &&
+          manifest->getText().contains(String::fromUTF8("仅预览")) &&
+          manifest->getText().contains(String::fromUTF8("raw.wav · 单声道")) &&
+          !manifest->getText().contains("dry.wav"),"incorrect initial preview");
+    dryButton->setToggleState(true,dontSendNotification);
+    panel.refresh();
+    check(manifest->getText().contains(String::fromUTF8("dry.wav · 单声道")) &&
+          !manifest->getText().contains("wet.wav"),"preview did not follow selection");
+    auto savedFiles=[&](unsigned mask,unsigned frames) {
+        const auto dir=owner.publishedTake();
+        check(dir && manifest->isVisible() && manifest->isReadOnly(),"missing committed manifest");
+        const auto path=dir->u8string();
+        const auto body=manifest->getText();
+        check(body.endsWith(String::fromUTF8(reinterpret_cast<const char*>(path.data()),int(path.size()))) &&
+              body.contains(String::fromUTF8("已保存 · WAV 24-bit · 48000 Hz · ")+String(frames)+String::fromUTF8(" 帧")),
+              "wrong committed destination, sample rate or duration");
+        constexpr std::array<const char*,4> wav{"raw.wav","dry.wav","wet.wav","mix.wav"};
+        for(unsigned i=0;i<wav.size();++i) {
+            const bool selected=(mask & (1u<<i))!=0;
+            check(body.contains(wav[i])==selected && fs::is_regular_file(*dir/wav[i])==selected,
+                  "manifest does not match published WAVs");
+            if(selected) check(body.contains(String(wav[i])+String::fromUTF8(i<2?" · 单声道":" · 双声道")),
+                               "wrong channel count");
+        }
+    };
     const auto neutral=status->findColour(Label::textColourId);
     const auto root=fs::canonical(directory);
     constexpr unsigned n=128, hz=48000;
@@ -59,7 +88,10 @@ void receiptCheck(const fs::path& directory) {
         panel.refresh();
         const auto s=port.snapshot();
         check(s.notice==expected && s.elapsedFrames==0 && !owner.publishedTake() &&
-              s.clippedSamples==std::array<std::uint64_t,4>{} &&
+              s.clippedSamples==std::array<std::uint64_t,4>{} && s.savedDirectory.isEmpty() &&
+              !(s.savedTracks.raw || s.savedTracks.dry || s.savedTracks.wet || s.savedTracks.mix) &&
+              (expected==OutputNotice::ready ? manifest->getText().contains(String::fromUTF8("仅预览"))
+                                             : manifest->isEmpty() && !manifest->isVisible()) &&
               !status->getText().contains(String::fromUTF8("削波")) &&
               status->getDescription()==status->getText() && status->getTooltip()==status->getText(),
               "stale status or clipping counts");
@@ -73,16 +105,25 @@ void receiptCheck(const fs::path& directory) {
     dry.fill(0); wetL.fill(0); wetR.fill(0); mixL.fill(0); mixR.fill(0);
     for(unsigned i=1;i<hz/n;++i) block();
     port.stopRecording(); owner.service(); panel.refresh();
-    check(time->getText()=="00:01" && !owner.publishedTake(),"stopping clock or early commit");
+    check(time->getText()=="00:01" && !owner.publishedTake() && manifest->isEmpty(),
+          "stopping clock or early commit");
     block(); panel.refresh();
     const auto warning=String::fromUTF8("分轨已保存 · 削波采样：原始干声 1，对齐干声 2，湿声 3，混音 4");
     check(owner.publishedTake() && port.snapshot().clippedSamples==std::array<std::uint64_t,4>{1,2,3,4}
           && status->getText()==warning && status->getTooltip()==warning &&
           status->getDescription()==warning && status->findColour(Label::textColourId)!=neutral,
           "committed clipping warning");
+    savedFiles(15,hz);
+    const auto original=manifest->getText();
+    check(original.contains(String::fromUTF8("削波采样 4")),"missing clip counts");
+    manifest->setHighlightedRegion({0,4});
+    dryButton->setToggleState(false,dontSendNotification);
+    panel.refresh();
+    check(manifest->getText()==original && manifest->getHighlightedRegion().getLength()==4,
+          "preview controls or poll changed the committed manifest/selection");
     close();
     check(!owner.view().ready && owner.view().rate==0 && time->getText()=="00:01" &&
-          status->getText()==warning,"closing lost saved duration or counts");
+          status->getText()==warning && manifest->getText()==original,"closing lost saved receipt");
     ++id; connect(); cleared(OutputNotice::ready);
     check(owner.postStart(id,root,all),"invalid audio start");
     owner.service();
@@ -94,6 +135,8 @@ void receiptCheck(const fs::path& directory) {
     owner.service(); block(); port.stopRecording(); owner.service(); block(); panel.refresh();
     check(owner.publishedTake() && status->getText()==String::fromUTF8("分轨已保存") &&
           status->findColour(Label::textColourId)==neutral,"false clipping");
+    savedFiles(1,n);
+    check(!manifest->getText().contains(String::fromUTF8("削波采样")),"stale manifest counts");
     check(owner.postStart(id,root,all) && owner.postStop(id),"cancel before service");
     owner.service(); cleared(OutputNotice::noFrames);
     check(owner.postStart(id,root,all),"new start");
@@ -126,7 +169,16 @@ void receiptCheck(const fs::path& directory) {
     const auto defaultTake=owner.publishedTake();
     check(defaultTake && *defaultTake!=*checkpointed &&
           !fs::exists(*defaultTake/rec::recovery::checkpointName),"opt-in leaked to following take");
+    const auto alternate=extra/fs::path(u8"分轨 02");
+    check(fs::create_directory(alternate) &&
+          owner.postStart(id,alternate,{false,true,false,true}),"alternate destination");
+    owner.service(); block(); port.stopRecording(); owner.service(); block(); panel.refresh();
+    savedFiles(10,n);
+    check(manifest->getText().contains(String::fromUTF8("分轨 02")),"lost Unicode path");
+    check(owner.postStart(id,extra/"absent",all),"start with missing root");
+    owner.service(); cleared(OutputNotice::writeFailed);
     close();
+    std::cout<<"PASS manifest: unarmed preview, four/raw-only/dry+mix, Unicode path, read-only selection, stale suppression"<<std::endl;
     std::cout<<"PASS receipt: PCM24 clipping, stop and close duration, writer failure, "
                 "selected tracks only, cancellation, queued disconnect, bridge checkpoint intent"<<std::endl;
 }

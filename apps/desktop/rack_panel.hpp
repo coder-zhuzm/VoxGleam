@@ -3,6 +3,7 @@
 #include "core/rack/endpoint_inventory.hpp"
 #include "backing_codec_preview.hpp"
 #include "apps/desktop/four_band_eq_panel.hpp"
+#include "apps/desktop/rack_gate_panel.hpp"
 #include "session.hpp"
 #if VOXGLEAM_DESKTOP_SMOKE
 #include <iostream>
@@ -23,6 +24,21 @@ public:
         addAndMakeVisible(detail_);
         addAndMakeVisible(backingPick_);
         addAndMakeVisible(eq_);
+        addChildComponent(gate_);
+        for (auto* b:{&gateView_,&eqView_}) {
+            addAndMakeVisible(*b);
+            b->setToggleable(true);
+            b->setWantsKeyboardFocus(true);
+            b->setColour(TextButton::buttonColourId,well);
+            b->setColour(TextButton::buttonOnColourId,Colour::fromRGB(49,79,61));
+        }
+        gateView_.setComponentID("rackvoice.gate");
+        eqView_.setComponentID("rackvoice.eq");
+        gateView_.setButtonText(t("噪声门"));
+        eqView_.setButtonText(t("四段均衡"));
+        gateView_.onClick=[this]{ showGate(true); };
+        eqView_.onClick=[this]{ showGate(false); };
+        showGate(false);
         backingPick_.setButtonText(t("导入伴奏"));
         backingPick_.setTitle(t("导入本地伴奏预览，不开启播放"));
         backingPick_.onClick=[this] {
@@ -71,6 +87,7 @@ public:
     [[nodiscard]] auto selectedBackingPreview() const noexcept { return backing_; }
     [[nodiscard]] bool selectingBackingPreview() const noexcept { return backingInFlight_ || bool(backingChooser_); }
 
+    [[nodiscard]] RackGatePanel& gateDraft() noexcept { return gate_; }
     [[nodiscard]] FourBandEqPanel& eqDraft() noexcept { return eq_; }
 
     void paint(juce::Graphics& g) override {
@@ -94,8 +111,7 @@ public:
 
         shell(g,mic); shell(g,r); shell(g,sends); shell(g,output); shell(g,eq);
         auto a=body(g,mic,t("麦克风"),t("未开启"));
-        row(g,a.removeFromTop(26),t("噪声门"),t("未启用"));
-        row(g,a.removeFromTop(26),t("均衡"),t("场景草稿"));
+        a.removeFromTop(52); // Real noise gate / equaliser selectors.
         row(g,a.removeFromTop(26),t("压缩"),t("未启用"));
         row(g,a.removeFromTop(26),t("去齿"),t("未启用"));
         row(g,a.removeFromTop(26),"VST3",t("未加载"));
@@ -140,6 +156,12 @@ public:
         auto eqArea=getLocalBounds().reduced(9,7);
         eqArea.removeFromBottom(28);
         eq_.setBounds(eqArea.removeFromBottom(eqHeight()).reduced(1));
+        gate_.setBounds(eq_.getBounds());
+        auto mic=eqArea.withTrimmedTop(65).removeFromLeft(juce::jlimit(140,205,getWidth()/5));
+        mic.removeFromTop(29);
+        mic=mic.reduced(8,7);
+        gateView_.setBounds(mic.removeFromTop(26).reduced(0,1));
+        eqView_.setBounds(mic.removeFromTop(26).reduced(0,1));
         auto r=getLocalBounds().reduced(19,12).removeFromTop(31);
         notArmed_.setBounds(r.removeFromRight(112));
         r.removeFromRight(6);
@@ -154,6 +176,12 @@ public:
         backingPick_.setBounds(b.removeFromTop(29).removeFromRight(96).reduced(4,3));
     }
 private:
+    void showGate(bool gate) {
+        gateView_.setToggleState(gate,juce::dontSendNotification);
+        eqView_.setToggleState(!gate,juce::dontSendNotification);
+        gate_.setVisible(gate);
+        eq_.setVisible(!gate);
+    }
     int eqHeight() const noexcept { return juce::jlimit(145,212,getHeight()/3); }
     static void drawPeaks(juce::Graphics& g,Rect area,const std::array<voxgleam::rack::Envelope,
                           voxgleam::rack::backingPreviewBins>& points,const juce::String& channel) {
@@ -382,6 +410,8 @@ private:
     voxgleam::rack::PanelGuard guard_;
     juce::TextButton check_,notArmed_,backingPick_;
     FourBandEqPanel eq_;
+    RackGatePanel gate_;
+    juce::TextButton gateView_,eqView_;
     juce::Label state_,detail_;
     uint64_t generation_{};
     bool inFlight_{};

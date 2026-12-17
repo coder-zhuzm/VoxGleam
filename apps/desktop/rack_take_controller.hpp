@@ -29,6 +29,7 @@ public:
     struct SavedSignal {
         unsigned rate{}; // Keep the published duration valid after the route closes.
         std::array<std::uint64_t,4> clippedSamples{};
+        takeRecording::Tracks tracks{}; // the accepted request, not the next UI selection
     };
     struct View {
         Id epoch{};
@@ -136,7 +137,9 @@ public:
 
     // JUCE message thread: read snapshots and post bounded explicit intents.
     // Capturing and queued state never depend on filesystem calls here.
-    [[nodiscard]] View view() const {
+    // Copy the committed path and its metadata under the same mailbox lock.
+    // A separate publishedTake() lookup could race with the next start.
+    [[nodiscard]] View view(std::filesystem::path* committedPath=nullptr) const {
         std::scoped_lock guard(mail_);
         auto copy=view_;
         copy.ready=graph_.canSubmit(copy.epoch);
@@ -156,6 +159,10 @@ public:
             if(view_.note==OutputNotice::recording || view_.note==OutputNotice::stopping ||
                view_.note==OutputNotice::writing)
                 copy.frames=frameDisplay_.load(std::memory_order_relaxed);
+        }
+        if(committedPath) {
+            if(copy.note==OutputNotice::saved) *committedPath=publishedPath_;
+            else committedPath->clear();
         }
         return copy;
     }
@@ -251,6 +258,7 @@ private:
             const auto accepted=graph_.requestTake(s.epoch,dest,s.tracks,s.interruptedRecovery);
             if(accepted.result==takeRouting::TakeStart::requested) {
                 pendingPath_=std::move(dest);
+                pendingTracks_=s.tracks;
                 notice_=OutputNotice::queued;
             }
             else if(accepted.writer==takeRecording::TakeStatus::destinationExists) notice_=OutputNotice::targetExists;
@@ -276,9 +284,10 @@ private:
         finalFrames_=done->writer.frames;
         if(done->writer.status==takeRecording::TakeStatus::published) {
             pathReceipt_=std::move(pendingPath_);
-            saved_={rate_,done->writer.clippedSamples};
+            saved_={rate_,done->writer.clippedSamples,pendingTracks_};
         }
         pendingPath_.clear();
+        pendingTracks_={};
         if(done->reason==takeRouting::TakePhase::graphFault) {
             const auto kind=drop_.load(std::memory_order_acquire);
             pendingFaultNotice_=kind==takeRouting::GraphDrop::none;
@@ -336,6 +345,7 @@ private:
     OutputNotice notice_{OutputNotice::unavailable};
     std::uint64_t takeCounter_{},finalFrames_{};
     SavedSignal saved_{};
+    takeRecording::Tracks pendingTracks_{};
     std::filesystem::path pendingPath_,pathReceipt_;
     bool pendingFaultNotice_{};
     // UI and worker share only this mailbox; RT never observes it.
@@ -359,11 +369,17 @@ public:
         chooser_.reset();
     }
     [[nodiscard]] TakePanelSnapshot snapshot() const override {
-        const auto v=owner_.view();
+        std::filesystem::path committed;
+        const auto v=owner_.view(&committed);
+        juce::String destination;
+        if(!committed.empty()) {
+            const auto bytes=committed.u8string();
+            destination=juce::String::fromUTF8(reinterpret_cast<const char*>(bytes.data()),int(bytes.size()));
+        }
         return {false,v.ready&&!directory_.empty()&&!pickerOpen_,!v.busy&&!pickerOpen_,v.pairs,v.controls,
                 v.monitor,v.stream,v.note,v.frames,v.saved.rate?v.saved.rate:v.rate,
                 directory_.empty()?text("请选择保存目录"):label_,v.saved.clippedSamples,
-                true,v.ready?v.epoch:0};
+                true,v.ready?v.epoch:0,v.saved.tracks,destination};
     }
     void selectFolder() override {
         if(pickerOpen_ || owner_.view().busy) return;

@@ -28,3 +28,15 @@ The new standalone file contains the 13 current, validated suggestion parameters
 ## Invalid local Agent reply files
 
 With **打开参数文件**, explicitly choose one regular local JSON file saved as UTF-8 without a BOM. A valid v1 reply still opens only a preview. A rejected value may show the known parameter, its allowed range, and the physical line; duplicate or disallowed keys may show the line without quoting the key. For general JSON syntax errors the message does not guess a location. The last applied draft and pasted text remain intact, but any older pending Apply is disarmed. Diagnostics never display the original reply, rejected value, filename or path, and do not change the grammar, file bounds or file safety rules.
+
+## Discard a preview without undoing an approved draft
+
+After validating pasted JSON or opening a valid file, **放弃预览** drops just the pending proposal. The editor retains its text for correction and requires fresh validation before Apply. **撤回** is disabled during preview; it reverts an applied change, not a pending one. With no prior approval, discarding enables neither Save nor Copy. With a prior approval, its diff, Save, Copy, Undo and any still-current A/B receipt become available again, subject to the existing source and owner checks.
+
+Linux checks use an isolated graphical session and synthetic data:
+
+- `suggestion_xvfb_smoke.py` drives Tab/Space and a 520 px mouse target, then re-validates the retained text. Use an authenticated disposable Xvfb display without a maximising window manager for this coordinate-based test.
+- `VGSuggestionSaveFixture` checks discard before and after approval, including file preview, editor focus, unchanged saved JSON and subsequent Undo. Its optional clipboard check is for disposable sessions only.
+- `vg_draft_comparison_guard` (enable `VOXGLEAM_BUILD_DRAFT_COMPARISON_FIXTURE`) takes a synthetic WAV and an empty output directory. It renders the 75 Hz draft, discards a 100 Hz preview, re-validates identical text and rejects both copied and queued old actions. Only a new explicit Apply followed by Render produces a second pair. The first pair and its levels file stay byte-identical.
+
+These checks do not launch a model, play audio, use a real microphone or certify Windows/macOS behavior.

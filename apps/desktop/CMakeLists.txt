@@ -107,6 +107,21 @@ if(VOXGLEAM_BUILD_SCENE_RACK_FIXTURE)
   target_link_libraries(VGSceneRackFixture PRIVATE juce::juce_gui_basics)
 endif()
 
+option(VOXGLEAM_BUILD_RACK_GATE_FIXTURE "Build the Linux synthetic JUCE noise gate window" OFF)
+if(VOXGLEAM_BUILD_RACK_GATE_FIXTURE)
+  if(NOT BUILD_TESTING OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "The rack gate window is a Linux-only graphical test fixture")
+  endif()
+  # Run manually with a disposable display; ordinary headless CTest does not launch it.
+  add_executable(vg_rack_gate_fixture "${PROJECT_SOURCE_DIR}/tests/desktop/rack_gate_fixture.cpp")
+  target_include_directories(vg_rack_gate_fixture PRIVATE
+    "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+  target_compile_features(vg_rack_gate_fixture PRIVATE cxx_std_20)
+  target_compile_definitions(vg_rack_gate_fixture PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+    JUCE_USE_FLAC=0 JUCE_USE_OGGVORBIS=0 JUCE_USE_MP3AUDIOFORMAT=0)
+  target_link_libraries(vg_rack_gate_fixture PRIVATE juce::juce_gui_basics juce::juce_audio_formats ${CMAKE_DL_LIBS})
+endif()
+
 option(VOXGLEAM_BUILD_SCENE_BACKUP_RECOVERY_FIXTURE "Build the Linux synthetic JUCE backup recovery window" OFF)
 if(VOXGLEAM_BUILD_SCENE_BACKUP_RECOVERY_FIXTURE)
   if(NOT BUILD_TESTING OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")

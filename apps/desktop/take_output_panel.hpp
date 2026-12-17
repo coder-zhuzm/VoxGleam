@@ -25,6 +25,8 @@ struct TakePanelSnapshot {
     std::array<std::uint64_t,4> clippedSamples{}; // saved PCM24: raw, dry, wet, mix
     bool checkpointAvailable{};
     voxgleam::rack::Id checkpointEpoch{}; // exact lease supplying the opt-in
+    takeRecording::Tracks savedTracks{};
+    juce::String savedDirectory{}; // committed take, not the next recording root
 };
 
 // Message-thread port. Implementations translate fresh explicit intents to
@@ -71,7 +73,19 @@ public:
         for (unsigned i=0;i<tracks_.size();++i) {
             button(tracks_[i],trackNames_[i],"take.track."+String(int(i)),[this]{refresh();},true);
             tracks_[i].setToggleState(i==0,dontSendNotification);
+            tracks_[i].setDescription(trackDetail(i));
+            tracks_[i].setTooltip(trackDetail(i));
         }
+        addChildComponent(manifest_);
+        manifest_.setComponentID("take.manifest");
+        manifest_.setMultiLine(true,true);
+        manifest_.setReadOnly(true);
+        manifest_.setFont(Font(FontOptions(14.f)));
+        manifest_.setColour(TextEditor::backgroundColourId,well_);
+        manifest_.setColour(TextEditor::textColourId,paper_);
+        manifest_.setColour(TextEditor::outlineColourId,rail_);
+        manifest_.setColour(TextEditor::focusedOutlineColourId,accent_);
+        manifest_.setExplicitFocusOrder(++focus_);
         bus(monitor_,t("监听"),"take.monitor");
         button(hear_,t("耳返人声"),"take.ear",[this]{sendControls();},true);
         bus(broadcast_,t("推流"),"take.broadcast");
@@ -105,6 +119,7 @@ public:
         route_.setText(s.canRecord?t("采集已准备"):t("采集未准备"),dontSendNotification);
         route_.setColour(Label::textColourId,s.canRecord?accent_:muted_);
         showStatus(s);
+        showManifest(s);
     }
 
     void paint(juce::Graphics& g) override {
@@ -139,6 +154,8 @@ public:
         auto message=r.removeFromTop(36);
         route_.setBounds(message.removeFromLeft(98));
         status_.setBounds(message);
+        manifest_.setBounds(r.removeFromTop(154).withTrimmedBottom(4));
+        manifest_.setVisible(manifest_.getHeight()>=44 && !manifest_.isEmpty());
     }
 
 private:
@@ -193,6 +210,41 @@ private:
     static inline const auto alert_=juce::Colour::fromRGB(255,150,135);
     static juce::String t(const char* utf8) {return juce::String::fromUTF8(utf8);}
     const std::array<juce::String,4> trackNames_{t("原始干声"),t("对齐干声"),t("湿声"),t("混音")};
+
+    static juce::String trackDetail(unsigned i) {
+        constexpr std::array<const char*,4> spec{
+            "raw.wav · 单声道 · 未处理输入","dry.wav · 单声道 · 延迟对齐",
+            "wet.wav · 双声道 · 效果返回","mix.wav · 双声道 · 监听控制前"};
+        return t(spec[i]);
+    }
+    void showManifest(const TakePanelSnapshot& s) {
+        // A preview is never evidence of publication. In particular, no
+        // synthetic owner, failed or in-flight take can inherit the last path.
+        const bool preview=!s.synthetic && (s.notice==OutputNotice::ready || s.notice==OutputNotice::unavailable);
+        const bool saved=s.notice==OutputNotice::saved && s.elapsedFrames && s.rate &&
+                         s.savedDirectory.isNotEmpty() && !s.synthetic;
+        juce::String body;
+        if(preview || saved) {
+            const auto& a=s.savedTracks;
+            const std::array<bool,4> written{a.raw,a.dry,a.wet,a.mix};
+            for(unsigned i=0;i<tracks_.size();++i) {
+                if(!(saved?written[i]:pressed(tracks_[i]))) continue;
+                body+="\n"+trackNames_[i]+t("    ")+trackDetail(i);
+                if(saved && s.clippedSamples[i]) body+=t(" · 削波采样 ")+juce::String(s.clippedSamples[i]);
+            }
+            if(body.isNotEmpty()) {
+                if(saved) body=t("已保存 · WAV 24-bit · ")+juce::String(s.rate)+" Hz · "+
+                    juce::String(s.elapsedFrames)+t(" 帧")+body+t("\n目录    ")+s.savedDirectory;
+                else body=t("已选分轨 · 仅预览")+body;
+            }
+        }
+        // Keep selection, scroll offset and keyboard copy intact on timer polls.
+        if(body==manifest_.getText()) return;
+        manifest_.setTitle(saved?t("已保存的分轨清单"):t("所选分轨预览"));
+        manifest_.setText(body,false);
+        manifest_.setCaretPosition(0);
+        manifest_.setVisible(body.isNotEmpty() && manifest_.getHeight()>=44);
+    }
 
     void showStatus(const TakePanelSnapshot& s) {
         // Report only the committed writer counts, not the live bus limiter
@@ -347,6 +399,7 @@ private:
 
     TakeOutputPort& port_;
     juce::Label title_,mode_,route_,leaf_,clock_,status_,tapLabel_;
+    juce::TextEditor manifest_;
     KeyButton folder_,record_,hear_,checkpoint_;
     std::array<KeyButton,4> tracks_;
     BusRow monitor_,broadcast_;

@@ -1,4 +1,6 @@
 // Synthetic local Workbench: no native outputs, no real file chooser, no devices.
+#include <array>
+#include <memory>
 #define VOXGLEAM_PROJECT_OPEN_FIXTURE 1
 #include "apps/desktop/session.hpp"
 #undef START_JUCE_APPLICATION
@@ -33,6 +35,14 @@ private:
         action("suggest.validate").onClick();
         expect(pane.panel_.hasUnappliedPreview(),"expected actual unapplied preview");
     }
+    static std::array<MemoryBlock,3> comparisonBytes(const File& output) {
+        std::array<MemoryBlock,3> bytes;
+        const char* names[]={"A.wav","B.wav","levels.json"};
+        for(size_t i=0;i<bytes.size();++i)
+            expect(output.getChildFile(names[i]).loadFileAsData(bytes[i]) && bytes[i].getSize()>0,
+                   "missing comparison data");
+        return bytes;
+    }
     void apply() {
         action("suggest.apply").onClick();
         expect(!pane.panel_.hasUnappliedPreview(),"applied preview clears");
@@ -58,6 +68,8 @@ private:
             case 1:
                 if(pane.busy_) return;
                 expect(pane.receipt_ && pane.receipt_->revision()==appliedRevision,"first render receipt");
+                firstOutput=asFile(pane.receipt_->path());
+                firstBytes=comparisonBytes(firstOutput);
                 stage(R"({"schemaVersion":1,"params":{"hpfHz":100}})");
                 // The timer may not yet have updated the displayed enabled bit;
                 // both entry points must independently reject the stale action.
@@ -71,6 +83,37 @@ private:
                        pane.draft_.editor().params.hpfHz==75 && pane.draft_.editor().revision==appliedRevision &&
                        directory.getNumberOfChildFiles(File::findDirectories)==1,
                        "no new files, no stale replay and no automatic application");
+                expect(!action("suggest.undo").isEnabled() && action("suggest.discard").isShowing() &&
+                       action("suggest.discard").isEnabled(),"abandoning a preview is not Undo");
+                action("suggest.undo").onClick(); // A late invocation must also be inert.
+                expect(pane.panel_.hasUnappliedPreview() && pane.draft_.editor().revision==appliedRevision,
+                       "preview protects prior draft from undo");
+                {
+                    const auto lateApply=action("suggest.apply").onClick;
+                    const auto lateDiscard=action("suggest.discard").onClick;
+                    action("suggest.apply").triggerClick(); // Queued by keyboard/accessibility.
+                    action("suggest.discard").triggerClick();
+                    action("suggest.discard").onClick();
+                    pane.updateButtons();
+                    expect(!pane.panel_.hasUnappliedPreview() && pane.render_.isEnabled() &&
+                           pane.reveal_.isEnabled() && pane.receipt_ && pane.draft_.isCurrent(*pane.receipt_) &&
+                           pane.draft_.editor().params.hpfHz==75 && pane.draft_.editor().revision==appliedRevision &&
+                           action("suggest.undo").isEnabled() && action("suggest.save").isEnabled() &&
+                           action("suggest.copy-draft").isEnabled() && !action("suggest.apply").isEnabled() &&
+                           directory.getNumberOfChildFiles(File::findDirectories)==1,
+                           "discard must restore the same draft, actions and A/B receipt");
+                    action("suggest.validate").onClick(); // Reuse the very same retained input.
+                    lateApply();
+                    lateDiscard();
+                }
+                expect(MessageManager::callAsync([ready=drained]{ *ready=true; }),"cannot queue UI barrier");
+                ++step; return;
+            case 2:
+                if (!*drained) return;
+                expect(comparisonBytes(firstOutput)==firstBytes,"discard changed earlier comparison files");
+                expect(pane.panel_.hasUnappliedPreview() && action("suggest.apply").isEnabled() &&
+                       pane.draft_.editor().params.hpfHz==75 && pane.draft_.editor().revision==appliedRevision,
+                       "stale actions cannot accept or discard even an identical new preview");
                 apply();
                 pane.updateButtons();
                 expect(pane.render_.isEnabled() && !pane.reveal_.isEnabled() &&
@@ -78,13 +121,14 @@ private:
                 pane.render(directory);
                 expect(pane.busy_,"new applied render started");
                 ++step; return;
-            case 2:
+            case 3:
                 if(pane.busy_) return;
                 expect(pane.receipt_ && pane.receipt_->revision()!=appliedRevision &&
                        pane.receipt_->revision()==pane.draft_.editor().revision &&
-                       directory.getNumberOfChildFiles(File::findDirectories)==2,
+                       directory.getNumberOfChildFiles(File::findDirectories)==2 &&
+                       comparisonBytes(firstOutput)==firstBytes,
                        "only newly applied revision rendered");
-                std::cout<<"PASS first and second applied comparisons; guarded pending preview keeps old output inaccessible\n";
+                std::cout<<"PASS pending guard; discard restores prior A/B, stale callbacks blocked, new Apply renders second comparison\n";
                 code=0;
                 done();
             }
@@ -95,7 +139,9 @@ private:
     }
     Pane pane;
     DocumentWindow window;
-    File directory;
+    File directory,firstOutput;
+    std::array<MemoryBlock,3> firstBytes;
+    std::shared_ptr<bool> drained=std::make_shared<bool>(false);
     std::uint64_t appliedRevision{};
     int step{},ticks{};
 };

@@ -4,6 +4,7 @@
 #include "core/use_case/suggestion_snapshot.hpp"
 #include "core/use_case/suggestion_file.hpp"
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -41,7 +42,7 @@ class SuggestionPanel final : public juce::Component, private juce::TableListBox
             juce::TextEditor::insertTextAtCaret(text);
         }
     };
-    class ActionButton final : public juce::TextButton {
+    class ActionButton : public juce::TextButton {
     public:
         using juce::TextButton::TextButton;
         bool keyPressed(const juce::KeyPress& key) override {
@@ -56,6 +57,19 @@ class SuggestionPanel final : public juce::Component, private juce::TableListBox
                 g.setColour(juce::Colour::fromRGB(247,199,116));
                 g.drawRoundedRectangle(getLocalBounds().reduced(2).toFloat(),4.f,1.5f);
             }
+        }
+    };
+    // JUCE's default triggerClick() posts a command which looks up the
+    // callback later. Queue the action bound to the displayed review instead;
+    // even re-validating identical JSON creates a different decision.
+    class ReviewButton final : public ActionButton {
+    public:
+        using ActionButton::ActionButton;
+        void triggerClick() override {
+            if (!isShowing() || !isEnabled() || !onClick) return;
+            juce::MessageManager::callAsync([safe=SafePointer<ReviewButton>(this),click=onClick] {
+                if (safe && safe->isShowing() && safe->isEnabled()) click();
+            });
         }
     };
 public:
@@ -131,20 +145,21 @@ public:
 
         configureButton(validate_,"suggest.validate",2,false);
         configureButton(apply_,"suggest.apply",4,true);
-        configureButton(undo_,"suggest.undo",5,false);
-        configureButton(save_,"suggest.save",6,false);
+        configureButton(discard_,"suggest.discard",5,false);
+        discard_.setTitle(tx("放弃未应用的预览，保留输入及当前草稿"));
+        discard_.setTooltip(discard_.getTitle());
+        configureButton(undo_,"suggest.undo",6,false);
+        undo_.setTitle(tx("撤回上一次已应用的修改"));
+        configureButton(save_,"suggest.save",7,false);
         save_.setTitle(tx("将已确认的离线草稿另外保存为新 JSON；不会覆盖"));
         save_.onClick=[this]{ chooseSave(); };
-        configureButton(open_,"suggest.open",7,false);
+        configureButton(open_,"suggest.open",8,false);
         open_.setTitle(tx("打开一个本地 JSON 建议，仅预览参数差异"));
         open_.onClick=[this]{ chooseOpen(); };
-        configureButton(copy_,"suggest.copy-draft",8,false);
+        configureButton(copy_,"suggest.copy-draft",9,false);
         copy_.setTitle(tx("复制已应用草稿的白名单参数；不含音频、路径和总增益，不发送"));
         copy_.setTooltip(copy_.getTitle());
         copy_.onClick=[this]{ copyApprovedDraft(); };
-        validate_.onClick=[this]{ validate(); };
-        apply_.onClick=[this]{ apply(); };
-        undo_.onClick=[this]{ undo(); };
         refreshTarget();
         if (available()) notice(tx("粘贴后校验；应用前不会写入。"));
     }
@@ -229,7 +244,8 @@ public:
     void resized() override {
         auto r=getLocalBounds();
         auto head=r.removeFromTop(48).reduced(14,0);
-        title_.setBounds(head.removeFromLeft(170));
+        title_.setBounds(head.removeFromLeft(82));
+        discard_.setBounds(head.removeFromLeft(88).reduced(2,9));
         mode_.setBounds(head);
         auto bar=r.removeFromBottom(53).reduced(14,10);
         apply_.setBounds(bar.removeFromRight(86));
@@ -364,7 +380,8 @@ private:
     }
     void updateButtons() {
         const auto can=available() && inOwnerReview();
-        const auto canStage=can && !sourceLocked_ && !openPick_;
+        const auto canReview=can && !openPick_ && !savePick_;
+        const auto canStage=canReview && !sourceLocked_;
         const auto bytes=input_.getText().getNumBytesAsUTF8();
         if (rejectedInsertion_ && input_.getText()!=rejectedText_) {
             rejectedInsertion_=false;
@@ -372,7 +389,9 @@ private:
         }
         validate_.setEnabled(canStage && bytes>0 && !rejectedInsertion_);
         apply_.setEnabled(canStage && bool(preview_) && input_.getText()==reviewedText_);
-        undo_.setEnabled(can && !openPick_ && bool(applied_));
+        discard_.setVisible(bool(preview_));
+        discard_.setEnabled(canReview && bool(preview_));
+        undo_.setEnabled(canReview && !preview_ && bool(applied_));
         save_.setEnabled(canSave() && !savePick_ && !openPick_);
         copy_.setEnabled(canSave() && !savePick_ && !openPick_);
         open_.setEnabled(canOpen() && !openPick_);
@@ -550,7 +569,7 @@ private:
     }
 
     void validate() {
-        if (openPick_ || !authorizeReviewAction(true)) return;
+        if (openPick_ || savePick_ || !authorizeReviewAction(true)) return;
         if (rejectedInsertion_) { notice(tx("请先替换过大的粘贴内容"),true); return; }
         stageProposal(input_.getText(),false);
     }
@@ -586,8 +605,9 @@ private:
         }
     }
     void apply() {
-        if (openPick_ || !authorizeReviewAction(true)) return;
-        if (!preview_ || input_.getText()!=reviewedText_) {
+        if (openPick_ || savePick_ || !authorizeReviewAction(true)) return;
+        if (!preview_) return;
+        if (input_.getText()!=reviewedText_) {
             clearPreview(); notice(tx("内容已变更，请重新校验"),true); updateButtons();
             return;
         }
@@ -599,8 +619,17 @@ private:
         updateButtons();
         if (result==Error::ok) table_.grabKeyboardFocus();
     }
+    void discardPreview() {
+        if (!preview_ || openPick_ || savePick_ || !authorizeReviewAction(false)) return;
+        // Cancel only this ticket. Keep the draft revision, comparison receipt,
+        // undo authority and editable text. A later Apply requires fresh review.
+        clearPreview();
+        notice(applied_ ? tx("已放弃预览 · 保留已应用草稿") : tx("已放弃预览 · 未修改草稿"));
+        updateButtons();
+        focusPaste();
+    }
     void undo() {
-        if (openPick_ || !authorizeReviewAction(false)) return;
+        if (preview_ || !applied_ || openPick_ || savePick_ || !authorizeReviewAction(false)) return;
         const auto result=review_.undo(applied_,localSuggestion::Consent::confirmedLocally);
         applied_.reset();
         clearPreview();
@@ -611,6 +640,19 @@ private:
     }
     struct Row { String key, before, after; };
     void showDiff() {
+        // Expire queued and copied callbacks for the preceding decision, even
+        // when the user discarded it without advancing the draft revision.
+        ++reviewGeneration_;
+        const auto bind=[this](ReviewButton& button,void (SuggestionPanel::*action)()) {
+            button.onClick=[safe=SafePointer<SuggestionPanel>(this),generation=reviewGeneration_,action] {
+                if (safe && safe->isShowing() && safe->reviewGeneration_==generation)
+                    (safe.getComponent()->*action)();
+            };
+        };
+        bind(validate_,&SuggestionPanel::validate);
+        bind(apply_,&SuggestionPanel::apply);
+        bind(discard_,&SuggestionPanel::discardPreview);
+        bind(undo_,&SuggestionPanel::undo);
         rows_.clear();
         const auto& ticket=preview_ ? preview_ : applied_;
         table_.getHeader().setColumnName(2,ticket && !preview_ ? tx("更改前") : tx("当前"));
@@ -684,8 +726,9 @@ private:
     std::vector<Row> rows_;
     PasteEditor input_;
     juce::Label title_,mode_,inputLabel_,count_,resultLabel_,status_;
-    ActionButton validate_{tx("校验")},apply_{tx("应用")},undo_{tx("撤回")},save_{tx("另存参数")},
-                 open_{tx("打开参数文件")},copy_{tx("复制草稿")};
+    std::uint64_t reviewGeneration_{};
+    ReviewButton validate_{tx("校验")},apply_{tx("应用")},discard_{tx("放弃预览")},undo_{tx("撤回")};
+    ActionButton save_{tx("另存参数")},open_{tx("打开参数文件")},copy_{tx("复制草稿")};
     std::shared_ptr<const snapshots::AcceptedDraft> savePick_;
     std::unique_ptr<juce::FileChooser> saveChooser_,openChooser_;
     std::shared_ptr<const OpenPick> openPick_;

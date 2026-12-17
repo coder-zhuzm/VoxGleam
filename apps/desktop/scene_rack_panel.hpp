@@ -53,7 +53,7 @@ public:
         scene_.setColour(ComboBox::outlineColourId,rail_);
         scene_.setColour(ComboBox::arrowColourId,accent_);
         scene_.setExplicitFocusOrder(++focus_);
-        scene_.onChange=[this]{ refresh(); };
+        scene_.onChange=[this]{ ++selectionEpoch_; refresh(); };
         button(recall_,t("召回"),t("将所选场景召回到工作配置"),"rackscene.recall",[this]{ recall(); });
         button(erase_,t("删除"),t("删除所选自定义场景"),"rackscene.erase",[this]{ eraseScene(); });
 
@@ -72,6 +72,11 @@ public:
         name_.onReturnKey=[this]{ if (save_.isEnabled()) save(); };
         button(save_,t("保存副本"),t("另存工作配置，仅本会话"),"rackscene.save",[this]{ save(); });
 
+        button(recover_,t("修复副本…"),t("仅另存所选场景，保留原场景和工作配置"),
+               "rackscene.repair-user",[this] {
+                   if (const auto index=selectedUser(); index && onRepairUser && mutableNow())
+                       onRepairUser(*index);
+               });
         button(nativeEditor_,t("插件编辑器"),t("宿主尚未接入，不能打开第三方编辑器"),
                "rackscene.editor",[]{});
         nativeEditor_.setEnabled(false);
@@ -80,6 +85,21 @@ public:
         refresh();
     }
 
+    std::function<void(std::size_t)> onRepairUser;
+    [[nodiscard]] std::uint64_t selectionEpoch() const noexcept { return selectionEpoch_; }
+    [[nodiscard]] std::optional<std::size_t> selectedUser() const noexcept {
+        const auto id=scene_.getSelectedId();
+        if (id<=4) return {};
+        const auto index=static_cast<std::size_t>(id-5);
+        if (index>=editor_.snapshot().users.size()) return {};
+        return index;
+    }
+    void finishUserCopy(rackScene::Result result) {
+        if (!result) return describe(result);
+        rebuildScenes(4+static_cast<int>(editor_.snapshot().users.size()));
+        note(t("已另存到本会话 · 尚未召回"),false);
+        if (recall_.isShowing() && recall_.isEnabled()) recall_.grabKeyboardFocus();
+    }
     void setInventory(std::vector<Known> approved) {
         // Invalidate any menu shown against a prior snapshot before its
         // callback can bind a now-unrelated index/identity.
@@ -184,6 +204,10 @@ public:
         auto footer=r.removeFromTop(25);
         nativeEditor_.setBounds(footer.removeFromRight(86));
         footer.removeFromRight(4);
+        if (recover_.isVisible()) {
+            recover_.setBounds(footer.removeFromRight(88));
+            footer.removeFromRight(4);
+        }
         status_.setBounds(footer);
     }
 
@@ -282,6 +306,15 @@ private:
         current_.setText(active_+"  ·  "+juce::String(static_cast<int>(occupied))+"/4",juce::dontSendNotification);
         recall_.setEnabled(!locked && scene_.getSelectedId()>0);
         erase_.setEnabled(!locked && scene_.getSelectedId()>4);
+        bool unavailable=false;
+        if (const auto index=selectedUser(); index && onRepairUser)
+            for (const auto& slot:editor_.snapshot().users[*index].scene.slots)
+                if (slot && rackScene::resolveKey(slot->key,inventory_)!=Error::ok) { unavailable=true; break; }
+        if (unavailable!=recover_.isVisible()) {
+            recover_.setVisible(unavailable);
+            resized();
+        }
+        recover_.setEnabled(!locked && unavailable);
         name_.setEnabled(!locked);
         save_.setEnabled(!locked && rackScene::detail::validName(u8(name_.getText())));
         if (locked) {
@@ -298,7 +331,7 @@ private:
     void describe(Result r) {
         juce::String why;
         switch (r.error) {
-            case Error::missing: why=t("插件缺失或版本不同"); break;
+            case Error::missing: why=t("当前会话未核验到精确版本"); break;
             case Error::ambiguous: why=t("插件身份冲突"); break;
             case Error::blocked: why=t("插件被禁止"); break;
             case Error::locked: why=t("传输状态锁定"); break;
@@ -311,6 +344,7 @@ private:
         note(why+t("，原配置不变"),true);
     }
     void rebuildScenes(int choose) {
+        ++selectionEpoch_;
         scene_.clear(juce::dontSendNotification);
         int index=1;
         for (const auto& p:factory_) scene_.addItem(label(p.name)+t(" · 内建"),index++);
@@ -417,10 +451,10 @@ private:
     std::array<juce::Rectangle<int>,rackScene::slotCount> rails_;
     juce::ComboBox scene_;
     juce::TextEditor name_;
-    KeyButton recall_,erase_,save_,nativeEditor_;
+    KeyButton recall_,erase_,save_,recover_,nativeEditor_;
     juce::Label title_,scope_,current_,status_;
     juce::String active_=t("工作配置"),note_;
-    std::uint64_t inventoryEpoch_{};
+    std::uint64_t inventoryEpoch_{},selectionEpoch_{};
     int focus_{};
     bool fault_{},lastLocked_{};
     inline static const auto dark_=juce::Colour::fromRGB(15,25,28), face_=juce::Colour::fromRGB(20,32,35),

@@ -54,6 +54,13 @@ struct RecoveryPlan {
     bool operator==(const RecoveryPlan&) const noexcept=default;
 };
 
+struct UserRecoveryReview {
+    std::uint64_t ticket{},libraryRevision{};
+    std::size_t index{};
+    RecoveryPlan plan;
+    bool operator==(const UserRecoveryReview&) const noexcept=default;
+};
+
 // Serialized Workbench owner only. This has no scanner launch, device,
 // stream, plug-in instance, auto-repair or auto-open path. A future owner
 // must publish opening BEFORE starting native work, and stoppedAndDrained
@@ -191,13 +198,42 @@ public:
     // "missing" is relative to this session's verified inventory, not a
     // search of the user's computer or permission to resolve by name.
     [[nodiscard]] std::optional<RecoveryPlan> previewRecovery(const Snapshot& candidate) const {
-        if (locked() || pending_ || recoveryEpoch_==std::numeric_limits<std::uint64_t>::max() ||
-            !validate(candidate)) return {};
+        if (!canReviewRecovery() || !validate(candidate)) return {};
+        return unresolved(candidate.current);
+    }
+
+    // A session copy is a separate, single-use action on one selected
+    // library entry. It never changes the current scene or writes a file.
+    [[nodiscard]] std::optional<UserRecoveryReview> beginUserRecovery(std::size_t index) {
+        cancelUserRecovery();
+        const auto& users=editor_.snapshot().users;
+        if (!canReviewRecovery() || index>=users.size() ||
+            editor_.libraryRevision()==std::numeric_limits<std::uint64_t>::max() ||
+            reviewSequence_==std::numeric_limits<std::uint64_t>::max()) return {};
+        if (const auto plan=unresolved(users[index].scene))
+            userReview_=UserRecoveryReview{++reviewSequence_,editor_.libraryRevision(),index,*plan};
+        return userReview_;
+    }
+    void cancelUserRecovery() noexcept { userReview_.reset(); }
+    [[nodiscard]] Result finishUserRecovery(const UserRecoveryReview& review,std::u8string_view name) {
+        if (!userReview_ || *userReview_!=review) return {Error::invalid};
+        cancelUserRecovery();
+        if (locked()) return {Error::locked};
+        if (!canReviewRecovery() || review.plan.epoch!=recoveryEpoch_) return {Error::invalid};
+        return editor_.saveRecoveredUser(review.index,review.libraryRevision,review.plan.slots,
+                                         configurationInventory(),name);
+    }
+
+private:
+    [[nodiscard]] bool canReviewRecovery() const noexcept {
+        return !locked() && !pending_ && recoveryEpoch_!=std::numeric_limits<std::uint64_t>::max();
+    }
+    [[nodiscard]] std::optional<RecoveryPlan> unresolved(const Scene& scene) const {
         RecoveryPlan result{{},catalogReviewed_,recoveryEpoch_};
         const auto inventory=configurationInventory();
         bool found=false;
         for(std::size_t i=0;i<slotCount;++i) {
-            if(const auto& slot=candidate.current.slots[i]) {
+            if(const auto& slot=scene.slots[i]) {
                 result.slots[i]=resolveKey(slot->key,inventory);
                 found|=result.slots[i]!=Error::ok;
             }
@@ -206,8 +242,8 @@ public:
         return result;
     }
 
-private:
     void invalidateRecovery() noexcept {
+        cancelUserRecovery();
         if(recoveryEpoch_!=std::numeric_limits<std::uint64_t>::max()) ++recoveryEpoch_;
     }
     std::vector<Candidate> configurationInventory() const {
@@ -245,6 +281,7 @@ private:
     std::array<TransportReceipt,2> transport_{};
     std::vector<CatalogRow> catalog_;
     std::optional<ConfigurationReview> review_;
+    std::optional<UserRecoveryReview> userReview_;
     std::uint64_t sequence_{},pending_{},reviewSequence_{},recoveryEpoch_{};
 };
 
