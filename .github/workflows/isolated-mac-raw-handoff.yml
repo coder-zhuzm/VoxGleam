@@ -1,0 +1,25 @@
+name: Verify Apple Silicon completed raw snapshot
+on:
+  push:
+    branches:
+      - verify/mac-completed-raw-snapshot-20261217
+permissions:
+  contents: read
+jobs:
+  mac-completed-raw:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test the completed raw writer and retained descriptor on macOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers
+          test "$(uname -m)" = arm64
+          d="$(mktemp -d)"
+          mkdir "$d/output"
+          c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I. tests/mac_completed_raw_handoff/sealed_raw_snapshot_test.cpp -o "$d/check"
+          "$d/check" "$d/output"
