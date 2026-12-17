@@ -241,6 +241,8 @@
 
 - [Mac MP3 等待策略复验](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50114410560/job/154519655473)：有读写进展时不额外等待；时钟夹具验证空转等待、绝对时限和取消，Apple Silicon 上的真实解码助手整链回归通过。未测用户机器端到端延迟，客户端入口未开启。
 
+- [等待策略常规回归](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50118139218)：已接入标准 CTest；macOS、Windows、Linux 的 Release 构建均实际运行同一用例并通过。该用例不需要音频设备，不代表 Windows 或 Linux 客户端支持 MP3。
+
 ## 2026-12-17 · 本地浏览器盲听的音轨核对
 
 - [本地试听](local-audition.md)在出现 A–D 按钮、播放器或揭晓入口前，逐轨核对现有 v1 清单的采样率、帧数和 WAV 文件头；任一轨损坏或长度不符就不加载整组。更换文件时会释放先前 URL，旧选择与旧播放回执不能回填当前页面。
