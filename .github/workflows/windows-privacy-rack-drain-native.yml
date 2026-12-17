@@ -1,0 +1,29 @@
+name: Windows microphone SDK compilation and default desktop
+on:
+  push:
+    branches: ["ops-review/windows-privacy-rack-drain-native-20261217-0423"]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile Windows privacy headers and run only fake state contract
+        run: |
+          cmake -S tests/recording/windows_mic_privacy_diagnostic_msvc -B build-privacy -A x64
+          cmake --build build-privacy --config Release --parallel 2
+          ctest --test-dir build-privacy -C Release --output-on-failure
+      - name: Compile ordinary desktop with classic rack and no opt-in
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q juce-pinned
+          git -C juce-pinned fetch -q --depth=1 https://github.com/juce-framework/JUCE.git d6181bde38d858c283c3b7bf699ce6340c050b5d
+          git -C juce-pinned checkout -q --detach FETCH_HEAD
+          test "$(git -C juce-pinned rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cmake -S . -B build-desktop -A x64 -DVOXGLEAM_BUILD_DESKTOP=ON -DBUILD_TESTING=OFF "-DVOXGLEAM_JUCE_SOURCE_DIR=$(pwd -W)/juce-pinned"
+          cmake --build build-desktop --target VoxGleamDesktop --config Release --parallel 2
