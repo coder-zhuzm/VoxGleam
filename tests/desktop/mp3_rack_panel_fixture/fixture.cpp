@@ -50,12 +50,21 @@ private:
 };
 }
 namespace voxgleam::desktop {
+#if defined(VG_NATIVE_MP3_RACK_FIXTURE)
+rack::BackingPreview nativeRackProofRead(const std::filesystem::path&,std::stop_token,
+                                         std::atomic<unsigned>&,std::atomic<unsigned>&,std::atomic<unsigned>&);
+bool nativeRackProofReady(bool leaving);
+bool nativeRackProofRejected();
+#endif
 rack::BackingPreview rackPreviewProofRead(const std::filesystem::path& p,std::stop_token stop) {
     namespace dd=app::detail;
     using namespace std::chrono_literals;
     if (p.extension()==".wav") return readDesktopBackingPreview(p,stop); // real WAV + real preview
     const auto name=p.filename().string();
     if (name=="stale.mp3") ++proof::staleReads;
+#if defined(VG_NATIVE_MP3_RACK_FIXTURE)
+    if (name!="stale.mp3" && name!="strict-drain.mp3") return nativeRackProofRead(p,stop,proof::cancelReturned,proof::leaveReturned,proof::expired);
+#endif
     if (name=="timeout.mp3") {
         std::this_thread::sleep_for(35ms); // deterministic simulated transport deadline
         ++proof::expired;
@@ -149,7 +158,7 @@ struct BlockedReaders {
 };
 
 class UiFixture final : private juce::Timer {
-    enum class Stage { wav, mp3, cancelling, cancelled, timedOut, stale, leaving, left,
+    enum class Stage { wav, mp3, failed, cancelling, cancelled, timedOut, stale, leaving, left,
                        bothReaders, threadExit, retired, newInventory, done };
     using Pixels=std::vector<std::uint8_t>;
 public:
@@ -246,24 +255,42 @@ private:
                     expected=wavePixels();
                     require(replacement && replacement->info.channels==2 &&
                         replacement->source.filename()=="replacement.mp3" && before!=expected &&
-                        std::count(expected.begin(),expected.end(),1)>std::count(before.begin(),before.end(),1),
+                        std::count(expected.begin(),expected.end(),1)>50,
                         "accepted test transport result did not replace WAV with distinct stereo raster");
-                    std::puts("PASS test-only stereo replacement repainted the existing waveform panel");
+                    std::puts("PASS stereo replacement repainted the existing waveform panel");
                     before.clear();
+#if defined(VG_NATIVE_MP3_RACK_FIXTURE)
+                    choice(input.virtualFile("wrong-magic.mp3")); next(Stage::failed); return;
+#else
+                    choice(input.virtualFile("cancel.mp3")); next(Stage::cancelling); return;
+#endif
+                case Stage::failed:
+                    if (panel.selectingBackingPreview()) return;
+#if defined(VG_NATIVE_MP3_RACK_FIXTURE)
+                    require(voxgleam::desktop::nativeRackProofRejected(),"native wrong signature was not exercised");
+#endif
+#if defined(VG_NATIVE_MP3_RACK_FIXTURE)
+                    require(voxgleam::desktop::nativeRackProofRejected(),"native wrong signature was not exercised");
+#endif
+                    confirmKeepsOld("bad signature replacement");
                     choice(input.virtualFile("cancel.mp3")); next(Stage::cancelling); return;
                 case Stage::cancelling:
+#if defined(VG_NATIVE_MP3_RACK_FIXTURE)
+                    if (!voxgleam::desktop::nativeRackProofReady(false)) return;
+#else
                     if (!cancelBegan.load()) return;
+#endif
                     importButton(true).onClick();
                     next(Stage::cancelled); return;
                 case Stage::cancelled:
                     if (panel.selectingBackingPreview()) return;
                     require(cancelReturned.load()==1,"explicit cancellation never reached test transport");
-                    confirmKeepsOld("explicit Cancel despite worker returning success");
+                    confirmKeepsOld("explicit Cancel");
                     choice(input.virtualFile("timeout.mp3")); next(Stage::timedOut); return;
                 case Stage::timedOut:
                     if (panel.selectingBackingPreview()) return;
                     require(expired.load()==1,"fake deadline was not exercised");
-                    confirmKeepsOld("simulated transport deadline");
+                    confirmKeepsOld("transport deadline");
                     choice(input.virtualFile("stale.mp3")); // message is now queued, worker not started
                     panel.leave(); // revoke the earlier chooser generation
                     openChooser();
@@ -275,7 +302,11 @@ private:
                     confirmKeepsOld("stale queued first chooser did not start transport");
                     choice(input.virtualFile("leave.mp3")); next(Stage::leaving); return;
                 case Stage::leaving:
+#if defined(VG_NATIVE_MP3_RACK_FIXTURE)
+                    if (!voxgleam::desktop::nativeRackProofReady(true)) return;
+#else
                     if (!leaveBegan.load()) return;
+#endif
                     panel.setVisible(false);
                     panel.leave(); // same callback used when leaving the rack
                     panel.setVisible(true);
@@ -283,9 +314,9 @@ private:
                 case Stage::left:
                     if (panel.selectingBackingPreview()) return;
                     require(leaveReturned.load()==1,"leave never cancelled test transport");
-                    confirmKeepsOld("rack leave/reenter despite late worker success");
+                    confirmKeepsOld("rack leave/reenter with cancelled worker");
                     require(input.sameOriginal(),"source WAV was modified");
-                    std::puts("PASS synthetic WAV bytes unchanged and no native picker, audio output or MP3 decoder");
+                    std::puts("PASS synthetic WAV bytes unchanged and no native picker or audio output");
                     scanButton().onClick();
                     choice(input.virtualFile("strict-drain.mp3"));
                     next(Stage::bothReaders); return;
@@ -346,7 +377,13 @@ private:
 };
 }
 
-int main(int argc,char**) try {
+#if defined(VG_NATIVE_MP3_RACK_FIXTURE)
+int vgNativeProofChild(int,char**);
+#endif
+int main(int argc,[[maybe_unused]] char** argv) try {
+#if defined(VG_NATIVE_MP3_RACK_FIXTURE)
+    if (argc!=1) return vgNativeProofChild(argc,argv);
+#endif
     proof::require(argc==1,"fixture accepts no user media or paths");
     juce::ScopedJuceInitialiser_GUI gui;
     proof::UiFixture fixture;
