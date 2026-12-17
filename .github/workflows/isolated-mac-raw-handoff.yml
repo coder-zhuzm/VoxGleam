@@ -23,3 +23,13 @@ jobs:
           mkdir "$d/output"
           c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I. tests/mac_completed_raw_handoff/sealed_raw_snapshot_test.cpp -o "$d/check"
           "$d/check" "$d/output"
+      - name: Verify producer receipt and complete writer to retained snapshot path
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d)"
+          for fixture in raw_evidence_writer_test producer_consumer_test; do
+            mkdir "$d/${fixture}-data"
+            c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I. "tests/mac_raw_producer_proof/${fixture}.cpp" -o "$d/$fixture"
+            "$d/$fixture" "$d/${fixture}-data"
+          done
