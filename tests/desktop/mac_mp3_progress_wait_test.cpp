@@ -1,10 +1,17 @@
 #include "core/rack/mp3_preview_supervision.hpp"
-#include <cassert>
+#include <cstdlib>
 #include <cstdio>
 
 namespace w=voxgleam::rack::mp3_worker;
 namespace s=w::supervisor;
 using namespace std::chrono_literals;
+void check(bool pass,const char* condition) {
+    if(!pass) {
+        std::fprintf(stderr,"FAIL %s\n",condition);
+        std::abort();
+    }
+}
+#define VG_CHECK(condition) check((condition),#condition)
 struct Fixture {
     w::Reply reply;
     std::stop_source* stop{};
@@ -42,17 +49,17 @@ int main() {
     const w::Media media{48000,2,2304};
     const auto reply=*w::encodeReply(29,{media});
     Fixture active{reply};
-    assert(s::transact(active,header,body,media,active.now()+1ms).outcome==s::Outcome::ok);
-    assert(active.sent==header.size()+body.size()&&active.waits==0&&active.cleanups==0);
+    VG_CHECK(s::transact(active,header,body,media,active.now()+1ms).outcome==s::Outcome::ok);
+    VG_CHECK(active.sent==header.size()+body.size()&&active.waits==0&&active.cleanups==0);
     Fixture idle{reply}; idle.blocked=true;
-    assert(s::transact(idle,header,body,media,idle.now()+5ms).outcome==s::Outcome::deadline);
-    assert(idle.waits==3&&idle.sent==0&&idle.cleanups==1);
+    VG_CHECK(s::transact(idle,header,body,media,idle.now()+5ms).outcome==s::Outcome::deadline);
+    VG_CHECK(idle.waits==3&&idle.sent==0&&idle.cleanups==1);
     Fixture late{reply}; late.tick=true;
-    assert(s::transact(late,header,body,media,late.now()+2ms).outcome==s::Outcome::deadline);
-    assert(late.sent==2&&late.waits==0&&late.cleanups==1);
+    VG_CHECK(s::transact(late,header,body,media,late.now()+2ms).outcome==s::Outcome::deadline);
+    VG_CHECK(late.sent==2&&late.waits==0&&late.cleanups==1);
     std::stop_source stop;
     Fixture cancelled{reply,&stop};
-    assert(s::transact(cancelled,header,body,media,cancelled.now()+5ms,stop.get_token()).outcome==s::Outcome::cancelled);
-    assert(cancelled.sent==1&&cancelled.waits==0&&cancelled.cleanups==1);
+    VG_CHECK(s::transact(cancelled,header,body,media,cancelled.now()+5ms,stop.get_token()).outcome==s::Outcome::cancelled);
+    VG_CHECK(cancelled.sent==1&&cancelled.waits==0&&cancelled.cleanups==1);
     std::puts("PASS progress does not wait; idle, deadline and cancellation remain bounded");
 }
