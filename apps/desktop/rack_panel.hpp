@@ -143,6 +143,9 @@ public:
     [[nodiscard]] auto selectedBackingPreview() const noexcept { return backing_; }
     [[nodiscard]] bool selectingBackingPreview() const noexcept { return backingWorker_.active() || bool(backingChooser_); }
 
+    [[nodiscard]] bool hasUncommittedEdits() const {
+        return gate_.hasUncommittedEdits() || sendsDraft_.hasUncommittedEdits() || eq_.hasUncommittedEdits();
+    }
     [[nodiscard]] RackGatePanel& gateDraft() noexcept { return gate_; }
     [[nodiscard]] RackSendsPanel& sendsDraft() noexcept { return sendsDraft_; }
     [[nodiscard]] FourBandEqPanel& eqDraft() noexcept { return eq_; }

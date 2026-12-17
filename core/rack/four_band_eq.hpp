@@ -63,6 +63,11 @@ public:
     [[nodiscard]] const Bands& base() const noexcept { return baseline_; }
     [[nodiscard]] const Bands& values() const noexcept { return draft_; }
     [[nodiscard]] bool dirty() const noexcept { return draft_!=baseline_; }
+    // A flat preview can conceal an unapplied non-flat draft. Once the
+    // user explicitly applies the preview, its optional undo is history.
+    [[nodiscard]] bool hasUncommittedEdits() const noexcept {
+        return dirty() || (restore_ && unappliedBeforeBypass_);
+    }
     [[nodiscard]] bool mayBypass() const noexcept { return restore_.has_value() || !isFlat(draft_); }
     [[nodiscard]] bool locallyBypassed() const noexcept { return restore_.has_value(); }
     bool set(unsigned i,dsp::Eq band) noexcept {
@@ -77,6 +82,7 @@ public:
     bool flipBypass() noexcept {
         if (restore_) {draft_=*restore_; restore_.reset(); return true;}
         if (isFlat(draft_)) return false;
+        unappliedBeforeBypass_=dirty();
         restore_=draft_;
         for (auto& band:draft_) band.db=0;
         return true;
@@ -84,9 +90,10 @@ public:
     void reset() noexcept { draft_=baseline_; restore_.reset(); }
     // Owner returns success only after stopped Scene transaction accepts the
     // whole patch. No runtime receipt, no live Engine change.
-    void committed() noexcept { baseline_=draft_; }
+    void committed() noexcept { baseline_=draft_; unappliedBeforeBypass_=false; }
 private:
     Bands baseline_{},draft_{};
     std::optional<Bands> restore_;
+    bool unappliedBeforeBypass_{};
 };
 }

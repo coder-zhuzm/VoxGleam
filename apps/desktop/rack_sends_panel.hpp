@@ -1,5 +1,5 @@
 #pragma once
-#include <juce_gui_basics/juce_gui_basics.h>
+#include "apps/desktop/slider_editor_status.hpp"
 #include "core/rack/send_draft.hpp"
 #include <functional>
 #include <memory>
@@ -45,6 +45,11 @@ public:
             refresh();
         };
         refresh();
+    }
+    [[nodiscard]] bool hasUncommittedEdits() const {
+        if(bound_ && draft_!=base_) return true;
+        for(const auto& slider:sliders_) if(hasPendingSliderText(slider)) return true;
+        return false;
     }
     void follow(const Draft& scene,bool allowed) {
         if (bound_ && base_==scene && editable_==allowed) return;

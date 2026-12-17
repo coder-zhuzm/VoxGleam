@@ -1,5 +1,5 @@
 #pragma once
-#include <juce_gui_basics/juce_gui_basics.h>
+#include "apps/desktop/slider_editor_status.hpp"
 #include "core/rack/gate.hpp"
 #include <array>
 #include <functional>
@@ -46,6 +46,11 @@ public:
         refresh();
     }
 
+    [[nodiscard]] bool hasUncommittedEdits() const {
+        if(bound_ && draft_!=base_) return true;
+        for(const auto& slider:sliders_) if(hasPendingSliderText(slider)) return true;
+        return false;
+    }
     // Without a scene owner this remains a local illustration, with no save
     // verb. A change of owner state must not retarget unsaved adjustments.
     void follow(const Settings& scene,bool allowed) {

@@ -203,6 +203,7 @@ public:
         return false;
     }
     void cancelConfigurationReview() noexcept { review_.reset(); }
+    [[nodiscard]] bool hasPendingConfigurationReview() const noexcept { return review_.has_value(); }
 
     [[nodiscard]] Result previewRestore(const Snapshot& candidate) const {
         if (locked()) return {Error::locked};

@@ -117,6 +117,7 @@ private:
         auto* allow=dialog->getButton(t("允许配置…"));
         auto* withdraw=dialog->getButton(t("撤回许可…"));
         check(heading && heading->getText().contains(t(caption)) && allow && withdraw,"catalog title or actions wrong");
+        check(!ws_.hasUncommittedEdits(),"browse-only catalog falsely blocked");
         if(row>=0) {
             check(list && row<list->getListBoxModel()->getNumRows(),"catalog row missing");
             list->selectRow(row);
@@ -136,7 +137,7 @@ private:
         auto* dialog=dynamic_cast<AlertWindow*>(Component::getCurrentlyModalComponent());
         if(!dialog || dialog->getComponentID()!="rackscene.catalog-confirm") return false;
         auto* button=dialog->getButton(t(action));
-        check(button && button->isEnabled(),"permission action missing");
+        check(ws_.hasUncommittedEdits() && button && button->isEnabled(),"permission action missing or not pending");
         button->triggerClick();
         return true;
     }
@@ -163,8 +164,13 @@ private:
     void timerCallback() override try {
         check(++ticks_<600,"desktop fixture timeout");
         switch(step_) {
-            case 0: click("rackscene.open-backup"); break;
-            case 1: if(!choose(source_)) return; break;
+            case 0:
+                check(!ws_.hasUncommittedEdits() && !ws_.hasUnbackedSceneEdits(),"clean initial scene state");
+                click("rackscene.open-backup"); break;
+            case 1:
+                if(!choose(source_)) return;
+                check(ws_.hasUncommittedEdits(),"staged file selection indiscriminately cleared");
+                break;
             case 2:
                 if(!shown("槽 1、3 在当前会话不可用")) return;
                 check(fs::is_empty(target_),"open preview wrote a backup");
@@ -358,10 +364,25 @@ private:
                 expected_.current.slots[2].reset();
                 unchanged();
                 check(!control<Button>("rackscene.editor").isEnabled(),"native editor incorrectly enabled");
-                stopTimer();
                 std::puts("PASS catalog: absent/pending/verified, exact row states, stale/explicit withdrawal, partial slot removal retains originals");
-                JUCEApplicationBase::getInstance()->quit();
+                check(ws_.hasUnbackedSceneEdits() && !ws_.hasUncommittedEdits(),"changed scene bank was not unbacked");
+                check(fs::create_directory(root_/"explicit-backup"),"create isolated backup destination");
+                press("rackscene.backup"); break;
+            case 60:
+                if(!choose(root_/"explicit-backup")) return;
+                check(ws_.hasUncommittedEdits() && ws_.hasUnbackedSceneEdits(),"premature backup acknowledgement");
                 break;
+            case 61:
+                if(!shown("已保存新备份")) return;
+                check(!ws_.hasUncommittedEdits() && !ws_.hasUnbackedSceneEdits(),"successful exact backup was not acknowledged");
+                select(2);
+                check(!ws_.hasUncommittedEdits() && !ws_.hasUnbackedSceneEdits(),"scene selection dirtied a backed session");
+                press("rackscene.recall"); break;
+            case 62:
+                if(!control<Label>("rackscene.status").getText().contains(t("已召回配置"))) return;
+                check(ws_.hasUnbackedSceneEdits() && !ws_.hasUncommittedEdits(),"post-backup commit inherited previous backup status");
+                std::puts("PASS scene guard: pending/preview distinctions, exact successful backup, later apply stays unbacked");
+                stopTimer(); JUCEApplicationBase::getInstance()->quit(); break;
         }
         std::fprintf(stderr,"step %u complete at tick %u\n",step_,ticks_);
         ++step_;

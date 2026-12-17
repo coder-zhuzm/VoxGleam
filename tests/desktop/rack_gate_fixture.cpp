@@ -135,11 +135,94 @@ void runUi() {
     std::puts("PASS native JUCE rack window: selector, chart, numeric editor, bypass, EQ return, reset,"
               " save, archive roundtrip, re-entry, stale click, lock, no audio route");
 }
+template<class T,class Match> T* match(Component& c,const Match& pred) {
+    if(auto* node=dynamic_cast<T*>(&c);node && pred(*node)) return node;
+    for(auto* child:c.getChildren()) if(auto* node=match<T>(*child,pred)) return node;
+    return nullptr;
+}
+void draftProtection() {
+    ::desktop::RackWithScenes host(scene::TransportBinding::noInAppTransportsInThisBuild);
+    host.setSize(880,438);
+    Window window;
+    window.setContentNonOwned(&host,true);
+    window.centreWithSize(880,438);
+    window.setVisible(true);
+    host.setVisible(false); host.setVisible(true);
+    auto& rack=control<::desktop::RackPanel>(host);
+    require(host.mayLeaveDrafts() && host.mayLeaveDrafts(true) && !host.hasUncommittedEdits(),"clean initial state");
+    control<TextButton>(rack,"rackvoice.gate").onClick();
+    auto& gate=rack.gateDraft();
+    auto& threshold=control<Slider>(gate,"rackgate.threshold");
+    threshold.showTextBox();
+    auto& label=control<Label>(threshold);
+    require(label.getCurrentTextEditor() && host.mayLeaveDrafts(),"mere focus blocked leave");
+    label.getCurrentTextEditor()->setText("-54.5",false);
+    require(host.hasUncommittedEdits() && !host.mayLeaveDrafts() && !host.hasUnbackedSceneEdits(),
+            "unsubmitted numeric edit was missed");
+    threshold.hideTextBox(true);
+    require(host.mayLeaveDrafts(true),"explicit discarded text still counted");
+    threshold.setValue(-55.,sendNotificationSync);
+    const auto ticket=host.requestReaderDrain();
+    require(host.readersDrained(ticket) && !host.mayLeaveDrafts() && threshold.getValue()==-55.,
+            "reader exit changed an uncommitted draft");
+    control<TextButton>(gate,"rackgate.reset").onClick();
+    require(host.mayLeaveDrafts(true),"explicit gate reset didn't clear draft");
+    threshold.setValue(-56.,sendNotificationSync);
+    control<TextButton>(gate,"rackgate.save").onClick();
+    require(host.mayLeaveDrafts() && !host.mayLeaveDrafts(true) && host.hasUnbackedSceneEdits(),
+            "gate apply confused local draft and session backup");
+
+    control<TextButton>(rack,"rackvoice.sends").onClick();
+    auto& sends=rack.sendsDraft();
+    auto& delay=control<Slider>(sends,"racksends.delay");
+    delay.setValue(45.,sendNotificationSync);
+    require(!host.mayLeaveDrafts(),"unapplied send not protected");
+    control<TextButton>(sends,"racksends.reset").onClick();
+    require(host.mayLeaveDrafts(),"send reset did not clear guard");
+
+    control<TextButton>(rack,"rackvoice.eq").onClick();
+    auto& eq=rack.eqDraft();
+    auto* gain=match<Slider>(eq,[](auto& x){return x.getTitle()==String::fromUTF8("增益");});
+    auto command=[&](const char* name) {
+        auto* b=match<TextButton>(eq,[&](const auto& x){return x.getButtonText()==String::fromUTF8(name);});
+        require(b && b->isEnabled(),"EQ action missing");
+        b->onClick();
+    };
+    require(gain && gain->isEnabled(),"EQ gain is not editable");
+    gain->setValue(4.,sendNotificationSync);
+    require(!host.mayLeaveDrafts(),"unapplied EQ not detected");
+    command("旁通四段");
+    require(gain->getValue()==0. && !host.mayLeaveDrafts(),"flat preview concealed an unapplied EQ edit");
+    command("撤回旁通");
+    command("还原");
+    require(host.mayLeaveDrafts(),"explicit EQ reset didn't clear guard");
+    gain->setValue(5.,sendNotificationSync);
+    command("保存草稿");
+    require(host.mayLeaveDrafts(),"explicit EQ apply left a draft");
+    command("旁通四段");
+    command("保存草稿");
+    require(host.mayLeaveDrafts(),"explicitly saved flat EQ counted its undo as uncommitted");
+
+    auto* sceneButton=match<TextButton>(host,[](const auto& x){return x.getButtonText()==String::fromUTF8("场景配置");});
+    require(sceneButton && sceneButton->isEnabled(),"no scene view");
+    sceneButton->onClick();
+    auto& selected=control<ComboBox>(host,"rackscene.scene");
+    selected.setSelectedId(2,sendNotificationSync);
+    require(host.mayLeaveDrafts(),"scene selection falsely counts as draft");
+    auto& name=control<TextEditor>(host,"rackscene.name");
+    name.setText("In progress",true);
+    require(!host.mayLeaveDrafts() && host.hasUncommittedEdits(),"scene name work not detected");
+    name.setText({},true);
+    require(host.mayLeaveDrafts() && !host.mayLeaveDrafts(true),"scene input clear discarded backup requirement");
+    window.clearContentComponent();
+    std::puts("PASS Classic draft guard: Gate, Sends, EQ, unsubmitted editor, stashed bypass, selection, explicit reset/apply and reader exit separation");
+}
 }
 int main() try {
     ScopedJuceInitialiser_GUI gui;
     editorTests();
     runUi();
+    draftProtection();
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr,"FAIL %s\n",e.what()); return 1;

@@ -1,5 +1,9 @@
 option(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP "Build the separate Apple Silicon raw-capture test app" OFF)
-if(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP)
+option(VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP "Build the separate Apple Silicon classic-rack plus capture test app" OFF)
+if(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP AND VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP)
+  message(FATAL_ERROR "Choose either Capture Test or Rack Capture Test, not both.")
+endif()
+if(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP OR VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP)
   if(NOT APPLE OR NOT CMAKE_HOST_APPLE OR NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR
      NOT CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$" OR
      NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
@@ -13,10 +17,17 @@ if(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP)
   if(NOT CMAKE_OBJCXX_COMPILER_LOADED)
     enable_language(OBJCXX)
   endif()
-  set(_vg_rack_desktop_identity PRODUCT_NAME "VoxGleam Capture Test"
-    BUNDLE_ID "app.voxgleam.desktop.capture-test"
-    MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT "Test recording only, after choosing an input and explicitly clicking Record.")
+  if(VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP)
+    set(_vg_rack_desktop_identity PRODUCT_NAME "VoxGleam Rack Capture Test"
+      BUNDLE_ID "app.voxgleam.desktop.rack-capture-test"
+      MICROPHONE_PERMISSION_ENABLED TRUE
+      MICROPHONE_PERMISSION_TEXT "Test recording only, after choosing an input and explicitly clicking Record. The rack does not monitor or stream.")
+  else()
+    set(_vg_rack_desktop_identity PRODUCT_NAME "VoxGleam Capture Test"
+      BUNDLE_ID "app.voxgleam.desktop.capture-test"
+      MICROPHONE_PERMISSION_ENABLED TRUE
+      MICROPHONE_PERMISSION_TEXT "Test recording only, after choosing an input and explicitly clicking Record.")
+  endif()
 else()
   voxgleam_mac_lab_app_args(_vg_rack_desktop_identity)
 endif()
@@ -41,12 +52,17 @@ if(MSVC)
   target_compile_options(VoxGleamDesktop PRIVATE /utf-8)
 endif()
 
-if(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP)
+if(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP OR VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP)
   target_sources(VoxGleamDesktop PRIVATE
     "${PROJECT_SOURCE_DIR}/core/recording/mac_raw_input.mm"
     "${PROJECT_SOURCE_DIR}/core/recording/mac_capture_bridge.mm")
   set_target_properties(VoxGleamDesktop PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED YES)
-  target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP=1 VOXGLEAM_BUILD_MAC_RAW_INPUT=1)
+  target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_BUILD_MAC_RAW_INPUT=1)
+  if(VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP)
+    target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP=1)
+  else()
+    target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP=1)
+  endif()
   set_property(SOURCE
     "${PROJECT_SOURCE_DIR}/core/recording/mac_raw_input.mm"
     "${PROJECT_SOURCE_DIR}/core/recording/mac_capture_bridge.mm"
@@ -302,6 +318,22 @@ if(VOXGLEAM_BUILD_DIRECTION_PICKER_WORKSPACE_FIXTURE)
     JUCE_USE_FLAC=0 JUCE_USE_OGGVORBIS=0 JUCE_USE_MP3AUDIOFORMAT=0)
   target_link_libraries(VGDirectionPickerWorkspaceFixture PRIVATE juce::juce_gui_basics
     juce::juce_audio_formats ${CMAKE_DL_LIBS})
+endif()
+
+option(VOXGLEAM_BUILD_MAC_RACK_CAPTURE_WORKSPACE_FIXTURE "Build Linux synthetic Rack Capture Test workspace fixture" OFF)
+if(VOXGLEAM_BUILD_MAC_RACK_CAPTURE_WORKSPACE_FIXTURE)
+  if(NOT BUILD_TESTING OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "The rack-capture workspace fixture needs a disposable Linux graphical environment.")
+  endif()
+  juce_add_gui_app(VGMacRackCaptureWorkspaceFixture PRODUCT_NAME "VoxGleam rack capture workspace test")
+  target_sources(VGMacRackCaptureWorkspaceFixture PRIVATE
+    "${PROJECT_SOURCE_DIR}/tests/desktop/mac_rack_capture_workspace_fixture.cpp")
+  target_include_directories(VGMacRackCaptureWorkspaceFixture PRIVATE
+    "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+  target_compile_features(VGMacRackCaptureWorkspaceFixture PRIVATE cxx_std_20)
+  target_compile_definitions(VGMacRackCaptureWorkspaceFixture PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+    JUCE_USE_FLAC=0 JUCE_USE_OGGVORBIS=0 JUCE_USE_MP3AUDIOFORMAT=0)
+  target_link_libraries(VGMacRackCaptureWorkspaceFixture PRIVATE juce::juce_gui_basics juce::juce_audio_formats ${CMAKE_DL_LIBS})
 endif()
 
 if(VOXGLEAM_VALIDATE_DEVICE_CANDIDATES)

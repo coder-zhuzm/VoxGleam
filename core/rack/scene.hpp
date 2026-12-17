@@ -62,6 +62,24 @@ struct Snapshot {
     std::vector<NamedScene> users;
 };
 
+// Compare the typed working configuration and library a backup represents,
+// not view selection, catalogue approval, transport or editor revisions.
+[[nodiscard]] inline bool sameConfiguration(const Scene& a,const Scene& b) noexcept {
+    const auto equalStrip=[](const Strip& x,const Strip& y) {
+        return x.gain==y.gain && x.mute==y.mute && x.solo==y.solo;
+    };
+    return equalStrip(a.mic,b.mic) && equalStrip(a.backing,b.backing) &&
+        a.mainGain==b.mainGain && a.mainMute==b.mainMute && a.gate==b.gate &&
+        a.effects==b.effects && a.extraEq==b.extraEq && a.slots==b.slots &&
+        SendDraft{a.sendSettings,a.sends}==SendDraft{b.sendSettings,b.sends};
+}
+[[nodiscard]] inline bool sameSnapshot(const Snapshot& a,const Snapshot& b) noexcept {
+    if(!sameConfiguration(a.current,b.current) || a.users.size()!=b.users.size()) return false;
+    for(std::size_t i=0;i<a.users.size();++i)
+        if(a.users[i].name!=b.users[i].name || !sameConfiguration(a.users[i].scene,b.users[i].scene)) return false;
+    return true;
+}
+
 // Starting points only, not measured recommendations. Factory entries are
 // immutable and addressed independently of user labels.
 inline std::array<NamedScene,4> factory() {

@@ -31,6 +31,7 @@ public:
         note_.setColour(juce::Label::textColourId,muted_);
         note_.setFont(juce::Font(juce::FontOptions(12.f)));
         note_.setMinimumHorizontalScale(.8f);
+        backup_.setComponentID("rackscene.backup");
         backup_.setTooltip(t("仅写入所选位置；新建备份目录，不覆盖已有数据"));
         open_.setTooltip(t("选择 VoxGleam 备份目录；不会立即恢复"));
         restore_.setTooltip(t("替换工作配置和本会话场景库，不启动声音"));
@@ -72,6 +73,15 @@ public:
         refresh();
     }
     [[nodiscard]] bool isFront() const noexcept { return front_; }
+    [[nodiscard]] bool hasUncommittedEdits() const {
+        // A chooser, disk operation or concrete confirmation can own
+        // unsaved work. Merely browsing the catalog / selecting a row can't.
+        return panel_.hasUncommittedEdits() || chooser_ || inFlight_ || staged_ ||
+               reviewingRecovery_ || assembly_.hasPendingConfigurationReview();
+    }
+    [[nodiscard]] bool hasUnbackedSceneEdits() const noexcept {
+        return !rackScene::sameSnapshot(assembly_.editor().snapshot(),backed_);
+    }
 
     void requireTransportOwners() {
         const bool wasLocked=assembly_.locked();
@@ -478,6 +488,7 @@ private:
                         auto destination=rackScene::archive::folder(path,key);
                         rackScene::archive::backup(path,key,*source,stop);
                         reply->path=std::move(destination);
+                        reply->snapshot=std::move(source);
                         reply->detail=Detail::written;
                     }
                 } else if (operation==Operation::repair && review && source && saveTo) {
@@ -525,7 +536,11 @@ private:
                     fullNote_=desktop::asFile(saved).getFullPathName();
                 } catch(...) { /* The reviewed source remains available for retry. */ }
             }
-        } else if (reply.detail==Detail::written) {
+        } else if (reply.detail==Detail::written && reply.snapshot) {
+            // This is the actual snapshot written, not what the UI happens
+            // to show when the worker completes. A superseded or failed backup
+            // must not erase the unbacked status of any newer configuration.
+            backed_=std::move(*reply.snapshot);
             status_=t("已保存新备份");
             fullNote_=desktop::asFile(reply.path).getFullPathName();
         } else if (reply.detail==Detail::read && reply.snapshot) {
@@ -588,6 +603,7 @@ private:
     juce::Label note_;
     juce::String status_,fullNote_;
     std::unique_ptr<juce::FileChooser> chooser_;
+    rackScene::Snapshot backed_{}; // initial working state or last accepted explicit backup
     std::optional<rackScene::Snapshot> staged_;
     std::optional<rackScene::RecoveryPlan> repair_;
     std::filesystem::path stagedSource_;
@@ -663,6 +679,16 @@ public:
     [[nodiscard]] SceneWorkspace& sceneControls() noexcept { return scene_; }
     [[nodiscard]] auto selectedBackingPreview() const noexcept { return rack_.selectedBackingPreview(); }
     [[nodiscard]] bool selectingBackingPreview() const noexcept { return rack_.selectingBackingPreview(); }
+    [[nodiscard]] bool hasUncommittedEdits() const {
+        return rack_.hasUncommittedEdits() || scene_.hasUncommittedEdits();
+    }
+    [[nodiscard]] bool hasUnbackedSceneEdits() const noexcept {return scene_.hasUnbackedSceneEdits();}
+    // Run BEFORE hiding Classic, stopping/destroying any view owner, or
+    // passing a reader drain to another workspace. This does not save,
+    // discard, transfer devices or authorize any action by itself.
+    [[nodiscard]] bool mayLeaveDrafts(bool quitting=false) const {
+        return !hasUncommittedEdits() && (!quitting || !hasUnbackedSceneEdits());
+    }
 
     void visibilityChanged() override { refreshFront(); }
     void resized() override {

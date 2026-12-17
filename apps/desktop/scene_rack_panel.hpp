@@ -85,6 +85,7 @@ public:
         refresh();
     }
 
+    [[nodiscard]] bool hasUncommittedEdits() const {return name_.getText().isNotEmpty();}
     std::function<void(std::size_t)> onRepairUser;
     [[nodiscard]] std::uint64_t selectionEpoch() const noexcept { return selectionEpoch_; }
     [[nodiscard]] std::optional<std::size_t> selectedUser() const noexcept {

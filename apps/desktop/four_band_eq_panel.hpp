@@ -1,5 +1,5 @@
 #pragma once
-#include <juce_gui_basics/juce_gui_basics.h>
+#include "apps/desktop/slider_editor_status.hpp"
 #include "core/rack/four_band_eq.hpp"
 #include <functional>
 
@@ -43,6 +43,10 @@ public:
         };
         setTitle(t("四段均衡场景草稿"));
         refresh();
+    }
+    [[nodiscard]] bool hasUncommittedEdits() const {
+        return draft_.hasUncommittedEdits() || hasPendingSliderText(freq_) ||
+               hasPendingSliderText(gain_) || hasPendingSliderText(q_);
     }
     void follow(const rackEq::Bands& scene,bool allowed) {
         const auto change=draft_.sync(scene);
