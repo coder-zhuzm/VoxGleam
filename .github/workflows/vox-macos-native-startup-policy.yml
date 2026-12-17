@@ -1,7 +1,7 @@
 name: Frozen Mac startup and download-policy diagnosis (no distribution)
 on:
   push:
-    branches: [mac-native-startup-policy-ec56bf7]
+    branches: [mac-native-startup-policy-ec56bf7-retry]
 permissions:
   contents: read
 concurrency:
@@ -38,11 +38,11 @@ jobs:
           echo 'Fresh macOS runner; no security setting changes, Apple signing credentials or distribution.'
           work="$(cd "$VOX_DRAFT_WORK"; pwd -P)"
           [[ "$work/" == "$(cd "$RUNNER_TEMP"; pwd -P)/vox-draft."*"/" ]]
-          stage="$work/build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.app"
+          stage="$work/stage/VoxGleam.app"
           bin="$stage/Contents/MacOS/VoxGleam"
           template="$work/assets/$VOX_DRAFT_BINARY"
           observe() {
-            label="$1"; shift
+            local label="$1" status; shift
             printf '\n--- %s ---\n' "$label"
             set +e
             "$@"
@@ -51,8 +51,7 @@ jobs:
             printf 'RESULT %s exit=%s\n' "$label" "$status"
           }
           inspect() {
-            label="$1"
-            app="$2"
+            local label="$1" app="$2"
             observe "$label App full bundle verification" /usr/bin/codesign --verify --deep --strict --verbose=4 "$app"
             observe "$label inner executable verification" /usr/bin/codesign --verify --strict --verbose=4 "$app/Contents/MacOS/VoxGleam"
             observe "$label nested meter verification" /usr/bin/codesign --verify --strict --verbose=4 "$app/Contents/Frameworks/libebur128.1.dylib"
@@ -66,7 +65,6 @@ jobs:
           cmp "$bin" "$work/unpack/VoxGleam.app/Contents/MacOS/VoxGleam"
           cmp "$stage/Contents/Frameworks/libebur128.1.dylib" "$work/unpack/VoxGleam.app/Contents/Frameworks/libebur128.1.dylib"
           /usr/bin/shasum -a 256 "$template"
-          observe "Build output locally created; ordinary LaunchServices, no audio routes" "$work/local-launch-probe" "$stage"
           mkdir "$work/download-simulation" "$work/download-simulation/extract"
           cp "$template" "$work/download-simulation/Ingested.zip"
           quarantine="0083;$(printf '%x' "$(date +%s)");VoxDistributionDiagnostic;$(uuidgen)"
@@ -92,4 +90,17 @@ jobs:
           else
             echo 'No quarantined launch probe: default assessment not confirmed enabled.'
           fi
-          echo 'Diagnosis only. No owner computer, browser download, credentials, artifact upload, signature creation or security bypass.'
+          observe "Locally assembled from build; ordinary LaunchServices, no audio routes" "$work/local-launch-probe" "$stage"
+          # A fresh, locally authored development bundle only, never alter the quarantined copy.
+          mkdir "$work/local-dev"
+          localapp="$work/local-dev/VoxGleam.app"
+          /usr/bin/ditto "$stage" "$localapp"
+          if /usr/bin/xattr -p com.apple.quarantine "$localapp" >/dev/null 2>&1; then
+            echo 'Refusing to re-sign any quarantined application.'
+            exit 1
+          fi
+          /usr/bin/codesign --force --sign - "$localapp/Contents/Frameworks/libebur128.1.dylib"
+          /usr/bin/codesign --force --sign - "$localapp"
+          /usr/bin/codesign --verify --deep --strict --verbose=4 "$localapp"
+          observe "Freshly built and sealed for local development only; ordinary LaunchServices" "$work/local-launch-probe" "$localapp"
+          echo 'Diagnosis only. No owner computer, browser download, credentials, artifact upload, distribution signing or security bypass.'
