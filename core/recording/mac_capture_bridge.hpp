@@ -1,0 +1,256 @@
+#pragma once
+#include "core/recording/mac_raw_input.hpp"
+#include "core/recording/raw_capture_workflow.hpp"
+#include "core/rack/mac_endpoint_registry.hpp"
+#include <utility>
+
+namespace voxgleam::recording::mac_capture {
+namespace ui=capture_workflow;
+namespace endpoints=rack::mac_endpoints;
+namespace fs=std::filesystem;
+using ui::Id;
+
+struct Prompt final {
+    std::atomic_bool completed{};
+    // The OS completion flag is not evidence of access. Owner re-reads TCC.
+    void finish() noexcept { completed.store(true,std::memory_order_release); }
+};
+
+// Control thread only (except Prompt). No output API or System Settings launch.
+struct Backend {
+    virtual ~Backend()=default;
+    virtual ui::Access access() noexcept=0;
+    virtual bool request(std::weak_ptr<Prompt>) noexcept=0;
+    virtual endpoints::Snapshot readInputs() noexcept=0;
+    virtual bool supported(const mac_raw::Selected&) noexcept=0;
+    enum class Open { entered, notOpened, mayOwn };
+    struct Result { Id intent; raw_input::Finished take; };
+    virtual Open open(Id,const mac_raw::Selected&,const fs::path&) noexcept=0;
+    virtual bool stop() noexcept=0;
+    virtual void abort() noexcept=0;
+    virtual void service() noexcept=0;
+    virtual bool drained() const noexcept=0;
+    virtual std::optional<Result> result() noexcept=0;
+};
+
+struct InputRow {
+    Id catalog{};
+    std::uint32_t object{}; // ephemerally scoped here, never saved in a project
+    std::string name;
+    unsigned channels{},rate{};
+};
+
+// One bridge per mounted owner; host calls tick on its serialized control
+// thread at <=100 ms and before navigating/app exit. A host transport lease
+// must exclude all other VoxGleam render/capture ownership until released.
+// Never share adapter/lease instances with Analysis, Lab or a second page.
+class Bridge final {
+public:
+    struct TransportLease {
+        virtual ~TransportLease()=default;
+        // Current positive lease from the Workbench's exclusive transport
+        // authority. Holding the shared object blocks another route until
+        // its native registration is released; current() can be revoked.
+        virtual bool current() const noexcept=0;
+    };
+    using Lease=std::shared_ptr<const TransportLease>;
+    explicit Bridge(std::unique_ptr<Backend> backend)
+        : backend_(std::move(backend)),workflow_(ui::Platform::mac,backend_!=nullptr) {}
+    Bridge(const Bridge&)=delete;
+    Bridge& operator=(const Bridge&)=delete;
+    ~Bridge() {
+        if (backend_ && active_) {
+            backend_->abort();
+            if (!backend_->drained()) {
+                // Keep the transport authority quarantined until process exit.
+                // Storage is allocated before open; no allocation needed here.
+                (void)transport_.release();
+            }
+        }
+    }
+    ui::View view() const { return workflow_.view(); }
+    bool mayLeave() const noexcept { return !active_; }
+    void appear() {
+        if (active_ || !backend_) return;
+        visible_=true;
+        workflow_.appear();
+        observePermission();
+    }
+    void leave() {
+        visible_=false;
+        prompt_.reset(); promptId_=0;
+        selected_={}; selectedRow_={}; catalog_={}; revision_=0;
+        revoke(workflow_.disappear());
+        if (active_) settle();
+    }
+
+    bool askPermission(Id seen,bool explicitlyPressed) {
+        if (!visible_ || !backend_) return false;
+        observePermission();
+        auto completion=std::make_shared<Prompt>();
+        const auto id=workflow_.askPermission(seen,explicitlyPressed);
+        if (!id) return false;
+        if (!backend_->request(completion)) { (void)workflow_.dismissPermission(id); return false; }
+        prompt_=std::move(completion); promptId_=id;
+        return true;
+    }
+    std::vector<InputRow> refresh(bool explicitlyPressed) {
+        if (!explicitlyPressed || !visible_ || active_ || next_==std::numeric_limits<Id>::max())
+            return {};
+        auto fresh=backend_->readInputs();
+        if (selected_.input.input) {
+            revoke(workflow_.forgetInput(selected_.input));
+            selected_={}; selectedRow_={};
+        }
+        catalog_=std::move(fresh);
+        revision_=++next_;
+        std::vector<InputRow> result;
+        for (const auto& r:catalog_.rows)
+            if (catalog_.lookup(endpoints::Side::input,r.object) && valid(r))
+                result.push_back({revision_,r.object,
+                                  r.name.find(r.uid)==r.name.npos?r.name:std::string{},
+                                  r.input.channels,r.rate});
+        return result;
+    }
+    bool choose(Id seen,Id catalogRevision,std::uint32_t object,unsigned explicitChannel) {
+        if (!visible_ || active_ || !catalogRevision || catalogRevision!=revision_ ||
+            next_==std::numeric_limits<Id>::max() || seen!=view().version) return false;
+        const auto* row=catalog_.lookup(endpoints::Side::input,object);
+        if (!row || !valid(*row) || explicitChannel>=row->input.channels) return false;
+        mac_raw::Selected next{{row->object,++next_,revision_,row->rate,row->input.channels,explicitChannel},row->uid};
+        const auto fresh=backend_->readInputs();
+        const auto* now=fresh.lookup(endpoints::Side::input,object);
+        if (!now || !sameInput(*row,*now) || !backend_->supported(next)) return false;
+        auto copy=*row;
+        if (!workflow_.chooseInput(seen,{next.input,true,access_==ui::Access::granted,true})) return false;
+        selectedRow_=std::move(copy);
+        selected_=std::move(next);
+        return true;
+    }
+    Id chooseFolder(Id seen,bool pressed) noexcept { return workflow_.chooseFolder(seen,pressed); }
+    bool finishFolder(Id request,const fs::path& exactParent,bool explicitlyChosen) {
+        return workflow_.finishFolder(request,exactParent,explicitlyChosen,explicitlyChosen && exactDir(exactParent));
+    }
+
+    bool start(Id seen,bool pressed,const fs::path& newDirectory,Lease exclusiveTransport) {
+        if (!visible_ || active_ || !pressed || !exclusiveTransport || !exclusiveTransport->current() ||
+            seen!=view().version ||
+            !directUnusedChild(view().folder,newDirectory)) return false;
+        observePermission();
+        if (access_!=ui::Access::granted || !exactSelection()) return false;
+        auto pendingDestination=newDirectory;
+        auto retained=std::make_unique<Lease>(std::move(exclusiveTransport));
+        const auto request=workflow_.record(seen,true,{selected_.input,true,true,true},{permissionRevision_,access_});
+        if (!request) return false;
+        active_=request->intent; destination_=std::move(pendingDestination); transport_=std::move(retained);
+        const auto opened=backend_->open(active_,selected_,destination_);
+        if (opened==Backend::Open::entered && (*transport_)->current() &&
+            backend_->access()==ui::Access::granted && exactSelection() && workflow_.started(active_)) return true;
+        requestAbort();
+        settle();
+        return false;
+    }
+    bool stop(Id seen,bool pressed) {
+        if (!active_ || !workflow_.stop(seen,pressed)) return false;
+        if (backend_->stop()) return true;
+        requestAbort();
+        settle();
+        return false;
+    }
+    bool cancel(Id seen,bool pressed) {
+        const auto pending=workflow_.cancel(seen,pressed);
+        if (!pending) return false;
+        revoke(pending);
+        settle();
+        return true;
+    }
+    void tick() {
+        if (!backend_ || (!active_ && !visible_)) return;
+        observePermission();
+        if (!active_) return;
+        if (!cancelling_ && !(*transport_)->current()) {
+            revoke(workflow_.cancel(view().version,true));
+        }
+        if (!cancelling_ && !exactSelection()) {
+            revoke(workflow_.forgetInput(selected_.input));
+            selected_={}; selectedRow_={};
+        }
+        if (cancelling_) backend_->abort();
+        else backend_->service();
+        settle();
+    }
+private:
+    static bool valid(const endpoints::Endpoint& r) noexcept {
+        using T=endpoints::Transport;
+        return r.object && !r.uid.empty() && r.uid.size()<=1024 && r.uid.find('\0')==r.uid.npos &&
+            r.input.channels && r.input.channels<=32 && (r.rate==44100 || r.rate==48000) &&
+            (r.transport==T::builtIn || r.transport==T::usb || r.transport==T::bluetooth);
+    }
+    static bool sameInput(const endpoints::Endpoint& a,const endpoints::Endpoint& b) noexcept {
+        return valid(a) && valid(b) && a.object==b.object && a.uid==b.uid && a.transport==b.transport &&
+               a.rate==b.rate && a.input==b.input;
+    }
+    bool exactSelection() const noexcept {
+        const auto& c=selected_.input;
+        if (!c.input || !c.catalog || c.catalog!=revision_) return false;
+        const auto now=backend_->readInputs();
+        const auto* row=now.lookup(endpoints::Side::input,selectedRow_.object);
+        return row && sameInput(selectedRow_,*row) && backend_->supported(selected_);
+    }
+    static bool exactDir(const fs::path& p) noexcept try {
+        std::error_code ec;
+        return p.is_absolute() && p==p.lexically_normal() && p==fs::canonical(p,ec) &&
+               !ec && fs::is_directory(p,ec) && !ec;
+    } catch (...) { return false; }
+    static bool directUnusedChild(const fs::path& parent,const fs::path& path) noexcept try {
+        std::error_code ec;
+        return path.is_absolute() && path==path.lexically_normal() && path.has_filename() &&
+               path.parent_path()==parent && exactDir(parent) &&
+               fs::symlink_status(path,ec).type()==fs::file_type::not_found &&
+               (!ec || ec==std::errc::no_such_file_or_directory);
+    } catch (...) { return false; }
+    void observePermission() {
+        if (permissionRevision_==std::numeric_limits<Id>::max()) {
+            access_=ui::Access::unknown;
+            if (active_) requestAbort();
+            return;
+        }
+        access_=backend_->access();
+        const ui::Permission fresh{++permissionRevision_,access_};
+        if (prompt_ && (prompt_->completed.load(std::memory_order_acquire) ||
+                        access_!=ui::Access::notDetermined)) {
+            prompt_.reset();
+            (void)workflow_.finishPermission(std::exchange(promptId_,0),fresh);
+        } else if (!prompt_) revoke(workflow_.observePermission(fresh));
+        if (active_ && access_!=ui::Access::granted && !cancelling_) requestAbort();
+    }
+    void requestAbort() noexcept { cancelling_=true; backend_->abort(); }
+    void revoke(std::optional<ui::Cancel> request) noexcept {
+        if (request && request->intent==active_) requestAbort();
+    }
+    void settle() {
+        if (!active_ || !backend_->drained()) return;
+        const auto result=backend_->result();
+        const auto finished=!cancelling_ && result && result->intent==active_ &&
+            (*transport_)->current() && backend_->access()==ui::Access::granted &&
+            exactSelection()?result->take:raw_input::Finished{};
+        if (!workflow_.closed(active_,raw_input::Drain::closedAndDrained,finished,destination_)) return;
+        active_=0; cancelling_=false; destination_.clear(); transport_.reset();
+    }
+    std::unique_ptr<Backend> backend_;
+    ui::Workflow workflow_;
+    endpoints::Snapshot catalog_;
+    endpoints::Endpoint selectedRow_;
+    mac_raw::Selected selected_;
+    std::shared_ptr<Prompt> prompt_;
+    std::unique_ptr<Lease> transport_;
+    fs::path destination_;
+    ui::Access access_{};
+    Id active_{},promptId_{},permissionRevision_{},revision_{},next_{};
+    bool visible_{},cancelling_{};
+};
+
+#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+[[nodiscard]] std::unique_ptr<Backend> makeNativeBackend();
+#endif
+}

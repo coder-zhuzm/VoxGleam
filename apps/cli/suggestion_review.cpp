@@ -26,6 +26,7 @@ constexpr std::string_view pairFlag="--review-paired-stdin";
 constexpr std::string_view baseFlag="--baseline";
 constexpr std::string_view neutral="neutral-v1";
 constexpr std::string_view snapshot="saved-tone-v1";
+constexpr std::string_view formatFlag="--format", explainName="explain-v1";
 enum Exit { success=0, usageError=2, badInput=3, rejected=4, writeFailed=5 };
 
 void usage(std::FILE* file) {
@@ -34,6 +35,7 @@ void usage(std::FILE* file) {
                "       voxgleam-suggestion-review --review-paired-stdin --baseline saved-tone-v1"
                " < paired-input.txt\n"
                "Pair: a complete saved v1 tone JSON followed by one v1 proposal.\n"
+               "Add --format explain-v1 to either operation for a local explanation and next step.\n"
                "Read-only, offline parameter diff; no project or Apply authority.\n",file);
 }
 struct Stamp {
@@ -119,11 +121,8 @@ std::optional<dsp::Params> readBaseline(std::string_view bytes) noexcept {
     return tone;
 }
 
-std::string changes(const dsp::Params& before,const dsp::Params& after,std::string_view baseline) {
-    std::ostringstream out;
-    out.imbue(std::locale::classic());
-    out<<"{\"schemaVersion\":1,\"kind\":\"offline-suggestion-dry-run\","
-         "\"baseline\":\""<<baseline<<"\",\"projectBound\":false,\"applied\":false,\"changes\":[";
+void writeChanges(std::ostream& out,const dsp::Params& before,const dsp::Params& after) {
+    out<<'[';
     bool first=true;
     const auto number=[&](double x,bool nullWhenOff) {
         if (x==0 && nullWhenOff) out<<"null";
@@ -154,7 +153,88 @@ std::string changes(const dsp::Params& before,const dsp::Params& after,std::stri
     add("comp.releaseMs",before.comp.releaseMs,after.comp.releaseMs);
     add("deEss.hz",before.deEss.hz,after.deEss.hz);
     add("deEss.maxReductionDb",before.deEss.maxReductionDb,after.deEss.maxReductionDb);
-    out<<"]}\n";
+    out<<']';
+}
+
+std::string changes(const dsp::Params& before,const dsp::Params& after,std::string_view baseline) {
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out<<"{\"schemaVersion\":1,\"kind\":\"offline-suggestion-dry-run\","
+         "\"baseline\":\""<<baseline<<"\",\"projectBound\":false,\"applied\":false,\"changes\":";
+    writeChanges(out,before,after);
+    out<<"}\n";
+    return out.str();
+}
+
+enum class ExplainOutcome { preview, unchanged, rejected };
+
+// Reader offsets are useful only as a line number in the proposal. Never
+// serialize a rejected key/value or any excerpt of the input.
+std::size_t proposalLine(std::string_view input,const review::Problem& problem) noexcept {
+    if (!problem.length || problem.offset>=input.size() || problem.length>input.size()-problem.offset)
+        return 0;
+    std::size_t line=1;
+    for (std::size_t i=0;i<problem.offset;++i)
+        if (input[i]=='\n' || (input[i]=='\r' && input[i+1]!='\n')) ++line;
+    return line;
+}
+const char* hintFor(review::Error error,review::Hint hint) noexcept {
+    using E=review::Error;
+    if (hint==review::Hint::decimal) return "use_fixed_decimal";
+    if (hint==review::Hint::eqNeedsFrequency) return "set_eq_frequency_or_zero_gain";
+    switch (error) {
+        case E::tooLarge: return "keep_proposal_within_4096_bytes";
+        case E::syntax: return "use_one_v1_suggestion_object";
+        case E::unsupportedVersion: return "use_schema_version_1";
+        case E::forbidden: return "remove_fields_not_in_v1";
+        case E::duplicate: return "remove_duplicate_keys";
+        case E::outOfRange: return "use_allowed_parameter_range";
+        default: return "recheck_original_suggestion";
+    }
+}
+
+struct Explanation {
+    ExplainOutcome outcome;
+    const char* code; // Fixed tokens only, not text from the input.
+    const char* hint;
+    bool baselineProblem{};
+    std::string_view proposal{};
+    review::Problem problem{};
+};
+std::string explain(const dsp::Params& before,const dsp::Params& after,std::string_view baseline,
+                    const Explanation& info) {
+    const bool preview=info.outcome==ExplainOutcome::preview;
+    const bool unchanged=info.outcome==ExplainOutcome::unchanged;
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out<<"{\"schemaVersion\":1,\"kind\":\"offline-suggestion-explanation\",\"baseline\":\""<<baseline
+       <<"\",\"projectBound\":false,\"applied\":false,\"applicable\":false,\"status\":\""
+       <<(preview?"preview":unchanged?"unchanged":"rejected")
+       <<"\",\"validation\":{\"code\":\""<<info.code<<"\",\"input\":\""
+       <<(info.baselineProblem?"baseline":"proposal")<<"\"";
+    if (info.hint) out<<",\"hint\":\""<<info.hint<<"\"";
+    const auto& p=info.problem;
+    if (auto line=proposalLine(info.proposal,p)) out<<",\"line\":"<<line;
+    // Reader::Problem.parameter only references fixed whitelist literals;
+    // forbidden/duplicate keys have no parameter and cannot be echoed here.
+    if (!p.parameter.empty()) {
+        out<<",\"parameter\":\""<<p.parameter<<"\"";
+        if (p.hint==review::Hint::decimal) {
+            out<<",\"maxDecimalPlaces\":6,\"allowsNull\":"<<(p.parameter=="hpfHz"?"true":"false");
+        } else {
+            out<<(p.hint==review::Hint::eqNeedsFrequency?",\"frequencyRangeHz\":{":",\"range\":{")
+               <<"\"min\":"<<p.low<<",\"max\":"<<p.high<<"}";
+            if (p.parameter=="hpfHz") out<<",\"allowsNull\":true";
+        }
+    }
+    out<<"},\"changes\":";
+    writeChanges(out,before,preview?after:before);
+    out<<",\"nextStep\":{\"action\":\""
+       <<(preview?"review_original_in_workbench":unchanged?"nothing_to_apply":"correct_input_and_preview_again")
+       <<"\"";
+    if (preview)
+        out<<",\"question\":\"After checking the original suggestion against your current offline draft, do you want to apply those changes?\"";
+    out<<"}}\n";
     return out.str();
 }
 bool emit(const std::string& data) {
@@ -164,8 +244,10 @@ bool emit(const std::string& data) {
 
 int main(int argc,char** argv) try {
     if (argc==2 && std::string_view(argv[1])=="--help") { usage(stdout); return success; }
+    const bool explainMode=argc==6 && std::string_view(argv[4])==formatFlag &&
+                           std::string_view(argv[5])==explainName;
     const auto has=[&](std::string_view operation,std::string_view mode) noexcept {
-        return argc==4 && std::string_view(argv[1])==operation &&
+        return (argc==4 || explainMode) && std::string_view(argv[1])==operation &&
             std::string_view(argv[2])==baseFlag && std::string_view(argv[3])==mode;
     };
     const bool pair=has(pairFlag,snapshot);
@@ -194,37 +276,48 @@ int main(int argc,char** argv) try {
 
     std::string_view proposal(input.data(),n);
     dsp::Params baseline{};
+    const auto baselineName=pair ? snapshot : neutral;
+    const auto reportRejection=[&](const Explanation& hints) {
+        if (explainMode) return emit(explain(baseline,baseline,baselineName,hints))?rejected:writeFailed;
+        std::fprintf(stderr,"Review refused: %s.\n",hints.code);
+        return rejected;
+    };
     if (pair) {
         const auto split=baselineEnd(proposal);
         const auto saved=split ? readBaseline(proposal.substr(0,*split)) : std::nullopt;
-        if (!saved) {
-            std::fputs("Review refused: invalid_saved_tone_baseline.\n",stderr);
-            return rejected;
-        }
+        if (!saved)
+            return reportRejection({ExplainOutcome::rejected,"invalid_saved_tone_baseline",
+                                    "use_complete_13_parameter_snapshot",true});
         baseline=*saved;
         proposal.remove_prefix(*split);
         // Account for the saved file's one optional record newline. Any
         // additional padding still counts against the existing proposal cap.
         if (proposal.starts_with("\r\n")) proposal.remove_prefix(2);
         else if (proposal.starts_with("\n")) proposal.remove_prefix(1);
-        if (proposal.find_first_not_of(" \r\n\t")==std::string_view::npos) {
-            std::fputs("Review refused: missing_proposal.\n",stderr);
-            return rejected;
-        }
+        if (proposal.find_first_not_of(" \r\n\t")==std::string_view::npos)
+            return reportRejection({ExplainOutcome::rejected,"missing_proposal","provide_one_v1_suggestion"});
     }
-    const auto baselineName=pair ? snapshot : neutral;
     // Detached tone values only. The snapshot is not proof of an App, its
     // current revision, or provenance. No Apply capability is created.
     review::Target isolated{baseline,review::Transport::stopped,review::Transport::stopped,1};
     review::Review reader(isolated);
     const auto staged=reader.stage(proposal);
-    if (staged.error==review::Error::noChange)
-        return emit(changes(baseline,baseline,baselineName))?success:writeFailed;
+    if (staged.error==review::Error::noChange) {
+        return emit(explainMode ? explain(baseline,baseline,baselineName,
+                         {ExplainOutcome::unchanged,"no_change","proposal_matches_selected_baseline"})
+                                : changes(baseline,baseline,baselineName))?success:writeFailed;
+    }
     if (staged.error!=review::Error::ok || !staged.preview) {
+        if (explainMode)
+            return reportRejection({ExplainOutcome::rejected,category(staged.error),
+                                    hintFor(staged.error,staged.problem.hint),false,proposal,staged.problem});
         std::fprintf(stderr,"Suggestion refused: %s.\n",category(staged.error));
         return rejected;
     }
-    return emit(changes(staged.preview->before,staged.preview->after,baselineName))?success:writeFailed;
+    const auto& before=staged.preview->before;
+    const auto& after=staged.preview->after;
+    return emit(explainMode ? explain(before,after,baselineName,{ExplainOutcome::preview,"ok",nullptr})
+                            : changes(before,after,baselineName))?success:writeFailed;
 } catch(...) {
     std::fputs("Review failed; nothing applied.\n",stderr);
     return writeFailed;
