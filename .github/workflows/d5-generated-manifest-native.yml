@@ -1,144 +1,110 @@
-name: D5 Windows generator stat diagnosis
+name: D5 reviewed generator native proof
 on:
   push:
     branches: [loop-native-d5-generator-654b486]
 permissions:
   contents: read
+concurrency:
+  group: voxgleam-d5-manifest-generator-native
+  cancel-in-progress: false
 jobs:
-  windows:
+  mac:
     if: github.repository == 'coder-zhuzm/VoxGleam' && !github.event.forced
-    runs-on: windows-2022
-    timeout-minutes: 5
+    runs-on: xcode-27
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Compare exact generator path and descriptor observations without changing outcomes
+      - name: Round-trip inert files through Python and Apple Silicon C++ reader
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 && "$(sw_vers -productVersion)" == 27.* ]]
+          git rev-parse HEAD
+          python3 --version
+          clang++ -arch arm64 -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror \
+            -I. tests/rack/vst3_generated_manifest_fixture.cpp -o "$RUNNER_TEMP/vg-generated-reader"
+          [[ "$(lipo -archs "$RUNNER_TEMP/vg-generated-reader")" == arm64 ]]
+          export VG_D5_MANIFEST_READER="$RUNNER_TEMP/vg-generated-reader"
+          python3 -B -m unittest discover -s tests/release -p test_d5_install_manifest.py -v
+  windows:
+    if: github.repository == 'coder-zhuzm/VoxGleam' && !github.event.forced
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Round-trip inert files through Python and Windows x64 C++ reader
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $env:VG_D5_DIAG_SOURCE = $env:GITHUB_WORKSPACE
-          $env:VG_D5_DIAG_WRAPPER = Join-Path $env:RUNNER_TEMP 'vox-generator-diagnostic.py'
+          function RunChecked($name, [string[]]$argsList) {
+            & $name @argsList
+            if ($LASTEXITCODE -ne 0) { throw "$name failed: $LASTEXITCODE" }
+          }
+          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
+            throw 'Expected Windows x64'
+          }
+          RunChecked git @('rev-parse','HEAD')
+          RunChecked python @('--version')
+          $project = Join-Path $env:RUNNER_TEMP 'vox-generator-project'
+          $build = Join-Path $env:RUNNER_TEMP 'vox-generator-build'
+          New-Item -ItemType Directory -Path $project | Out-Null
           @'
-          import os
-          from pathlib import Path
-          import sys
-
-          sys.path.insert(0, str(Path(os.environ["VG_D5_DIAG_SOURCE"]) / "scripts/release"))
-          import d5_install_manifest as generator
-
-          fields = ("st_dev", "st_ino", "st_mode", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
-          original_measure = generator.measure
-          original_stamp = generator.stamp
-
-          def measure(path, limit, expected_size=None, capture=False):
-              observed = []
-              def recorded(s):
-                  item = original_stamp(s)
-                  observed.append(item)
-                  return item
-              generator.stamp = recorded
-              try:
-                  return original_measure(path, limit, expected_size, capture)
-              except generator.Rejected as failed:
-                  if str(failed) in ("file_changed_while_opening", "file_changed_while_reading"):
-                      diffs = [name for i, name in enumerate(fields)
-                               if len({item[i] for item in observed}) > 1]
-                      print("DIAG", "review" if capture else "artifact", str(failed), ",".join(diffs), file=sys.stderr)
-                  raise
-              finally:
-                  generator.stamp = original_stamp
-
-          generator.measure = measure
-          sys.exit(generator.main())
-          '@ | Set-Content -LiteralPath $env:VG_D5_DIAG_WRAPPER -Encoding ascii
+          cmake_minimum_required(VERSION 3.20)
+          project(VoxGleamGeneratedManifestProof LANGUAGES CXX)
+          add_executable(vg-generated-reader "${VG_REPO}/tests/rack/vst3_generated_manifest_fixture.cpp")
+          target_include_directories(vg-generated-reader PRIVATE "${VG_REPO}")
+          target_compile_features(vg-generated-reader PRIVATE cxx_std_20)
+          target_compile_definitions(vg-generated-reader PRIVATE _WIN32_WINNT=0x0A00)
+          target_compile_options(vg-generated-reader PRIVATE /W4 /WX /utf-8)
+          '@ | Set-Content -LiteralPath (Join-Path $project 'CMakeLists.txt') -Encoding ascii
+          $repository = $env:GITHUB_WORKSPACE.Replace('\','/')
+          RunChecked cmake @('-S',$project,'-B',$build,'-G','Visual Studio 17 2022','-A','x64',"-DVG_REPO=$repository")
+          RunChecked cmake @('--build',$build,'--config','Release','--target','vg-generated-reader')
+          $env:VG_D5_MANIFEST_READER = Join-Path $build 'Release/vg-generated-reader.exe'
+          RunChecked python @('-B','-m','unittest','discover','-s','tests/release','-p','test_d5_install_manifest.py','-v')
+          $env:VG_D5_REPEAT_ROOT = $env:GITHUB_WORKSPACE
           @'
-          from collections import Counter
-          import ctypes
-          from ctypes import wintypes
-          import msvcrt
           import os
           from pathlib import Path
           import sys
           import tempfile
           import unittest
 
-          sys.path.insert(0, str(Path(os.environ["VG_D5_DIAG_SOURCE"]) / "tests/release"))
-          import test_d5_install_manifest as fixtures
+          root = Path(os.environ["VG_D5_REPEAT_ROOT"])
+          sys.path.insert(0, str(root / "tests/release"))
+          sys.path.insert(0, str(root / "scripts/release"))
+          import test_d5_install_manifest as fixture
+          import d5_windows_file_view as native
+          from preflight import Rejected
 
-          print("Python", sys.version.split()[0])
-          fixtures.SCRIPT = Path(os.environ["VG_D5_DIAG_WRAPPER"])
-          stats = Counter()
-          for target in (fixtures.WIN, fixtures.MAC):
+          for target in (fixture.WIN, fixture.MAC):
               for _ in range(16):
                   group = unittest.TestCase()
                   try:
-                      stage = fixtures.Stage(group, target)
-                      result = stage.invoke()
-                      detail = [line for line in result.stderr.decode("utf-8", "replace").splitlines()
-                                if line.startswith("DIAG ")]
-                      stats[(target, result.returncode, tuple(detail))] += 1
+                      stage = fixture.Stage(group, target)
+                      generated = fixture.Generator().success(stage)
+                      assert generated.startswith(b"VGINSTALL1\n")
                   finally:
                       group.doCleanups()
-          print("exact generator run summary (target, exit, differing field names)", dict(stats))
-
-          class Info(ctypes.Structure):
-              _fields_ = [("attributes", wintypes.DWORD), ("created", wintypes.FILETIME),
-                          ("accessed", wintypes.FILETIME), ("written", wintypes.FILETIME),
-                          ("volume", wintypes.DWORD), ("size_hi", wintypes.DWORD), ("size_lo", wintypes.DWORD),
-                          ("links", wintypes.DWORD), ("index_hi", wintypes.DWORD), ("index_lo", wintypes.DWORD)]
-
-          kernel = ctypes.windll.kernel32
-          info = kernel.GetFileInformationByHandle
-          info.argtypes = (wintypes.HANDLE, ctypes.POINTER(Info))
-          info.restype = wintypes.BOOL
-          open_name = kernel.CreateFileW
-          open_name.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
-                                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
-          open_name.restype = wintypes.HANDLE
-          close = kernel.CloseHandle
-          close.argtypes = (wintypes.HANDLE,)
-          close.restype = wintypes.BOOL
-          bad = ctypes.c_void_p(-1).value
-
-          def observe(handle):
-              st = Info()
-              assert handle != bad and info(handle, ctypes.byref(st))
-              return st
+          print("PASS 32 fresh canonical builds in separate generator processes (Windows .exe and Mac slots)")
 
           with tempfile.TemporaryDirectory() as temp:
-              path = Path(temp).resolve() / "inert.bin"
-              path.write_bytes(b"test marker")
-              fd = os.open(path, os.O_RDONLY | os.O_BINARY)
-              direct = open_name(str(path), 0x80, 7, None, 3, 0x00200000, None)
+              folder = Path(temp).resolve()
+              target = folder / "inert.exe"
+              target.write_bytes(b"jkl")
+              link = folder / "inert-link.exe"
+              link.symlink_to(target)
+              assert os.lstat(link).st_file_attributes & 0x400
               try:
-                  left = observe(msvcrt.get_osfhandle(fd))
-                  right = observe(direct)
-                  print("two native handles agree on volume and file index",
-                        (left.volume, left.index_hi, left.index_lo) == (right.volume, right.index_hi, right.index_lo))
-              finally:
-                  if direct != bad:
-                      close(direct)
-                  os.close(fd)
-              link = path.parent / "inert-link"
-              try:
-                  link.symlink_to(path)
-              except OSError as failure:
-                  if failure.winerror not in (5, 1314):
-                      raise
-                  print("SKIP synthetic reparse fixture: permission")
+                  native.observe(link)
+              except Rejected as result:
+                  assert str(result) == "linked_entry"
               else:
-                  reparse = 0x400
-                  ordinary = os.open(link, os.O_RDONLY | os.O_BINARY)
-                  nofollow = open_name(str(link), 0x80, 7, None, 3, 0x00200000, None)
-                  try:
-                      print("link flags: lstat / os.open descriptor / native explicit no-follow",
-                            bool(os.lstat(link).st_file_attributes & reparse),
-                            bool(observe(msvcrt.get_osfhandle(ordinary)).attributes & reparse),
-                            bool(observe(nofollow).attributes & reparse))
-                  finally:
-                      if nofollow != bad:
-                          close(nofollow)
-                      os.close(ordinary)
+                  raise AssertionError("native no-follow handle accepted a real symbolic link")
+              print("PASS true Windows symlink refused by the native no-follow handle")
           '@ | python -B -
-          if ($LASTEXITCODE -ne 0) { throw "diagnostic failed: $LASTEXITCODE" }
+          if ($LASTEXITCODE -ne 0) { throw "stable-case native repeat failed: $LASTEXITCODE" }

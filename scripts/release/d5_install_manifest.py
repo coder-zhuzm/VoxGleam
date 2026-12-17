@@ -11,6 +11,9 @@ import sys
 sys.dont_write_bytecode = True
 from preflight import Rejected, require, safe_stat
 
+if os.name == "nt":
+    import d5_windows_file_view as windows_files
+
 MIB = 1024 * 1024
 ROLES = ("binary", "plist", "pkg-info", "code-resources")
 LAYOUTS = {
@@ -44,6 +47,8 @@ def identity(target, version, source, build):
 
 
 def plain_stat(path):
+    if os.name == "nt":
+        return windows_files.observe(path)
     info = safe_stat(path)
     require(not (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_OFFLINE),
             "offline_member")
@@ -53,13 +58,9 @@ def plain_stat(path):
 def exact(path):
     require(path.is_absolute() and ".." not in path.parts, "explicit_absolute_path_required")
     if os.name == "nt":
-        import ctypes
         require(re.fullmatch(r"[A-Za-z]:", path.drive) and
-                all(":" not in component for component in path.parts[1:]), "local_fixed_drive_required")
-        drive_type = ctypes.windll.kernel32.GetDriveTypeW
-        drive_type.argtypes = (ctypes.c_wchar_p,)
-        drive_type.restype = ctypes.c_uint
-        require(drive_type(path.anchor) == 3, "local_fixed_drive_required")
+                all(":" not in component for component in path.parts[1:]) and
+                windows_files.fixed_drive(path.anchor), "local_fixed_drive_required")
     else:
         require(not os.fspath(path).startswith("//"), "explicit_absolute_path_required")
     for part in (*reversed(path.parents), path):
@@ -69,6 +70,8 @@ def exact(path):
 
 
 def stamp(s):
+    if os.name == "nt":
+        return s  # Windows snapshots all come from the same native-handle API.
     return (s.st_dev, s.st_ino, s.st_mode, s.st_nlink, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
 
 
@@ -78,6 +81,8 @@ def measure(path, limit, expected_size=None, capture=False):
     require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1 and 0 < before.st_size <= limit,
             "not_a_bounded_private_file")
     require(expected_size is None or before.st_size == expected_size, "reviewed_size_mismatch")
+    if os.name == "nt":
+        return windows_files.measure(path, before, capture)
     flags = os.O_RDONLY
     for option in ("O_BINARY", "O_NOFOLLOW", "O_NONBLOCK", "O_CLOEXEC"):
         flags |= getattr(os, option, 0)
