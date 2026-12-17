@@ -15,7 +15,7 @@ using namespace std::chrono_literals;
 void require(bool good,const char* why) { if (!good) throw std::runtime_error(why); }
 
 struct WaveFixture {
-    WaveFixture() {
+    explicit WaveFixture(const char* leaf="known.wav") {
         namespace fs=std::filesystem;
         const auto clock=std::chrono::steady_clock::now().time_since_epoch().count();
         for (unsigned n=0;n<30 && dir.empty();++n) {
@@ -23,7 +23,7 @@ struct WaveFixture {
             if (fs::create_directory(next)) dir=next;
         }
         if (dir.empty()) throw std::runtime_error("no fixture directory");
-        wav=dir/"known.wav";
+        wav=dir/leaf;
     }
     ~WaveFixture() {
         std::error_code ignored;
@@ -84,13 +84,17 @@ public:
         return device.mountBacking(k,pcm);
     }
     bool controlBacking(BackingKey k,BackingCommand c) noexcept override {
-        if(c.action==BackingAction::stop) ++stops;
+        if(c.action==BackingAction::stop) {
+            ++stops;
+            if(refuseStop) return false;
+        }
         if(c.action==BackingAction::remove) ++removes;
         if(c.action==BackingAction::play) ++plays;
         return device.controlBacking(k,c);
     }
     DuplexMonitor& device;
     unsigned mounts{},stops{},removes{},plays{};
+    bool refuseStop{};
 };
 struct Blocks {
     const std::array<float,128> mic{};
@@ -128,18 +132,19 @@ void until(Done done,Tick tick,const char* error) {
 }
 
 int main() try {
-    WaveFixture file; file.write();
+    using Stage=BackingWorkflow::Preparation;
+    WaveFixture file("voice-a.wav"); file.write();
     auto source=std::make_shared<const BackingPreview>(readBackingPreview(file.wav));
-    WaveFixture other; other.write(3072,-4096,8192);
+    WaveFixture other("voice-b.wav"); other.write(3072,-4096,8192);
     auto replacement=std::make_shared<const BackingPreview>(readBackingPreview(other.wav));
-    WaveFixture changed; changed.write();
+    WaveFixture changed("changed.wav"); changed.write();
     auto staleFile=std::make_shared<const BackingPreview>(readBackingPreview(changed.wav));
     std::ofstream(changed.wav,std::ios::binary|std::ios::trunc)<<"invalid file after preview";
     FakeHal hal;
     DuplexMonitor device(hal);
     TracePort track(device);
     BackingWorkflow media;
-    require(!media.prepare(device,source),"no stream: no mount preparation");
+    require(!media.prepare(track,source),"no stream: no mount preparation");
     const auto zero=DuplexMonitor::Time{};
     const auto ticket=device.connect(hal.chosen,0,true,Monitoring::reviewedSoftwareOnly,zero);
     require(ticket && hal.starts==1,"synthetic exact route open");
@@ -148,19 +153,22 @@ int main() try {
     render.silent(*callback); render.silent(*callback);
     require(device.service(zero)==StreamState::live && !device.backingState().key,
             "callback proof does not approve monitoring or backing");
-    require(!media.prepare(device,source),"no independent output approval: no staging");
+    require(!media.prepare(track,source),"no independent output approval: no staging");
     CallbackControls mix; mix.mix.armed=true; mix.mix.mic.mute=true;
     require(device.publish(ticket,mix),"synthetic independent monitoring approval");
     const auto key=device.backingState().key;
-    require(key && key.rate==48000 && media.prepare(device,source),"ARMED same-lease WAV staging");
+    require(key && key.rate==48000 && media.prepare(track,source),"ARMED same-lease WAV staging");
     const auto quit=std::chrono::steady_clock::now()+3s;
     while (std::chrono::steady_clock::now()<quit && !media.view().state.totalFrames && !media.view().failed) {
-        media.service(&device);
+        media.service(&track);
         render.silent(*callback); // selecting/reading/mounting must never play
         std::this_thread::sleep_for(1ms);
     }
     const auto staged=media.view().state.totalFrames;
-    require(staged>4096 && staged<4500,"44.1 to 48 kHz data path and complete staging");
+    require(staged>4096 && staged<4500 && media.view().mounted==source && !media.view().target &&
+            track.mounts==1,
+            "44.1 to 48 kHz data path and committed source identity");
+    track.mounts=0; // Subsequent counters measure replacement only.
     require(!device.controlBacking({key.generation+1,key.rate},{BackingAction::play}),"stale route key cannot play");
     require(device.controlBacking(key,{BackingAction::play}),"explicit play");
     render.stereo(*callback);
@@ -190,50 +198,60 @@ int main() try {
     until([&]{return media.view().failed;},[&]{media.service(&track);render.silent(*callback);},
           "the re-read of an altered WAV should fail");
     require(track.removes==0 && track.mounts==0 && !media.view().loading &&
-            media.view().state.totalFrames==staged,"invalid replacement discarded previous WAV");
+            media.view().state.totalFrames==staged && media.view().preparation==Stage::rejected &&
+            media.view().mounted==source && media.view().target==staleFile,
+            "invalid replacement discarded previous WAV or gave it the wrong name");
     require(device.controlBacking(key,{BackingAction::play}),"explicit Play retains original PCM after failure");
     render.stereo(*callback);
+    track.refuseStop=true;
+    require(!media.prepare(track,replacement),"no replacement when stop is refused");
+    media.service(&track);
+    require(media.view().failed && media.view().mounted==source && media.view().target==replacement &&
+            media.view().state.transport.callbackPlaying,"refusal incorrectly attributed or reported stopped");
+    track.refuseStop=false;
 
     require(media.prepare(track,replacement),"stage cancellable replacement");
     media.cancel(); // a job can finish at any point before or after this
     render.silent(*callback);
     media.service(&track);
-    require(track.removes==0 && track.mounts==0 && media.view().state.totalFrames==staged,
+    require(track.removes==0 && track.mounts==0 && media.view().state.totalFrames==staged &&
+            media.view().mounted==source && !media.view().target,
             "cancelled preparation touched previous WAV");
-
-    // The worker must drain before admission. A result on a different port
-    // with the same numerical generation is just as stale as a new lease.
-    until([&]{return media.prepare(track,replacement);},
-          [&]{media.service(&track);render.silent(*callback);},"prepare after worker cancellation");
-    TracePort wrongOwner(device);
-    media.service(&wrongOwner);
-    render.silent(*callback);
-    require(!media.view().loading && !wrongOwner.mounts && !wrongOwner.removes &&
-            device.backingState().totalFrames==staged,"late decode crossed port identity");
 
     until([&]{return media.prepare(track,replacement);},
           [&]{media.service(&track);render.silent(*callback);},"stage valid replacement");
     // No callback receipt here. Keep the old allocation, don't unmount or mount.
-    for(unsigned i=0;i<10;++i) {media.service(&track);std::this_thread::sleep_for(1ms);}
-    require(track.removes==0 && track.mounts==0 && device.backingState().totalFrames==staged,
+    until([&]{return media.view().preparation==Stage::waitingStop;},[&]{media.service(&track);},"await exact stop");
+    require(track.removes==0 && track.mounts==0 && device.backingState().totalFrames==staged &&
+            media.view().mounted==source && media.view().target==replacement,
             "retired before exact stop receipt");
     render.silent(*callback);
     until([&]{return track.removes==1;},[&]{media.service(&track);},"no replacement retirement");
-    require(track.mounts==0 && device.backingState().transport.retiring,
+    require(track.mounts==0 && device.backingState().transport.retiring &&
+            media.view().preparation==Stage::retiring && !media.view().mounted && media.view().target==replacement,
             "replacement mounted before exact retirement receipt");
     until([&]{return track.mounts==1;},[&]{render.silent(*callback);media.service(&track);},
           "replacement did not mount after exact retirement");
     require(!media.view().failed && !media.view().loading && !track.plays &&
-            media.view().state.totalFrames>3072 && media.view().state.totalFrames<3500,
+            media.view().state.totalFrames>3072 && media.view().state.totalFrames<3500 &&
+            media.view().mounted==replacement && !media.view().target,
             "replacement final status");
     render.silent(*callback);
     require(device.controlBacking(key,{BackingAction::play}),"explicit Play of newly mounted PCM");
     render.stereo(*callback,-.125f,.25f);
 
-    require(media.prepare(track,source),"stage before synthetic unplug");
+    require(media.prepare(track,source),"stage cancellable replacement before port change");
+    TracePort wrongOwner(device);
+    media.service(&wrongOwner); // same numeric generation but different port
+    render.silent(*callback);
+    require(!media.view().loading && !wrongOwner.mounts && !wrongOwner.removes &&
+            device.backingState().totalFrames>3072 && !media.view().mounted && !media.view().target,
+            "late decode or old display identity crossed port ownership");
+    until([&]{return media.prepare(track,source);},
+          [&]{media.service(&track);render.silent(*callback);},"stage before synthetic unplug");
     callback->fault(RouteFault::disconnected);
     media.service(&track);
-    require(!media.view().loading && track.mounts==1 && track.removes==1,
+    require(!media.view().loading && !media.view().mounted && !media.view().target && track.mounts==1 && track.removes==1,
             "unplugged decode cannot retire or mount");
     hal.closing=CloseReceipt::failed;
     render.silent(*callback);

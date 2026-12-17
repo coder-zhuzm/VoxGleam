@@ -16,9 +16,13 @@ class BackingWorkflow final {
         std::optional<PreparedRackBacking> pcm;
     };
 public:
+    enum class Preparation { idle, reading, waitingStop, retiring, rejected };
     struct View {
         BackingState state;
         bool loading{},failed{};
+        Preparation preparation{};
+        // Only a successful mount on this lease is named as the cached track.
+        std::shared_ptr<const BackingPreview> mounted, target;
     };
     BackingWorkflow()=default;
     BackingWorkflow(const BackingWorkflow&)=delete;
@@ -31,13 +35,18 @@ public:
             running_.load(std::memory_order_acquire) ||
             epoch_==std::numeric_limits<Id>::max()) return false;
         if (worker_.joinable()) worker_.join(); // prior worker already completed
+        observe(&port,next);
+        target_=preview;
         // Keep the mounted PCM while checking the selected file. Stop also
         // fences already queued Play commands; wait for the callback receipt
         // rather than treating an accepted stop request as completed.
-        if (next.totalFrames && !port.controlBacking(next.key,{BackingAction::stop})) return false;
+        if (next.totalFrames && !port.controlBacking(next.key,{BackingAction::stop})) {
+            finishReplacement(port,true);
+            return false;
+        }
         pending_.reset();
         retiringForReplacement_=false;
-        failed_=false;
+        preparation_=Preparation::reading;
         expected_=next.key;
         expectedPort_=&port;
         wanted_=++epoch_;
@@ -50,24 +59,15 @@ public:
                 running_.store(false,std::memory_order_release);
             });
         } catch (...) {
-            wanted_=0;
-            expected_={};
-            expectedPort_=nullptr;
             running_.store(false,std::memory_order_release);
-            failed_=true;
+            finishReplacement(port,true);
             return false;
         }
         return true;
     }
     void service(CoreAudioBackingPort* port) {
-        view_={};
-        if (!port) { cancel(); return; }
-        view_.state=port->backingState();
-        if (wanted_ && (port!=expectedPort_ || view_.state.key!=expected_)) {
-            const auto observed=view_.state;
-            cancel();
-            view_.state=observed;
-        }
+        if (!port) { cancel(); observe(nullptr,{}); return; }
+        observe(port,port->backingState());
         {
             const std::lock_guard lock(mutex_);
             if (ready_ && wanted_ && ready_->job==wanted_ && ready_->key==view_.state.key)
@@ -75,8 +75,7 @@ public:
             ready_.reset();
         }
         if (pending_) advanceReplacement(*port);
-        view_.loading=wanted_!=0;
-        view_.failed=failed_;
+        publishView();
     }
     void cancel() noexcept {
         worker_.request_stop();
@@ -85,30 +84,56 @@ public:
         expectedPort_=nullptr;
         pending_.reset();
         retiringForReplacement_=false;
-        failed_=false;
+        preparation_=Preparation::idle;
+        target_.reset();
         view_={};
     }
     [[nodiscard]] View view() const noexcept { return view_; }
 
 private:
+    void observe(CoreAudioBackingPort* port,BackingState state) noexcept {
+        if (port!=observedPort_ || state.key!=observed_) {
+            cancel();
+            mounted_.reset();
+            observedPort_=port;
+            observed_=state.key;
+        }
+        if(!state.totalFrames) mounted_.reset();
+        view_.state=state;
+    }
+    void publishView() noexcept {
+        view_.loading=wanted_!=0;
+        view_.failed=preparation_==Preparation::rejected;
+        view_.preparation=preparation_;
+        view_.mounted=mounted_;
+        view_.target=target_;
+    }
     void finishReplacement(CoreAudioBackingPort& port,bool failed) noexcept {
-        failed_=failed;
+        preparation_=failed?Preparation::rejected:Preparation::idle;
+        const auto key=expected_;
         pending_.reset();
         wanted_=0;
         expected_={};
         expectedPort_=nullptr;
         retiringForReplacement_=false;
-        view_.state=port.backingState();
+        observe(&port,port.backingState());
+        if(!failed && key && view_.state.key==key && view_.state.totalFrames) {
+            mounted_=std::move(target_);
+        }
     }
     void advanceReplacement(CoreAudioBackingPort& port) {
         const auto selection=pending_->key;
-        if (!selection || selection!=view_.state.key) {cancel(); return;}
+        if (!selection || expectedPort_!=&port || selection!=view_.state.key) {cancel(); return;}
         if (!pending_->pcm) {finishReplacement(port,true); return;}
         const auto transportBusy=[&] {
             const auto& t=view_.state.transport;
             return t.callbackPlaying || t.stopPending || t.retiring;
         };
-        if (transportBusy()) return;
+        if (transportBusy()) {
+            preparation_=view_.state.transport.retiring || retiringForReplacement_
+                         ?Preparation::retiring:Preparation::waitingStop;
+            return;
+        }
         if (view_.state.totalFrames) {
             // This is the commit point for retiring the old asset. There is
             // no rollback after the callback has released it. If authority
@@ -118,13 +143,9 @@ private:
                 return;
             }
             retiringForReplacement_=true;
-            view_.state=port.backingState();
-            if (view_.state.key!=selection) {
-                const auto observed=view_.state;
-                cancel();
-                view_.state=observed;
-                return;
-            }
+            preparation_=Preparation::retiring;
+            observe(&port,port.backingState());
+            if (view_.state.key!=selection) return;
             if (transportBusy() || view_.state.totalFrames) return;
         }
         try {
@@ -137,9 +158,11 @@ private:
     std::optional<Ready> ready_,pending_;
     std::atomic_bool running_{};
     Id epoch_{},wanted_{};
-    BackingKey expected_{};
-    const CoreAudioBackingPort* expectedPort_{}; // comparison only; ownership remains with caller
-    bool failed_{},retiringForReplacement_{};
+    BackingKey expected_{},observed_{};
+    const CoreAudioBackingPort* expectedPort_{},*observedPort_{}; // compare only
+    std::shared_ptr<const BackingPreview> mounted_,target_;
+    Preparation preparation_{};
+    bool retiringForReplacement_{};
     View view_{};
     std::jthread worker_;
 };

@@ -1,0 +1,71 @@
+name: Mac backing receipt validation (no devices)
+on:
+  push:
+    branches: [verify/mac-backing-status-968af3f]
+permissions:
+  contents: read
+jobs:
+  backing:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - name: Checkout candidate without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Confirm native macOS 27 SDK and Apple Silicon
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(uname -m)" = arm64
+          sw_vers -productVersion
+          xcodebuild -version
+          sdk="$(xcrun --sdk macosx --show-sdk-version)"
+          case "$sdk" in 27|27.*) printf 'Verified SDK %s\n' "$sdk" ;; *) exit 1 ;; esac
+      - name: Build and run actual PCM replacement with synthetic callbacks
+        shell: bash
+        run: |
+          set -euo pipefail
+          b="$RUNNER_TEMP/vg-backing-replacement"
+          cmake -S . -B "$b" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DCMAKE_OSX_SYSROOT=macosx -DBUILD_TESTING=ON \
+            -DVOXGLEAM_BUILD_MAC_LIVE_LAB=OFF -DVOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE=OFF
+          cmake --build "$b" --target vg_coreaudio_backing_replacement --parallel 3
+          test "$(lipo -archs "$b/tests/rack/vg_coreaudio_backing_replacement")" = arm64
+          ctest --test-dir "$b" --verbose --output-on-failure -R '^vg_coreaudio_backing_replacement$'
+      - name: Compile only the isolated JUCE status fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/vg-backing-status"
+          pin=d6181bde38d858c283c3b7bf699ce6340c050b5d
+          mkdir -p "$root/src"
+          git init -q "$root/juce"
+          git -C "$root/juce" -c credential.helper= fetch --depth=1 https://github.com/juce-framework/JUCE.git "$pin"
+          git -C "$root/juce" -c advice.detachedHead=false checkout --detach FETCH_HEAD
+          test "$(git -C "$root/juce" rev-parse HEAD)" = "$pin"
+          cat > "$root/src/CMakeLists.txt" <<'CMAKE'
+          cmake_minimum_required(VERSION 3.20)
+          project(VGMacBackingStatus VERSION 0.1.0 LANGUAGES C CXX OBJC OBJCXX)
+          add_subdirectory("${VG_JUCE}" juce EXCLUDE_FROM_ALL)
+          add_executable(VGMacBackingStatus "${VG_REPO}/tests/desktop/mac_backing_status_fixture.cpp")
+          target_compile_features(VGMacBackingStatus PRIVATE cxx_std_20)
+          target_compile_definitions(VGMacBackingStatus PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+          target_include_directories(VGMacBackingStatus PRIVATE "${VG_REPO}" "${VG_REPO}/core/dsp/include")
+          target_link_libraries(VGMacBackingStatus PRIVATE juce::juce_gui_basics)
+          CMAKE
+          cmake -S "$root/src" -B "$root/bin" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DCMAKE_OSX_SYSROOT=macosx \
+            -DVG_JUCE="$root/juce" -DVG_REPO="$GITHUB_WORKSPACE"
+          cmake --build "$root/bin" --target VGMacBackingStatus --parallel 2
+          test "$(lipo -archs "$root/bin/VGMacBackingStatus")" = arm64
+      - name: Run the component-only status fixture (no windows, devices or files)
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/vg-backing-status/bin/VGMacBackingStatus"
