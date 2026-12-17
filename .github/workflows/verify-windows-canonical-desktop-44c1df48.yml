@@ -14,7 +14,7 @@ jobs:
         with:
           ref: '44c1df48c9db7672bcdeea24bb9e086effda3f41'
           persist-credentials: false
-      - name: Compile standard Windows desktop and open only synthetic offline workbench
+      - name: Compile standard Windows x64 desktop with static CRT (no package upload)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -23,21 +23,66 @@ jobs:
           if ($actual -ne $pin) { throw 'Wrong canonical source' }
           Write-Host "VERIFIED_CANONICAL_SOURCE=$actual"
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,OSArchitecture | Format-List
+          function Require-Ok($Step) {
+            if ($LASTEXITCODE) { throw "$Step exited $LASTEXITCODE" }
+          }
           function Get-Pin($Url,$Path,$Commit) {
             git init -q $Path
-            if ($LASTEXITCODE) { throw 'git init dependency' }
+            Require-Ok 'git init dependency'
             git -C $Path fetch -q --depth 1 $Url $Commit
-            if ($LASTEXITCODE) { throw 'git fetch dependency' }
+            Require-Ok 'git fetch dependency'
             git -C $Path checkout -q --detach FETCH_HEAD
-            if ($LASTEXITCODE -or (git -C $Path rev-parse HEAD).Trim() -ne $Commit) { throw 'dependency pin mismatch' }
+            Require-Ok 'git checkout dependency'
+            if ((git -C $Path rev-parse HEAD).Trim() -ne $Commit) { throw 'dependency pin mismatch' }
           }
           $juce=Join-Path $env:RUNNER_TEMP 'vg-JUCE-pinned'
           $meter=Join-Path $env:RUNNER_TEMP 'vg-ebur128-pinned'
           Get-Pin https://github.com/juce-framework/JUCE.git $juce d6181bde38d858c283c3b7bf699ce6340c050b5d
           Get-Pin https://github.com/jiixyj/libebur128.git $meter 67b33abe1558160ed76ada1322329b0e9e058b02
-          $out=Join-Path $env:RUNNER_TEMP 'vg-standard-desktop'
-          & ./scripts/windows-desktop-cleanroom.ps1 -Source $PWD.Path -Juce $juce -Ebur128 $meter -Scratch $out -Launch
-          if ($LASTEXITCODE) { throw 'cleanroom proof failed' }
-          $desktop=Join-Path $out 'build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.exe'
-          Get-AuthenticodeSignature -LiteralPath $desktop | Select-Object Status | Format-List
-          Write-Host 'Nothing uploaded; current desktop was built and tested on this Windows Server runner only.'
+          $toolchain=@('-G','Visual Studio 17 2022','-A','x64','-DCMAKE_POLICY_VERSION_MINIMUM=3.5','-DCMAKE_POLICY_DEFAULT_CMP0091=NEW','-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded','-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /Brepro /OPT:REF /OPT:ICF','-DCMAKE_SHARED_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /Brepro /OPT:REF /OPT:ICF')
+          $meterBuild=Join-Path $env:RUNNER_TEMP 'vg-meter-build'
+          $meterPrefix=Join-Path $env:RUNNER_TEMP 'vg-meter-install'
+          cmake -S $meter -B $meterBuild @toolchain -DBUILD_SHARED_LIBS=ON -DENABLE_TESTS=OFF
+          Require-Ok 'configure meter'
+          cmake --build $meterBuild --config Release --target ebur128 --parallel 2
+          Require-Ok 'build meter'
+          cmake --install $meterBuild --config Release --prefix $meterPrefix
+          Require-Ok 'install meter to runner scratch'
+          $build=Join-Path $env:RUNNER_TEMP 'vg-desktop-build'
+          cmake -S . -B $build @toolchain -DBUILD_TESTING=OFF -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_VST3=OFF -DVOXGLEAM_ENABLE_DESKTOP_SMOKE=OFF -DVOXGLEAM_ENABLE_VORBIS_BACKING_PREVIEW=OFF -DVOXGLEAM_ENABLE_FLAC_BACKING_PREVIEW=OFF "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          Require-Ok 'configure desktop'
+          cmake --build $build --config Release --target VoxGleamDesktop --parallel 2
+          Require-Ok 'build desktop'
+          $bin=Join-Path $build 'apps/desktop/VoxGleamDesktop_artefacts/Release'
+          Copy-Item -LiteralPath (Join-Path $meterPrefix 'bin/ebur128.dll') -Destination $bin
+          $exe=Join-Path $bin 'VoxGleam.exe'
+          Get-FileHash -Algorithm SHA256 $exe,(Join-Path $bin 'ebur128.dll') | Format-List
+          Get-AuthenticodeSignature -LiteralPath $exe | Select-Object Status | Format-List
+          "VG_EXACT_BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Launch and close the blank Windows desktop (no path, devices, or upload)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $bin=$env:VG_EXACT_BIN
+          $exe=Join-Path $bin 'VoxGleam.exe'
+          if (@(Get-Process -Name 'VoxGleam' -ErrorAction SilentlyContinue).Count -ne 0) { throw 'Unclean runner' }
+          $p=Start-Process -FilePath $exe -WorkingDirectory $bin -PassThru
+          try {
+            $seen=$false
+            for ($i=0; $i -lt 100; $i++) {
+              Start-Sleep -Milliseconds 250
+              $p.Refresh()
+              if ($p.HasExited) { throw "Unexpected exit before blank window: $($p.ExitCode)" }
+              if ($p.MainWindowHandle -ne [IntPtr]::Zero -and $p.MainWindowTitle -match 'VoxGleam' -and $p.Responding) { $seen=$true; break }
+            }
+            if (!$seen) { throw 'No responding app window' }
+            Write-Host 'PASS responding blank VoxGleam Windows desktop window.'
+            Start-Sleep -Milliseconds 1200
+            if (!$p.CloseMainWindow()) { throw 'System close command not accepted' }
+            if (!$p.WaitForExit(10000)) { throw 'Blank workspace did not close in 10 seconds' }
+            if ($p.ExitCode -ne 0) { throw "Non-zero close exit: $($p.ExitCode)" }
+            Write-Host 'PASS closed blank app via the standard Windows close command, exit 0. No artifact uploaded.'
+          } finally {
+            if (!$p.HasExited) { $p.Kill() }
+            $p.Dispose()
+          }
