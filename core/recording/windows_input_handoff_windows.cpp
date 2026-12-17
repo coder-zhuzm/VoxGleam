@@ -1,6 +1,9 @@
 #include "core/recording/windows_input_handoff_windows.hpp"
 #if defined(_WIN32) && defined(VOXGLEAM_ENABLE_WINDOWS_CAPTURE_HANDOFF) && VOXGLEAM_ENABLE_WINDOWS_CAPTURE_HANDOFF
 #include <objidl.h>
+#if defined(VOXGLEAM_ENABLE_WINDOWS_CAPTURE_REVIEW_LOAN) && VOXGLEAM_ENABLE_WINDOWS_CAPTURE_REVIEW_LOAN
+#include "core/recording/windows_capture_format_probe_windows.hpp"
+#endif
 
 namespace voxgleam::recording::windows_input_handoff {
 namespace {
@@ -211,5 +214,128 @@ std::optional<InputForStart> takeForExplicitStart(std::shared_ptr<Broker> broker
         return {};
     }
 }
+#if defined(VOXGLEAM_ENABLE_WINDOWS_CAPTURE_REVIEW_LOAN) && VOXGLEAM_ENABLE_WINDOWS_CAPTURE_REVIEW_LOAN
+namespace {
+namespace f=windows_capture_format;
+[[nodiscard]] bool inMta() noexcept {
+    APTTYPE kind{};
+    APTTYPEQUALIFIER qualifier{};
+    return CoGetApartmentType(&kind,&qualifier)==S_OK && kind==APTTYPE_MTA;
+}
+[[nodiscard]] in::ExactClient resolveOnly(IGlobalInterfaceTable& git,Cookie cookie) noexcept {
+    void* raw{};
+    const auto hr=git.GetInterfaceFromGlobal(static_cast<DWORD>(cookie),__uuidof(IAudioClient),&raw);
+    in::ExactClient exact(static_cast<IAudioClient*>(raw));
+    if (hr!=S_OK) exact.reset();
+    return exact;
+}
+class LoanBinding final : public f::RetainedOwner {
+public:
+    LoanBinding(Broker& b,const ReviewLoan& work,IAudioClient& exact) noexcept
+        :broker_(b),work_(work),client_(exact) {}
+    f::Current inspectBinding() const noexcept override {
+        if (!valid()) return {};
+        const auto& offer=work_.held.sameOffer;
+        return {offer.target.pathForActivation(),offer.nonce,offer.input.catalog,offer.input.incarnation,
+                offer.nonce,work_.view,true,true};
+    }
+    IAudioClient* exactUninitializedClient() const noexcept override {
+        return valid()?&client_:nullptr;
+    }
+private:
+    [[nodiscard]] bool valid() const noexcept {
+        try { return inMta() && broker_.loanCurrent(work_); } catch (...) {return false;}
+    }
+    Broker& broker_;
+    const ReviewLoan& work_;
+    IAudioClient& client_;
+};
+class LoanPolicy final : public PermissionSource {
+public:
+    explicit LoanPolicy(Broker& b) noexcept:broker_(b) {}
+    Evidence read(const Offer& offer) noexcept override {return broker_.permission(offer);}
+private:
+    Broker& broker_;
+};
+[[nodiscard]] std::optional<ReviewFormat> readExact(Broker& broker,const ReviewLoan& work,IAudioClient& local) {
+    LoanBinding binding(broker,work,local);
+    auto reader=f::makeWindowsFormatReader(binding);
+    if (!reader) return {};
+    LoanPolicy privacy(broker);
+    f::Probe probe(*reader,Lease{work.held.sameOffer,work.scopedPermission},privacy,
+                   work.policyRevision,work.held.sameOffer.nonce,true);
+    // No fake grant and no Record call. Probe reads GetMixFormat only from
+    // this already-held apartment-local reference, with before/after checks.
+    const auto result=probe.review({work.gesture,work.view,true});
+    if (result.status!=f::Status::ready || !result.proof) return {};
+    const auto& mix=result.proof->format;
+    return ReviewFormat{mix.rate,mix.channels,mix.channelMask};
+}
+}
+std::optional<FormatReview> reviewExactInputFormat(std::shared_ptr<Broker> broker,Id id,ReviewAction action) noexcept {
+    if (!action.explicitPress || !broker || !actualSystemStore(*broker) || !inMta()) return {};
+    std::optional<ReviewLoan> task;
+    std::optional<ReviewFormat> read;
+    try {
+        task=broker->claimReview(id,action);
+        if (!task) return {};
+        const auto git=table();
+        if (git && broker->loanCurrent(*task)) {
+            auto same=resolveOnly(*git,task->held.exactCookie);
+            if (same) read=readExact(*broker,*task,*same);
+        } // release this MTA's reference before completing the read or revoking
+    } catch(...) {}
+    if (!task) return {};
+    try {return broker->completeReview(*task,read);} catch(...) {return {};}
+}
+std::optional<InputForStart> takeReviewedInputForStart(std::shared_ptr<Broker> broker,Id id,
+                ReviewAction action,Id reviewGesture,std::optional<unsigned> channel) noexcept {
+    if (!action.explicitPress || !broker || !actualSystemStore(*broker) || !inMta()) return {};
+    std::optional<ReviewedStart> start;
+    bool cookieRetired=false,issued=false;
+    try {
+        start=broker->claimReviewedStart(id,action,reviewGesture,channel);
+        if (!start) return {};
+        const auto git=table();
+        auto exact=git && broker->loanCurrent(start->inspect)
+            ? resolveOnly(*git,start->exact.exactCookie) : in::ExactClient{};
+        std::optional<ReviewFormat> finalFormat;
+        if (exact) {
+            // Separate positive Start press. Re-read exactly the same COM
+            // object through its unchanged GIT cookie; no re-activation.
+            try {finalFormat=readExact(*broker,start->inspect,*exact);} catch (...) {}
+        }
+        if (!finalFormat || *finalFormat!=start->expected) exact.reset();
+        cookieRetired=git && git->RevokeInterfaceFromGlobal(static_cast<DWORD>(start->exact.exactCookie))==S_OK;
+        auto grant=broker->completeStart(start->exact,bool(exact),cookieRetired);
+        if (!grant) {
+            exact.reset(); // proof before admitting a new owner/activation
+            (void)broker->rejectedStartReturned(start->exact);
+            return {};
+        }
+        issued=true;
+        const auto& offer=grant->sameOffer;
+        const in::AuthorizedIdentity identity{offer.target.pathForActivation(),offer.nonce,
+            offer.input.catalog,offer.input.incarnation,true,true};
+        auto input=in::adoptAuthorizedClient(std::move(exact),offer.target,identity,*grant->currentAccess);
+        if (!input) {
+            (void)broker->closedIssued(id,raw::Drain::closedAndDrained);
+            return {};
+        }
+        // This remains on the same entered MTA and no audio IO happened.
+        return InputForStart{std::move(broker),std::move(*grant),std::move(input)};
+    } catch(...) {
+        try {
+            if (issued) (void)broker->closedIssued(id,raw::Drain::closedAndDrained);
+            else if (start) {
+                (void)broker->completeStart(start->exact,false,cookieRetired);
+                (void)broker->rejectedStartReturned(start->exact);
+            }
+        } catch(...) {}
+        return {};
+    }
+}
+#endif
+
 }
 #endif
