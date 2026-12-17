@@ -1,5 +1,8 @@
 #include "output.hpp"
 #include "anonymous_listen.hpp"
+#if JUCE_WINDOWS
+#include "analysis_exit_protection.hpp"
+#endif
 #if defined(VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD) && VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD
 #include "startup_guard_entry.hpp"
 #endif
@@ -676,6 +679,18 @@ public:
         copyListen.setName(copyListen.getButtonText());
         copyListen.setTooltip(tr("复制仅含字母 WAV 的目录路径，不启动播放"));
         copyListen.onClick = [this] { locateAudition(); };
+        addAndMakeVisible(disconnectListen);
+        disconnectListen.setName(disconnectListen.getButtonText());
+        disconnectListen.setTooltip(tr("关闭应用的试听输出。不会刷新或切换设备。"));
+        disconnectListen.onClick = [this] {
+            if (interactionsLocked() || !isolatedAnalysisOwner() || !output.opened()) return;
+            const auto position=output.player.position();
+            pendingSeek=clipsReady && position<static_cast<size_t>(clipsReady->length) ? position : 0;
+            output.close(); // Existing app-side close path; no hardware drain claim.
+            devices.setSelectedId(0,dontSendNotification);
+            statusText(tr("试听输出已断开，再播放需重新选设备。"));
+            update();
+        };
 #else
         // File-only Analysis builds have no device picker or in-app playback.
         removeChildComponent(&devices);
@@ -791,6 +806,7 @@ public:
 #if JUCE_WINDOWS
         devices.setBounds(left.removeFromBottom(33).reduced(0, 2));
         copyListen.setBounds(left.removeFromBottom(28).reduced(0, 2));
+        disconnectListen.setBounds(left.removeFromBottom(28).reduced(0, 2));
 #else
         playbackMode.setBounds(left.removeFromBottom(33).reduced(0, 2));
 #endif
@@ -853,10 +869,12 @@ private:
     void completeWorkbenchQuit();
     void answerQuit(const Quit&, int);
     void finishQuit(const Quit&, const String&);
-    bool offlineQuitScope() const {
+    bool isolatedAnalysisOwner() const {
         return !rackVisible && !rackPanel.armEnabled() &&
-               rackPanel.state()==voxgleam::rack::PanelState::disconnected &&
-               !output.opened() && !output.player.isPlaying();
+               rackPanel.state()==voxgleam::rack::PanelState::disconnected;
+    }
+    bool offlineQuitScope() const {
+        return isolatedAnalysisOwner() && !output.opened() && !output.player.isPlaying();
     }
     bool ownsQuit(const Quit& attempt, QuitPhase phase) const {
         return attempt && quitAttempt==attempt && attempt->phase==phase;
@@ -1002,9 +1020,11 @@ private:
         if (output.deviceListStale() && devices.getNumItems() > 0) {
             stopOutput(); devices.clear(dontSendNotification);
             statusText(tr("输出列表已变化。请刷新并手动选择。"));
+            update();
         } else if (output.opened() && output.failed()) {
             stopOutput(); devices.setSelectedId(0, dontSendNotification);
             statusText(tr("输出已断开。请刷新并手动选择设备。"));
+            update();
         }
         auto pos = pendingSeek;
         if (output.opened()) pos = output.player.position();
@@ -1170,6 +1190,7 @@ private:
         if (!output.player.isPlaying() && output.player.position() >= static_cast<size_t>(clipsReady->length))
             output.player.seek(0);
         output.player.setPlaying(!output.player.isPlaying());
+        update();
     }
     using Picked=std::function<void(Workbench&, File)>;
     void launchChooser(String title, File initial, String filter, int flags, bool forProject, Picked picked, bool useNative=true) {
@@ -1362,7 +1383,7 @@ private:
     std::array<TextButton, 4> buttons;
     ComboBox goal, devices, channel;
 #if JUCE_WINDOWS
-    TextButton copyListen{tr("复制试听目录路径")};
+    TextButton copyListen{tr("复制试听目录路径")}, disconnectListen{tr("断开试听输出")};
 #else
     Label playbackMode;
 #endif
@@ -1394,6 +1415,23 @@ private:
 
 void Workbench::requestWorkbenchQuit() {
     if (quitAttempt) return;
+#if JUCE_WINDOWS
+    using analysisOutput::HeldOutputBlocker;
+    if (output.opened() && isolatedAnalysisOwner()) {
+        const auto blocker=analysisOutput::protectHeldOutputQuit({
+            !rackVisible,!rackPanel.armEnabled(),rackPanel.state()==voxgleam::rack::PanelState::disconnected,
+            output.opened(),bool(busy || chooser || projectSwitch),hasOpenDraft(),projectDirty()});
+        switch (blocker) {
+            case HeldOutputBlocker::fileOperation:
+                statusText(tr("文件操作尚未结束，完成或取消后再退出。")); return;
+            case HeldOutputBlocker::openDraft:
+                statusText(tr("请先另存参数或关闭离线建议，再退出。")); return;
+            case HeldOutputBlocker::dirtyProject:
+                statusText(tr("请先保存更改，或断开试听输出后再退出。")); return;
+            case HeldOutputBlocker::none: break;
+        }
+    }
+#endif
     // Non-offline scopes keep the old quit delegation. This does not stop,
     // inspect or synthesize a receipt for a native device, writer or stream.
     if (!offlineQuitScope()) { completeWorkbenchQuit(); return; }
@@ -1484,6 +1522,9 @@ void Workbench::update() {
     play.setEnabled(!locked && ready); loop.setEnabled(!locked && ready);
     refresh.setEnabled(!locked); devices.setEnabled(!locked);
     copyListen.setEnabled(!rackVisible && !locked && ready);
+    const bool canDisconnect=isolatedAnalysisOwner() && output.opened();
+    disconnectListen.setVisible(canDisconnect);
+    disconnectListen.setEnabled(canDisconnect && !locked);
 #else
     play.setEnabled(false); loop.setEnabled(false);
     refresh.setEnabled(!rackVisible && !locked && ready);

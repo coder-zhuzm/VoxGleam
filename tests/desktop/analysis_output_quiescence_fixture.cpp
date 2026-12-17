@@ -2,6 +2,7 @@
 // no audio endpoint API. The private seam is callback-completion only.
 #define VOXGLEAM_ANALYSIS_QUIESCENCE_TEST 1
 #include "apps/desktop/analysis_output_quiescence.hpp"
+#include "apps/desktop/analysis_exit_protection.hpp"
 #include <algorithm>
 #include <array>
 #include <barrier>
@@ -94,7 +95,65 @@ void lateCallbackAfterUiChange() {
     r.acknowledge();
 }
 
+void heldOutputProtectsFilesWithoutGrantingRelease() {
+    using Block=HeldOutputBlocker;
+    constexpr HeldOutputQuit active{true,true,true,true,true,true,true};
+    static_assert(protectHeldOutputQuit(active)==Block::fileOperation);
+    for (unsigned mask=0;mask<128;++mask) {
+        const auto bit=[=](unsigned n) { return (mask&(1U<<n))!=0; };
+        const auto got=protectHeldOutputQuit({bit(0),bit(1),bit(2),bit(3),bit(4),bit(5),bit(6)});
+        const auto want=(mask&15)!=15 ? Block::none : bit(4) ? Block::fileOperation :
+            bit(5) ? Block::openDraft : bit(6) ? Block::dirtyProject : Block::none;
+        check(got==want,"all file work and held-Analysis ownership combinations");
+    }
+
+    // Exercise the shipping player (no observer) with actual sample blocks.
+    // The simulated application ownership is deliberately independent.
+    voxgleam::playback::AlignedPlayer player;
+    const std::array<float,4> audio{.1f,.2f,.3f,.4f};
+    const voxgleam::playback::Clip clip{audio.data(),audio.size()};
+    check(player.prepare(&clip,1,48000),"default transport ready");
+    std::array<float,4> samples{};
+    float* output=samples.data();
+    const HeldOutputQuit dirty{true,true,true,true,false,false,true};
+    const auto protect=[&](const char* phase) {
+        check(protectHeldOutputQuit(dirty)==Block::dirtyProject,phase);
+    };
+    player.setPlaying(true);
+    player.render(&output,1,1);
+    check(player.isPlaying() && samples[0]==audio[0],"playing emits audio");
+    protect("still protect dirty project while playing");
+
+    player.setPlaying(false);
+    protect("pause command is not endpoint release");
+    player.render(&output,1,samples.size());
+    check(!player.isPlaying() && std::all_of(samples.begin(),samples.end(),[](float f){ return f==0.f; }),
+          "confirm synthetic app generated a fully silent block");
+    protect("even a full zero app buffer is not endpoint release");
+
+    check(player.seek(0),"simulate explicit rewind");
+    player.render(&output,1,samples.size());
+    check(!player.isPlaying() && player.position()==0,"rewind applied");
+    protect("rewind is not endpoint release");
+
+    player.setPlaying(true);
+    player.render(&output,1,samples.size());
+    check(!player.isPlaying() && player.position()==audio.size() && samples.back()==audio.back(),
+          "EOF is visible during the same nonzero buffer");
+    protect("natural end is not endpoint release");
+
+    auto afterIndependentDisconnection=dirty;
+    afterIndependentDisconnection.ownsAnalysisOutput=false;
+    check(protectHeldOutputQuit(afterIndependentDisconnection)==Block::none,
+        "no owned route: leave the independent offline quit guard in charge");
+    auto afterExplicitSave=dirty;
+    afterExplicitSave.dirtyProject=false;
+    check(protectHeldOutputQuit(afterExplicitSave)==Block::none,
+        "clean work: no new blocker; keep legacy delegation without promising device drain");
+}
+
 int main() {
+    heldOutputProtectsFilesWithoutGrantingRelease();
     Rig x;
     check(validCallbackMetadata(x.output.data(),0,2,4),"valid unsigned dimensions before any pointer access");
     check(!validCallbackMetadata(nullptr,0,2,4) &&
@@ -188,5 +247,6 @@ int main() {
     check(!x.observer.receipt(),"stop on already ended unqualified audio still cannot fabricate positive pause");
     x.observer.retire();
     check(!x.observer.receipt(),"retired route cannot be reused");
+    std::puts("PASS Analysis-only held output quit protection: file ownership, pause, rewind, EOF, no simulated release");
     std::puts("PASS actual Analysis owner adapter and in-memory player: positive whole-block receipt; reject EOF, a late threaded store after UI change, resume, stale lease, fault, malformed blocks and unknown ownership");
 }
