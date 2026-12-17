@@ -41,15 +41,19 @@ template<class Transport>
         if(stop.stop_requested()) return {Outcome::cancelled};
         if(io.now()>=limit) return {Outcome::deadline};
         const auto size=header.size()+immutable.size();
+        bool progressed=false;
         if(!inputClosed) {
             if(sent==size) {
                 if(!io.closeInput()) return {Outcome::transport};
-                inputClosed=true;
+                inputClosed=progressed=true;
             } else {
                 const auto src=sent<header.size() ? std::span<const std::uint8_t>(header).subspan(sent)
                                                   : immutable.subspan(sent-header.size());
                 const auto x=io.write(src);
-                if(x.flow==Flow::progress && x.count>0 && x.count<=src.size()) sent+=x.count;
+                if(x.flow==Flow::progress && x.count>0 && x.count<=src.size()) {
+                    sent+=x.count;
+                    progressed=true;
+                }
                 else if(x.flow!=Flow::pending || x.count) return {Outcome::transport};
             }
         }
@@ -58,15 +62,16 @@ template<class Transport>
             auto dst=full?std::span<std::uint8_t>(&extra,1):std::span<std::uint8_t>(reply).subspan(received);
             const auto x=io.read(dst);
             if(x.flow==Flow::eof && !x.count) {
-                eof=true;
+                eof=progressed=true;
                 if(!full) return {Outcome::badReply};
             } else if(x.flow==Flow::progress && x.count>0 && x.count<=dst.size()) {
                 if(full) return {Outcome::badReply};
                 received+=x.count;
+                progressed=true;
             } else if(x.flow!=Flow::pending || x.count) return {Outcome::transport};
         }
         if(!exited) switch(io.observe()) {
-            case Child::successReaped: owner.retired=exited=true; break;
+            case Child::successReaped: owner.retired=exited=progressed=true; break;
             case Child::noOwnership:
             case Child::failureReaped: owner.retired=true; return {Outcome::child};
             case Child::unknown: return {Outcome::child};
@@ -79,6 +84,8 @@ template<class Transport>
             if(io.now()>=limit) return {Outcome::deadline};
             return wave?Result{Outcome::ok,wave}:Result{Outcome::badReply};
         }
+        // Keep the top-of-loop cancellation/deadline check even during progress.
+        if(progressed) continue;
         using namespace std::chrono_literals;
         io.waitUntil(std::min(limit,io.now()+2ms),stop);
     }
