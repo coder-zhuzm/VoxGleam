@@ -1,0 +1,79 @@
+name: D5 staged file identity native proof
+on:
+  push:
+    branches: [loop-native-d5-worker-6c6c080]
+permissions:
+  contents: read
+concurrency:
+  group: voxgleam-d5-staged-file-identity-native
+  cancel-in-progress: false
+jobs:
+  mac:
+    if: github.repository == 'coder-zhuzm/VoxGleam' && !github.event.forced
+    runs-on: xcode-27
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exercise the three inert file-check fixtures on Apple Silicon
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 && "$(sw_vers -productVersion)" == 27.* ]]
+          git rev-parse HEAD
+          for fixture in file_identity install_manifest worker_identity; do
+            echo "=== $fixture (synthetic) ==="
+            clang++ -arch arm64 -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror \
+              -I. "tests/rack/vst3_${fixture}_test.cpp" -o "$RUNNER_TEMP/vg-$fixture"
+            [[ "$(lipo -archs "$RUNNER_TEMP/vg-$fixture")" == arm64 ]]
+            "$RUNNER_TEMP/vg-$fixture"
+          done
+  windows:
+    if: github.repository == 'coder-zhuzm/VoxGleam' && !github.event.forced
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exercise the three inert file-check fixtures on Windows x64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function RunChecked($name, [string[]]$argsList) {
+            & $name @argsList
+            if ($LASTEXITCODE -ne 0) { throw "$name failed: $LASTEXITCODE" }
+          }
+          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
+            throw 'Expected a native Windows x64 runner'
+          }
+          RunChecked git @('rev-parse','HEAD')
+          $project = Join-Path $env:RUNNER_TEMP 'vox-staged-id-project'
+          $build = Join-Path $env:RUNNER_TEMP 'vox-staged-id-build'
+          New-Item -ItemType Directory -Path $project | Out-Null
+          @'
+          cmake_minimum_required(VERSION 3.20)
+          project(VoxGleamNativeStagedIdentity LANGUAGES CXX)
+          foreach(fixture file_identity install_manifest worker_identity)
+            add_executable(vg-${fixture} "${VG_REPO}/tests/rack/vst3_${fixture}_test.cpp")
+            target_include_directories(vg-${fixture} PRIVATE "${VG_REPO}")
+            target_compile_features(vg-${fixture} PRIVATE cxx_std_20)
+            target_compile_definitions(vg-${fixture} PRIVATE _WIN32_WINNT=0x0A00)
+            target_compile_options(vg-${fixture} PRIVATE /W4 /WX /utf-8)
+          endforeach()
+          '@ | Set-Content -LiteralPath (Join-Path $project 'CMakeLists.txt') -Encoding ascii
+          $repository = $env:GITHUB_WORKSPACE.Replace('\','/')
+          RunChecked cmake @('-S',$project,'-B',$build,'-G','Visual Studio 17 2022','-A','x64',"-DVG_REPO=$repository")
+          RunChecked cmake @('--build',$build,'--config','Release','--target','vg-file_identity','vg-install_manifest','vg-worker_identity')
+          foreach ($fixture in @('file_identity','install_manifest','worker_identity')) {
+            Write-Output "=== $fixture (synthetic) ==="
+            RunChecked (Join-Path $build "Release/vg-$fixture.exe") @()
+          }
+          $real = Join-Path $env:RUNNER_TEMP 'vox-file-id-real'
+          $bundle = Join-Path $real 'VoxGleam.vst3/Contents/x86_64-win'
+          [System.IO.Directory]::CreateDirectory($bundle) | Out-Null
+          [System.IO.File]::WriteAllBytes((Join-Path $bundle 'VoxGleam.vst3'), [byte[]](97,98,99))
+          $junction = Join-Path $env:RUNNER_TEMP 'vox-file-id-junction'
+          New-Item -ItemType Junction -Path $junction -Target $real | Out-Null
+          RunChecked (Join-Path $build 'Release/vg-file_identity.exe') @('--junction',$junction,$real)
