@@ -1,0 +1,42 @@
+name: Verify Windows reviewed bridge and retained client mix lock
+on:
+  push:
+    branches: ["ops-review/windows-reviewed-bridge-mix-lock-20261217"]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test same-client mix check with stack fake IAudioClient
+        run: |
+          cmake -S tests/recording/windows_input_reviewed_mix_msvc -B build-mix -A x64
+          cmake --build build-mix --config Release --parallel 3
+          ctest --test-dir build-mix -C Release --output-on-failure
+      - name: Test reviewed and legacy workflow with synthetic PCM and no real API
+        shell: pwsh
+        run: |
+          New-Item -Path .ci-vg-bridge -ItemType Directory | Out-Null
+          @'
+          cmake_minimum_required(VERSION 3.22)
+          project(vg_win_reviewed_and_legacy_bridges LANGUAGES CXX)
+          include(CTest)
+          find_package(Threads REQUIRED)
+          add_executable(vg_review_bridge "../tests/windows_capture_bridge/review_bridge.cpp")
+          add_executable(vg_legacy_bridge "../tests/windows_capture_bridge/bridge.cpp")
+          foreach(vg IN ITEMS vg_review_bridge vg_legacy_bridge)
+            target_include_directories(${vg} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_features(${vg} PRIVATE cxx_std_20)
+            target_compile_options(${vg} PRIVATE /utf-8 /W4 /permissive-)
+            target_link_libraries(${vg} PRIVATE Threads::Threads)
+            add_test(NAME ${vg} COMMAND ${vg})
+            set_tests_properties(${vg} PROPERTIES TIMEOUT 20)
+          endforeach()
+          '@ | Set-Content -Path .ci-vg-bridge/CMakeLists.txt -Encoding ascii
+          cmake -S .ci-vg-bridge -B build-bridge -A x64
+          cmake --build build-bridge --config Release --parallel 3
+          ctest --test-dir build-bridge -C Release --output-on-failure
