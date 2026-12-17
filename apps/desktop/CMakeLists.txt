@@ -47,8 +47,10 @@ if(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP)
     "${PROJECT_SOURCE_DIR}/core/recording/mac_capture_bridge.mm")
   set_target_properties(VoxGleamDesktop PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED YES)
   target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP=1 VOXGLEAM_BUILD_MAC_RAW_INPUT=1)
-  target_compile_options(VoxGleamDesktop PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>
-    $<$<COMPILE_LANGUAGE:OBJCXX>:-fblocks>)
+  set_property(SOURCE
+    "${PROJECT_SOURCE_DIR}/core/recording/mac_raw_input.mm"
+    "${PROJECT_SOURCE_DIR}/core/recording/mac_capture_bridge.mm"
+    APPEND PROPERTY COMPILE_OPTIONS -fobjc-arc -fblocks)
   find_library(VOX_CAPTURE_AUDIO_UNIT AudioUnit REQUIRED)
   find_library(VOX_CAPTURE_AUDIO_TOOLBOX AudioToolbox REQUIRED)
   find_library(VOX_CAPTURE_FOUNDATION Foundation REQUIRED)
