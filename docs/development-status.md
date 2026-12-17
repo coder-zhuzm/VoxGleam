@@ -218,3 +218,9 @@
 - [输入专用录音所有者](acceptance/D6-input-only-recording.md)无需任意输出或耳返即可把单个已选通道写为 mono PCM24；用合成信号实际写盘并逐样本比对。授权、设备、时间戳、回执失效都要拒绝发布。在未接平台入口与用户许可前，不表示普通客户端可从内建麦克风开始录音。
 - [本地只读建议工具](verification/D7-suggestion-review-cli.md)可比较显式传入的已保存草稿与下一份建议。只读输入文件流，报告明确不绑定当前工程、不应用、不启动模型、不自动加载任何工程。
 - 合批 Linux CTest **57/57**、浏览器逻辑 **9/9**；[Mac 27.0.1 Apple Silicon](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49971205329/job/154029632960)两项可选开关原生编译链接，[Windows x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49971205329/job/154029632673)方向选择器原生编译链接；各自 **2/2** 合成录音与 **32** 项离线建议 CLI 测试通过。Mac 监听输出在 Linux 以惰性 Workbench 和合成缓冲检验关闭、失败和迟到回调。未打开或录制麦克风、扬声器真机，未更新先前验收包或构建命令。
+
+## 2026-12-17 · 单麦录音的平台 SDK 接缝（未连接工作台）
+
+- [Mac](acceptance/D6-mac-capture-only-adapter.md)新增独立 AUHAL 输入适配。规定输出总线关闭，只接受用户明确选择且系统权限已确认的输入；以原生 SDK 编译链接，并在合成层验证帧格式、时标和拒绝过期输入。未打开真实麦克风，未接入客户端。
+- [Windows 原始数据接缝](acceptance/D6-windows-raw-adapter.md)从所选输入的合成数据写原始单声道 PCM24，另有[独立显式授权候选](acceptance/D6-windows-explicit-mic-activation.md)。后者只接收系统提供的设备接口路径，不借用旧目录的端点 ID 或名称；还缺该接口选择器和真机权限/录音接入。原生验证仅使用模拟授权回执和封包，没有激活实际麦克风。
+- [原生验证](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49972024556)在 Apple Silicon 上编译并链接独立 Objective-C++ SDK 目标，合成 **1/1**；Windows MSVC 链接两个独立端点/授权目标并各 **1/1**。前一次 Mac 缺少本项目 DSP 头路径，补全后按原用例重跑。普通桌面构建不会开启这两条捕获适配，尚未验证实录、权限弹窗或堵截用户真机掉线；试装包未更换。
