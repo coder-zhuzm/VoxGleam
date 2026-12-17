@@ -12,6 +12,41 @@ struct Selected {
     raw::Choice input;
     std::string uid; // opaque exact string from the corresponding catalog object
 };
+// HAL may not expose a device-wide input data-source control (e.g. a
+// single USB interface). A known source with ID zero is not absence.
+struct InputDataSource {
+    bool known{};
+    std::uint32_t code{};
+    friend bool operator==(const InputDataSource&,const InputDataSource&)=default;
+};
+
+// One per native registration. A delivered source-change notification is
+// sticky even if a later HAL snapshot reports the original source again.
+// No owner thread, AU, allocation, lock or property read in the listener.
+class InputSourceWatch final {
+public:
+    void changed(raw::Take& take,raw::Id epoch) noexcept {
+        const auto prior=events_.fetch_add(1,std::memory_order_acq_rel);
+        if (!(prior&closed)) take.revoke(epoch);
+        events_.fetch_sub(1,std::memory_order_release);
+    }
+    void recheck(raw::Take& take,raw::Id epoch,InputDataSource expected,
+                 std::optional<InputDataSource> read) noexcept {
+        if (!read || *read!=expected) take.revoke(epoch);
+    }
+    // Only after HAL removal succeeds. If a callback is still in flight,
+    // no success receipt is possible, and the owner must retry draining.
+    [[nodiscard]] bool drain() noexcept {
+        events_.fetch_or(closed,std::memory_order_acq_rel);
+        return events_.load(std::memory_order_acquire)==closed;
+    }
+private:
+    static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
+    static constexpr std::uint32_t closed=std::uint32_t{1}<<31;
+    std::atomic<std::uint32_t> events_{}; // high bit closes admission; low bits count live calls
+
+};
+
 // Descriptor-only callback intake; it never creates/opens a Core Audio unit.
 struct Lane {
     const void* data{};

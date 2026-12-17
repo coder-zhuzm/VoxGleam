@@ -77,7 +77,49 @@ int main() try {
               "stop must have been sealed");
         take.revoke(l); // exact pending native lease's permission/device invalidation
     },rec::TakeStatus::cancelled);
-    std::cout<<"PASS Mac capture packet boundary: native-shape checks, precise time, 48k mono PCM24, stale lease and revoked sealed take\n";
+    constexpr mac::InputDataSource builtIn{true,0}, jack{true,3}, absent{};
+    static_assert(builtIn!=absent && jack!=builtIn);
+    const auto seal=[&](raw::Id lease) {
+        check(mac::deliver(take,lease,input,b,3,frame,true)==raw::Feed::queued &&
+              take.stop(lease) &&
+              mac::deliver(take,lease,input,b,3,frame+3,true)==raw::Feed::stopBoundary,
+              "seed sealed source-change test");
+    };
+    mac::InputSourceWatch old;
+    abort([&](raw::Id l) {
+        seal(l);
+        old.changed(take,l); // same UID and shape; source changed and changed back before a poll
+        old.recheck(take,l,builtIn,builtIn);
+        check(old.drain(),"drain after event");
+    },rec::TakeStatus::cancelled);
+    abort([&](raw::Id l) {
+        mac::InputSourceWatch source;
+        seal(l);
+        source.recheck(take,l,builtIn,jack);
+        check(source.drain(),"drain after changed final selection");
+    },rec::TakeStatus::cancelled);
+    abort([&](raw::Id l) {
+        mac::InputSourceWatch source;
+        seal(l);
+        source.recheck(take,l,builtIn,std::nullopt);
+        check(source.drain(),"drain after unreadable control");
+    },rec::TakeStatus::cancelled);
+    abort([&](raw::Id l) {
+        mac::InputSourceWatch source;
+        seal(l);
+        source.recheck(take,l,absent,jack);
+    },rec::TakeStatus::cancelled);
+    const auto unchanged=open("unchanged");
+    seal(unchanged);
+    old.changed(take,unchanged); // retired listener cannot touch a newer registration
+    mac::InputSourceWatch optional;
+    optional.recheck(take,unchanged,absent,absent);
+    check(optional.drain(),"no device-wide source property");
+    const auto valid=take.close(unchanged,raw::Drain::closedAndDrained);
+    check(valid && valid->writer.status==rec::TakeStatus::published,
+          "no source change or eligible optional property must not block save");
+    std::cout<<"PASS Mac input: shape, PCM24, sticky change-and-return, mismatched/unreadable source, "
+               "new control, retired event and absence compatibility\n";
     return 0;
 } catch(const std::exception& e) {
     std::cerr<<e.what()<<'\n';

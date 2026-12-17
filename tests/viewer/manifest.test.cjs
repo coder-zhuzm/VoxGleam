@@ -67,22 +67,30 @@ function deferred() {
 function harness() {
   // Run the production script's selection, playback-binding and reveal code;
   // the real file URL / Blob path is covered by the browser smoke script.
+  const draftMedia=[];
   class Control {
-    constructor(){ this.handlers={}; this.children=[]; this.paused=true; this.currentTime=0; this.src=""; }
+    constructor(){ this.handlers={}; this.children=[]; this.paused=true; this.currentTime=0; this.src=""; this.currentSrc=""; this.duration=8/48000; this.readyState=0; this.volume=1; this.muted=false; this.playbackRate=1; }
     addEventListener(event,fn){ assert.equal(this.handlers[event],undefined); this.handlers[event]=fn; }
     removeEventListener(event,fn){ if(this.handlers[event]===fn) delete this.handlers[event]; }
     replaceChildren(...children){ this.children=children; }
     append(child){ this.children.push(child); }
     get firstElementChild(){ return this.children[0]; }
     setAttribute(){}
-    removeAttribute(key){ if(key==="src") this.src=""; }
+    removeAttribute(key){ if(key==="src"){ this.src=""; this.currentSrc=""; this.readyState=0; } }
+    replaceWith(next){ assert.equal(c.audio,this); c.audio=next; }
+    play(){ this.paused=false; return Promise.resolve(); }
+    ready(){ this.currentSrc=this.src; this.readyState=1; this.handlers.loadedmetadata?.(); }
     pause(){ this.paused=true; }
     load(){}
     click(){ return this.handlers.click(); }
   }
   const c=Object.fromEntries("pick status audio session tracks result reveal noPreference".split(" ").map(k=>[k,new Control()]));
   const active=new Set(), window=new Control();
-  const context={document:{getElementById:id=>c[id],createElement:()=>new Control()},window,
+  const context={document:{getElementById:id=>c[id],createElement:kind=>{
+      const el=new Control();
+      if(kind==="audio") draftMedia.push(el);
+      return el;
+    }},window,
     URL:{createObjectURL:f=>{ const url="blob:"+f.source+"/"+f.name; active.add(url); return url; },
          revokeObjectURL:url=>active.delete(url)}};
   vm.runInNewContext(fs.readFileSync(require.resolve("../../apps/audition/viewer.js"),"utf8"),context);
@@ -91,7 +99,7 @@ function harness() {
     c.pick.files=[json("levels.json",levels),json("reveal.json",key),...files];
     return c.pick.handlers.change();
   };
-  return {c,active,select,window};
+  return {c,active,select,window,draftMedia};
 }
 const pendingEventLoop=()=>new Promise(resolve=>setImmediate(resolve));
 
@@ -137,39 +145,95 @@ test("leaving during a pending read invalidates the entire selection",async()=>{
   assert.equal(c.session.hidden,true);
   assert.equal(c.status.textContent,"等待文件。");
 });
-test("reveals only on explicit action after the validated selection",async()=>{
-  const {c,select}=harness();
+test("reveals only the committed lane, and only on explicit action",async()=>{
+  const {c,select,draftMedia}=harness();
   await select(fixture(),fixture({name:"B.wav"}));
   assert.equal(c.result.children.length,0);
+  assert.equal(c.noPreference.disabled,true);
+  await c.noPreference.click(); // stale UI action cannot reveal during load
+  assert.equal(c.result.children.length,0);
+  draftMedia[0].ready();
   await c.noPreference.click();
   assert.equal(c.result.children[0].textContent,"你记录的偏好：无");
   assert.equal(c.reveal.disabled,true);
 });
-test("switching owns just one metadata wait; a stale playback rejection is ignored",async()=>{
-  const {c,select}=harness();
+test("pending lane retains original transport, stale callbacks do not steal it",async()=>{
+  const {c,select,draftMedia}=harness();
   await select(fixture(),fixture({name:"B.wav"}));
   const [a,b]=c.tracks.children;
-  const oldMetadata=c.audio.handlers.loadedmetadata;
+  const first=draftMedia[0];
+  first.ready();
+  first.currentTime=.00008;
+  first.paused=false;
+  first.volume=.75; first.muted=true; first.playbackRate=1.25;
   b.click();
-  const bMetadata=c.audio.handlers.loadedmetadata;
-  assert.notEqual(bMetadata,oldMetadata);
+  const oldB=draftMedia[1];
+  assert.equal(c.audio,first);
+  assert.equal(c.audio.paused,false);
+  assert.equal(c.reveal.disabled,true);
   b.click();
-  assert.equal(c.audio.handlers.loadedmetadata,bMetadata,"same track keeps its pending wait");
-  bMetadata();
-  assert.equal(c.audio.handlers.loadedmetadata,bMetadata,"an unrelated notification is ignored");
-  let rejectPlay;
-  c.audio.play=()=>new Promise((_,reject)=>{ rejectPlay=reject; });
-  c.audio.paused=false;
+  assert.deepEqual(draftMedia,[first,oldB],"same track keeps the pending wait");
+  const stale=oldB.handlers.loadedmetadata, staleError=oldB.handlers.error;
+  a.click(); // return to current lane, no source change
+  assert.equal(oldB.src,"");
+  stale(); staleError();
+  assert.equal(c.audio,first);
+  b.click();
+  const next=draftMedia[2];
+  next.ready();
+  assert.equal(c.audio,next);
+  assert.equal(c.audio.currentTime,.00008);
+  assert.equal(c.audio.paused,false);
+  assert.equal(c.audio.volume,.75);
+  assert.equal(c.audio.muted,true);
+  assert.equal(c.audio.playbackRate,1.25);
+  assert.equal(first.src,"");
+  assert.equal(first.paused,true);
+  assert.equal(c.reveal.disabled,false);
   a.click();
-  c.audio.currentSrc=c.audio.src;
-  c.audio.readyState=1;
-  c.audio.handlers.loadedmetadata();
-  assert.equal(c.audio.handlers.loadedmetadata,undefined);
-  const oldStatus=c.status.textContent;
+  c.audio.pause(); // current transport changes while next lane loads
+  c.audio.currentTime=0;
+  draftMedia[3].ready();
+  assert.equal(c.audio.currentTime,0);
+  assert.equal(c.audio.paused,true);
+});
+test("latest media error clears old track and revokes every session URL",async()=>{
+  const {c,active,select,draftMedia}=harness();
+  await select(fixture(),fixture({name:"B.wav"}));
+  draftMedia[0].ready();
+  c.audio.paused=false;
+  c.tracks.children[1].click();
+  const invalid=draftMedia[1];
+  invalid.duration=2;
+  invalid.ready();
+  assert.equal(active.size,0);
+  assert.equal(invalid.src,"");
+  assert.equal(c.audio.src,"");
+  assert.equal(c.audio.paused,true);
+  assert.equal(c.tracks.children.length,0);
+  assert.equal(c.session.hidden,true);
+  assert.equal(c.reveal.disabled,true);
+  assert.match(c.status.textContent,/B\.wav/);
+});
+test("stale playback rejection and pagehide never affect a later session",async()=>{
+  const {c,active,select,draftMedia,window}=harness();
+  await select(fixture(),fixture({name:"B.wav"}));
+  draftMedia[0].ready(); c.audio.paused=false;
+  const [a,b]=c.tracks.children;
   b.click();
+  const next=draftMedia[1];
+  let rejectPlay;
+  next.play=()=>{ next.paused=false; return new Promise((_,reject)=>{rejectPlay=reject;}); };
+  next.ready();
+  a.click();
+  const oldStatus=c.status.textContent;
+  const stale=draftMedia[2].handlers.loadedmetadata;
   rejectPlay(new Error("older track play aborted"));
   await pendingEventLoop();
   assert.equal(c.status.textContent,oldStatus);
-  await select(fixture(),fixture({name:"B.wav",trim:1}));
-  assert.equal(c.audio.handlers.loadedmetadata,undefined);
+  window.handlers.pagehide();
+  assert.equal(active.size,0);
+  assert.equal(draftMedia[2].src,"");
+  stale();
+  assert.equal(c.session.hidden,true);
 });

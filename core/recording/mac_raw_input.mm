@@ -37,6 +37,13 @@ bool property(AudioObjectID object,AudioObjectPropertyAddress p,T& value) noexce
     UInt32 n=sizeof(T);
     return AudioObjectGetPropertyData(object,&p,0,nullptr,&n,&value)==noErr && n==sizeof(T);
 }
+constexpr auto inputSourceAddress=addr(kAudioDevicePropertyDataSource,inputScope);
+std::optional<InputDataSource> readInputSource(AudioDeviceID device) noexcept {
+    if (!AudioObjectHasProperty(device,&inputSourceAddress)) return InputDataSource{};
+    UInt32 code{};
+    if (!property(device,inputSourceAddress,code)) return {};
+    return InputDataSource{true,code};
+}
 template<class T>
 bool unitProperty(AudioUnit unit,AudioUnitPropertyID prop,AudioUnitScope scope,
                   AudioUnitElement element,T& value) noexcept {
@@ -62,6 +69,7 @@ struct Facts {
     AudioStreamID stream{};
     Format format;
     UInt32 period{}, transport{};
+    InputDataSource source;
     friend bool operator==(const Facts&,const Facts&)=default;
     explicit operator bool() const noexcept {return stream!=kAudioObjectUnknown;}
 };
@@ -117,6 +125,9 @@ Facts inspect(const Selected& wanted) noexcept {
        nominal!=input.rate || a.mSampleRate!=nominal || a.mChannelsPerFrame!=input.channels ||
        a.mFormatID!=kAudioFormatLinearPCM || a.mFramesPerPacket!=1 ||
        !a.mBytesPerFrame || !a.mBitsPerChannel) return {};
+    const auto source=readInputSource(device);
+    if (!source || !exactUid(device,wanted.uid)) return {};
+    result.source=*source;
     return result;
 }
 struct Callback {
@@ -127,6 +138,7 @@ struct Callback {
     raw::Id epoch{};
     AudioUnit unit{};
     voxgleam::rack::core_audio::HalCallbackGate gate;
+    InputSourceWatch inputSource;
     std::atomic<std::uint64_t> callbacks{};
     std::array<std::array<float,StemTake::maxFrames>,32> storage;
     List data{};
@@ -190,7 +202,8 @@ struct Recorder::Native {
     unsigned count{};
     bool initialized{}, startAttempted{};
     dispatch_queue_t events{};
-    AudioObjectPropertyListenerBlock listener{};
+    AudioObjectPropertyListenerBlock listener{},sourceListener{};
+    bool sourceRegistered{};
     std::optional<raw::Finished> finished;
     Clock::time_point progress{};
     std::uint64_t seen{};
@@ -210,9 +223,26 @@ struct Recorder::Native {
              captureBus,client) && copy(client)==Format{double(shape.rate),kAudioFormatLinearPCM,
                                                         planarFlags,4,1,4,shape.channels,32};
     }
+    bool watchInputSource(AudioDeviceID device) noexcept {
+        if (!wanted.source.known) return true;
+        const auto target=cb;
+        sourceListener=^(UInt32,const AudioObjectPropertyAddress*) {
+            target->inputSource.changed(target->take,target->epoch);
+        };
+        // HAL directly calls the block when its dispatch queue is null.
+        // The callback only atomically revokes this registration's take.
+        if (AudioObjectAddPropertyListenerBlock(device,&inputSourceAddress,nullptr,sourceListener)!=noErr) {
+            sourceListener=nullptr;
+            return false;
+        }
+        sourceRegistered=true;
+        return true;
+    }
     bool configure() noexcept {
         auto& s=*cb;
         const auto d=static_cast<AudioDeviceID>(s.selected.input.input);
+        if (!watchInputSource(d) || inspect(s.selected)!=wanted ||
+            s.take.phase(s.epoch)!=raw::Phase::opening) return false;
         const AudioComponentDescription desc{kAudioUnitType_Output,kAudioUnitSubType_HALOutput,
                                              kAudioUnitManufacturer_Apple,0,0};
         const auto component=AudioComponentFindNext(nullptr,&desc);
@@ -281,11 +311,22 @@ struct Recorder::Native {
         }
         if(events) dispatch_sync(events,^{});
         if(!s.gate.drained()) return uncertain();
-        // Do not allow an already sealed take to ignore unplug, format,
-        // identity or permission changes during the shutdown window.
+
+        // Keep the input-source listener live through AU stop/disposal and
+        // the regular HAL event queue drain. Recheck both sides of removing
+        // it. Listener errors or an entered callback keep this exact lease
+        // quarantined and prevent an already sealed take from publishing.
+        const auto d=static_cast<AudioDeviceID>(s.selected.input.input);
+        s.inputSource.recheck(s.take,s.epoch,wanted.source,readInputSource(d));
+        if(sourceRegistered) {
+            if(AudioObjectRemovePropertyListenerBlock(d,&inputSourceAddress,nullptr,sourceListener)!=noErr)
+                return uncertain();
+            sourceRegistered=false;
+        }
+        if(!s.inputSource.drain()) return uncertain();
         if(inspect(s.selected)!=wanted) s.take.revoke(s.epoch);
         finished=s.take.close(s.epoch,raw::Drain::closedAndDrained);
-        listener=nullptr; events=nullptr; count=0;
+        listener=nullptr; sourceListener=nullptr; events=nullptr; count=0;
         cb.reset();
         slot.store(false,std::memory_order_release);
         return true;
@@ -322,7 +363,9 @@ Recorder::Start Recorder::start(const Selected& selected,const std::filesystem::
         return fail(Start::failedOrQuarantined);
     n.startAttempted=true;
     n.progress=Clock::now();
-    if(AudioOutputUnitStart(ctx->unit)!=noErr) return fail(Start::failedOrQuarantined);
+    if(AudioOutputUnitStart(ctx->unit)!=noErr || inspect(selected)!=facts ||
+       ctx->take.phase(ctx->epoch)!=raw::Phase::capturing)
+        return fail(Start::failedOrQuarantined);
     return Start::started;
 } catch(...) {
     cancel();

@@ -62,22 +62,99 @@ function validateReveal(levels,key) {
 if (typeof module!=="undefined" && module.exports) module.exports = {validateLevels,validateTrackWav,validateReveal};
 if (typeof document!=="undefined") {
   const byId = id=>document.getElementById(id);
-  const pick=byId("pick"), status=byId("status"), audio=byId("audio"), pane=byId("session");
+  const pick=byId("pick"), status=byId("status"), pane=byId("session");
+  let audio=byId("audio");
   const buttons=byId("tracks"), result=byId("result"), reveal=byId("reveal"), noPreference=byId("noPreference");
   let generation=0, switchId=0, urls=[], selected=null, levels, revealFile, revealed=false;
-  let metadataReady=null;
-  const clearMetadataWait=()=>{
-    if(metadataReady) audio.removeEventListener("loadedmetadata",metadataReady);
-    metadataReady=null;
+  let pending=null;
+  const unload=media=>{
+    media.pause();
+    media.removeAttribute("src");
+    media.load();
+  };
+  const detach=request=>{
+    request.media.removeEventListener("loadedmetadata",request.ready);
+    request.media.removeEventListener("error",request.failed);
+    pending=null;
+  };
+  const cancelSwitch=()=>{
+    if (!pending) return;
+    const request=pending;
+    detach(request);
+    unload(request.media);
   };
   const reset=()=> {
     switchId++; selected=null; levels=null; revealFile=null; revealed=false; pane.hidden=true; buttons.replaceChildren(); result.replaceChildren();
-    clearMetadataWait();
-    audio.pause(); audio.removeAttribute("src"); audio.load();
+    cancelSwitch();
+    audio.removeEventListener("error",activeError);
+    unload(audio);
     for(const url of urls) URL.revokeObjectURL(url);
     urls=[];
     reveal.disabled=true; noPreference.disabled=true;
   };
+  function rejectLane(label) {
+    ++generation;
+    reset();
+    status.textContent="无法播放试听 WAV："+label+"。请重新选择同一输出目录的文件。";
+  }
+  function activeError(event) {
+    if (event.currentTarget===audio && selected!==null && audio.error) rejectLane(selected+".wav");
+  }
+  function showSelection(button, row) {
+    selected=row.label;
+    for(const item of buttons.children) item.setAttribute("aria-pressed",String(item===button));
+    reveal.disabled=revealed||levels.tracks.length<2;
+    noPreference.disabled=revealed||levels.tracks.length<2;
+  }
+  function switchLane(run,url,button,row) {
+    if (run!==generation || pending?.url===url) return;
+    const seq=++switchId;
+    cancelSwitch();
+    if (audio.currentSrc===url && audio.readyState>=1) return showSelection(button,row);
+    reveal.disabled=true;
+    noPreference.disabled=true;
+
+    // Don't reset the audible player's src: loading another Blob can pause
+    // it and reset its cursor before another click, losing transport intent.
+    // Keep its native controls live while the *latest* candidate opens.
+    const media=document.createElement("audio");
+    media.preload="metadata";
+    media.controls=true;
+    const request={media,url,ready,failed};
+    function failed() {
+      if (run===generation && pending===request) rejectLane(row.file);
+    }
+    function ready() {
+      if (run!==generation || pending!==request || media.currentSrc!==url || media.readyState<1) return;
+      const expected=levels.sampleCount/levels.sampleRateHz;
+      if (!Number.isFinite(media.duration) || Math.abs(media.duration-expected)>1/levels.sampleRateHz) return failed();
+      const old=audio, time=old.currentTime, active=!old.paused && !old.ended;
+      const focused=document.activeElement===old;
+      try {
+        if (Number.isFinite(time)) media.currentTime=Math.max(0,Math.min(time,media.duration));
+        media.volume=old.volume;
+        media.muted=old.muted;
+        media.playbackRate=old.playbackRate;
+      } catch { failed(); return; }
+      detach(request);
+      old.removeEventListener("error",activeError);
+      unload(old); // Never play old and new lanes at the same time.
+      media.id="audio";
+      old.replaceWith(media);
+      audio=media;
+      if (focused) media.focus({preventScroll:true});
+      media.addEventListener("error",activeError);
+      showSelection(button,row);
+      if (active) media.play().catch(error=>{
+        if (run===generation && seq===switchId && audio===media && error?.name!=="AbortError")
+          status.textContent="已切换。浏览器阻止了续播，请按播放。";
+      });
+    }
+    pending=request;
+    media.addEventListener("loadedmetadata",ready);
+    media.addEventListener("error",failed);
+    media.src=url;
+  }
   window.addEventListener("pagehide",()=>{ generation++; reset(); status.textContent="等待文件。"; });
   async function localJson(file) {
     if (!file || file.size > 512*1024) fail("缺少清单，或清单文件过大。");
@@ -107,27 +184,7 @@ if (typeof document!=="undefined") {
         const url=URL.createObjectURL(file); urls.push(url);
         const button=document.createElement("button");
         button.type="button"; button.textContent=row.label; button.setAttribute("aria-pressed","false");
-        button.addEventListener("click",()=>{
-          if(run!==generation) return;
-          const time=audio.currentTime, active=!audio.paused;
-          selected=row.label;
-          for(const item of buttons.children) item.setAttribute("aria-pressed",String(item===button));
-          if(audio.src!==url) {
-            const seq=++switchId;
-            clearMetadataWait();
-            metadataReady=()=>{
-              if(run!==generation || seq!==switchId || audio.currentSrc!==url || audio.readyState<1) return;
-              clearMetadataWait();
-              if(Number.isFinite(time)) audio.currentTime=Math.min(time,audio.duration||0);
-              if(active) audio.play().catch(()=>{
-                if(run===generation && seq===switchId) status.textContent="已切换。如果没自动播放，请按播放。";
-              });
-            };
-            audio.addEventListener("loadedmetadata",metadataReady);
-            audio.src=url;
-          }
-          reveal.disabled=revealed||tracks.length<2; noPreference.disabled=revealed||tracks.length<2;
-        });
+        button.addEventListener("click",()=>switchLane(run,url,button,row));
         buttons.append(button);
       }
       buttons.firstElementChild?.click(); pane.hidden=false;
@@ -138,10 +195,11 @@ if (typeof document!=="undefined") {
     }
   });
   async function show(which) {
-    const run=generation;
+    if (!levels || pending || selected===null || revealed) return;
+    const run=generation, seq=switchId;
     try {
       const key=await localJson(revealFile);
-      if(run!==generation)return;
+      if(run!==generation || seq!==switchId)return;
       const rows=validateReveal(levels,key);
       const label=document.createElement("p"); label.textContent=which?"你记录的偏好："+which:"你记录的偏好：无";
       const ul=document.createElement("ul");
@@ -152,7 +210,7 @@ if (typeof document!=="undefined") {
       if(revealed) return;
       revealed=true; result.replaceChildren(label,ul);
       reveal.disabled=true; noPreference.disabled=true;
-    } catch(error) { if(run===generation) status.textContent=error.message; }
+    } catch(error) { if(run===generation && seq===switchId) status.textContent=error.message; }
   }
   reveal.addEventListener("click",()=>show(selected));
   noPreference.addEventListener("click",()=>show(null));
