@@ -3,7 +3,6 @@ on:
   push:
     branches: ['verify/mac-mp3-rack-native-20261217']
     paths:
-      - 'tests/desktop/mp3_rack_panel_fixture/**'
       - 'tests/desktop/vg_mac_mp3_rack_runner.py'
 permissions:
   contents: read
