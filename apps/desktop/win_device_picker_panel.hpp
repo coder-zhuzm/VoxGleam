@@ -2,24 +2,32 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "core/rack/wasapi_device_picker.hpp"
 #include "apps/desktop/direction_picker_copy.hpp"
+#include "apps/desktop/win_mic_privacy_panel.hpp"
 #include <functional>
+#include <memory>
 #include <thread>
 
 namespace desktop {
 // Windows-only optional panel for the default rack. Owned by the JUCE
-// message thread; the only worker reads IMMDevice properties on Refresh.
+// message thread. Explicit Refresh reads IMMDevice properties; a separately
+// enabled Check reads the system microphone status for this executable only.
 class WinDevicePickerPanel final : public juce::Component {
     using Flow=voxgleam::rack::wasapi::Flow;
     using Picker=voxgleam::rack::wasapi::DevicePicker;
     using Read=voxgleam::rack::wasapi::CatalogRead;
 public:
     using Reader=std::function<Read(std::stop_token)>;
+    struct Readers {Reader endpoints; WinMicPrivacyPanel::Reader systemPrivacy;};
 #if defined(_WIN32)
     WinDevicePickerPanel() : WinDevicePickerPanel([](std::stop_token stop) {
         return voxgleam::rack::wasapi::readEndpointCatalog({},stop);
     }) {}
 #endif
-    explicit WinDevicePickerPanel(Reader reader) : reader_(std::move(reader)) {
+    explicit WinDevicePickerPanel(Reader reader)
+        : WinDevicePickerPanel(Readers{std::move(reader),WinMicPrivacyPanel::sameExecutableReader()}) {}
+    // The same host entry point is used by the isolated fixture, with no
+    // native endpoint/permission provider supplied to any synthetic action.
+    explicit WinDevicePickerPanel(Readers readers) : reader_(std::move(readers.endpoints)) {
         const auto text=[](const char* s) {return juce::String::fromUTF8(s);};
         addAndMakeVisible(refresh_);
         addAndMakeVisible(input_);
@@ -39,12 +47,17 @@ public:
         refresh_.onClick=[this]{ refresh(); };
         input_.onChange=[this]{ select(Flow::capture,input_); };
         output_.onChange=[this]{ select(Flow::playback,output_); };
+        if (readers.systemPrivacy) {
+            privacy_=std::make_unique<WinMicPrivacyPanel>(std::move(readers.systemPrivacy));
+            addAndMakeVisible(*privacy_);
+        }
         update();
     }
     ~WinDevicePickerPanel() override { worker_.request_stop(); }
     // The parent calls this when departing the page or when it receives a
     // device lost/change receipt. Do not automatically refresh or play.
     void invalidateDeviceInventory() {
+        if (privacy_) privacy_->invalidate();
         model_.invalidate();
         worker_.request_stop();
         rebuild();
@@ -61,6 +74,8 @@ public:
         update();
     }
     [[nodiscard]] const Picker& selection() const noexcept { return model_; }
+    void visibilityChanged() override { syncPrivacyVisibility(); }
+    void parentHierarchyChanged() override { syncPrivacyVisibility(); }
 
     void resized() override {
         auto top=getLocalBounds().removeFromTop(30);
@@ -70,6 +85,7 @@ public:
         top.removeFromLeft(6);
         output_.setBounds(top);
         note_.setBounds(getLocalBounds().withTrimmedTop(34).removeFromTop(26));
+        if (privacy_) privacy_->setBounds(getLocalBounds().withTrimmedTop(68).removeFromTop(105));
     }
 
 private:
@@ -77,6 +93,7 @@ private:
     void refresh() {
         if (running_ || leaving_ || !reader_) return;
         if (worker_.joinable()) worker_.join(); // completion callback already arrived
+        if (privacy_) privacy_->invalidate();
         const auto revision=model_.beginRefresh();
         rebuild();
         if (!revision) { update(); return; }
@@ -126,9 +143,12 @@ private:
         int id=0;
         for (const auto& row:model_.rows()) {
             ++id;
-            const auto label=category(row.kind())+juce::String(row.label().c_str());
+            const auto label=display(row);
             (row.flow()==Flow::capture?input_:output_).addItem(label,id);
         }
+    }
+    static juce::String display(const voxgleam::rack::wasapi::EndpointPreviewRow& row) {
+        return category(row.kind())+juce::String(row.label().c_str());
     }
     void update() {
         using S=Picker::State;
@@ -151,6 +171,22 @@ private:
         }
         note_.setText(text,juce::dontSendNotification);
         note_.setTooltip(text);
+        if (privacy_) {
+            const auto slot=model_.selected(Flow::capture);
+            const auto rows=model_.rows();
+            // Display only. Never pass a native ID, write a picker permission,
+            // change either selection or use this result for a recording route.
+            privacy_->followSelection({model_.revision(),slot,slot && slot<=rows.size()
+                ? display(rows[slot-1]) : juce::String{}});
+        }
+        syncPrivacyVisibility();
+    }
+    void syncPrivacyVisibility() {
+        // An exclusive device tab starts hidden. Toggle the child explicitly
+        // so its own visibility notifications refresh its Check affordance.
+        // While a departing inventory waits for acknowledgement this must
+        // stay hidden even if the device page remains on screen.
+        if (privacy_) privacy_->setVisible(isShowing() && !leaving_);
     }
 
     Reader reader_;
@@ -159,6 +195,7 @@ private:
     juce::TextButton refresh_;
     juce::ComboBox input_,output_;
     juce::Label note_;
+    std::unique_ptr<WinMicPrivacyPanel> privacy_;
     bool running_{},leaving_{};
     std::jthread worker_;
 };

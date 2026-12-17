@@ -270,6 +270,8 @@ if(WIN32 AND VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE)
   # No audible, capture, or automatic endpoint selection macro is defined.
 endif()
 
+include("${CMAKE_CURRENT_LIST_DIR}/windows_mic_privacy_picker.cmake")
+
 option(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_WORKSPACE_FIXTURE "Build the Linux synthetic Capture Test workspace fixture" OFF)
 if(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_WORKSPACE_FIXTURE)
   if(NOT BUILD_TESTING OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
