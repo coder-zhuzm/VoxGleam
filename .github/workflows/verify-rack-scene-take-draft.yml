@@ -1,7 +1,7 @@
 name: Native build and device-free D4-D7 regression
 on:
   push:
-    branches: [validation/rack-scene-take-draft-20261217]
+    branches: [validation/rack-scene-take-draft-meter-20261217]
 permissions:
   contents: read
 jobs:
@@ -31,8 +31,24 @@ jobs:
             sw_vers
             native=(-G Ninja -DCMAKE_OSX_ARCHITECTURES=arm64)
           fi
+          meter="${RUNNER_TEMP}/vg-four-lanes-meter"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch v1.2.6 https://github.com/jiixyj/libebur128.git "$meter"
+          test "$(git -C "$meter" rev-parse HEAD)" = 67b33abe1558160ed76ada1322329b0e9e058b02
+          cmake -S "$meter" -B meter_build "${native[@]}" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED_LIBS=ON -DENABLE_TESTS=OFF
+          cmake --build meter_build --config Release --target ebur128 --parallel 2
+          cmake --install meter_build --config Release --prefix "$PWD/meter_install"
           cmake -S . -B native_build "${native[@]}" -DCMAKE_BUILD_TYPE=Release -DVOXGLEAM_BUILD_DESKTOP=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
           cmake --build native_build --config Release --target VoxGleamDesktop vg_rack_scene vg_scene_catalog_review vg_four_band_eq vg_stem_take vg_take_graph vg_suggestion_draft --parallel 2
       - name: Test only synthetic scenes, gate neighbors, take tracks and local suggestion semantics
         shell: bash
-        run: ctest --test-dir native_build -C Release -R '^vg_(rack_scene|scene_catalog_review|four_band_eq|stem_take|take_graph|suggestion_draft)$' --no-tests=error --output-on-failure
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            test -f meter_install/bin/ebur128.dll
+            test -f native_build/Release/vg_suggestion_draft.exe
+            cp meter_install/bin/ebur128.dll native_build/Release/ebur128.dll
+          else
+            test -f meter_install/lib/libebur128.1.dylib
+            export DYLD_LIBRARY_PATH="$PWD/meter_install/lib"
+          fi
+          ctest --test-dir native_build -C Release -R '^vg_(rack_scene|scene_catalog_review|four_band_eq|stem_take|take_graph|suggestion_draft)$' --no-tests=error --output-on-failure
