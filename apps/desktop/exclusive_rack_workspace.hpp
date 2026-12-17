@@ -22,10 +22,14 @@ public:
         addAndMakeVisible(deviceTab_);
         addChildComponent(wait_);
         addChildComponent(stay_);
+        classicTab_.setComponentID("rack.workspace.classic");
         classicTab_.setButtonText(t("机架工作台"));
         classicTab_.setToggleable(true);
         classicTab_.onClick=[this]{ begin(Departure::classic,{}); };
+        deviceTab_.setComponentID("rack.workspace.devices");
         deviceTab_.setButtonText(t(Traits::title));
+        if constexpr (requires { Traits::selectionOnly; })
+            deviceTab_.setTitle(t("独立选择输入和输出，不启动采集、播放或耳返"));
         deviceTab_.setToggleable(true);
         deviceTab_.onClick=[this] {
             if (pending_!=Departure::none || !analysisReleased_ || nativeFront_) return;
@@ -37,7 +41,11 @@ public:
             updateFront();
         };
         stay_.setButtonText(t("留在此页"));
-        stay_.setTitle(t("取消离页或退出，但保留停流请求"));
+        if constexpr (requires { Traits::selectionOnly; })
+            stay_.setTitle(t("取消离页或退出，但不恢复已经结束的设备读取"));
+        else
+            stay_.setTitle(t("取消离页或退出，但保留停流请求"));
+        wait_.setComponentID("rack.workspace.wait");
         stay_.onClick=[this] {
             if (pending_==Departure::none || !nativeFront_) return;
             pending_=Departure::stay;
@@ -131,8 +139,13 @@ private:
     void updateWaitLabel() {
         using namespace std::chrono_literals;
         const bool slow=std::chrono::steady_clock::now()-since_>=3s;
-        wait_.setText(slow?t("未确认声卡释放。可重试停止，不能切页或重开。"):
-                         t("等待声卡停止并释放…"),juce::dontSendNotification);
+        if constexpr (requires { Traits::selectionOnly; }) {
+            wait_.setText(slow?t("仍在等待设备列表读取结束，未启动音频。"):
+                               t("正在结束设备列表读取…"),juce::dontSendNotification);
+        } else {
+            wait_.setText(slow?t("未确认声卡释放。可重试停止，不能切页或重开。"):
+                               t("等待声卡停止并释放…"),juce::dontSendNotification);
+        }
     }
     void updateFront() {
         classic_.setVisible(!nativeFront_);

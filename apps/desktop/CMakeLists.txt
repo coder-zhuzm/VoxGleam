@@ -196,11 +196,43 @@ if(VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD)
 endif()
 
 option(VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE "Windows read-only audio device workspace" OFF)
+option(VOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER "Opt-in Windows/macOS inventory-only rack endpoint chooser" OFF)
+if(VOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER)
+  if(NOT WIN32 AND NOT APPLE)
+    message(FATAL_ERROR "The inventory-only direction picker is an opt-in Windows/macOS desktop feature.")
+  endif()
+  if(VOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE OR VOXGLEAM_BUILD_MAC_LIVE_LAB OR VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE)
+    message(FATAL_ERROR "The direction picker does not compose with an experimental/live device workspace.")
+  endif()
+  target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER=1)
+  if(WIN32)
+    target_compile_definitions(VoxGleamDesktop PRIVATE NOMINMAX _WIN32_WINNT=0x0A00)
+  endif()
+  # The existing desktop target already links CoreAudio/CoreFoundation or
+  # Windows COM/UUID. No audio lab, permission provider or extra stack here.
+endif()
 if(WIN32 AND VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE)
   target_sources(VoxGleamDesktop PRIVATE "${PROJECT_SOURCE_DIR}/core/rack/wasapi_preflight_windows.cpp")
   target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE=1 NOMINMAX _WIN32_WINNT=0x0A00)
   # SDK inventory/ole32/uuid are already linked by the default Windows target.
   # No audible, capture, or automatic endpoint selection macro is defined.
+endif()
+
+option(VOXGLEAM_BUILD_DIRECTION_PICKER_WORKSPACE_FIXTURE "Build the Linux synthetic endpoint picker workspace" OFF)
+if(VOXGLEAM_BUILD_DIRECTION_PICKER_WORKSPACE_FIXTURE)
+  if(NOT BUILD_TESTING OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "The endpoint picker workspace fixture requires a disposable Linux GUI test build.")
+  endif()
+  juce_add_gui_app(VGDirectionPickerWorkspaceFixture PRODUCT_NAME "VoxGleam direction picker test")
+  target_sources(VGDirectionPickerWorkspaceFixture PRIVATE
+    "${PROJECT_SOURCE_DIR}/tests/desktop/direction_picker_workspace_fixture.cpp")
+  target_include_directories(VGDirectionPickerWorkspaceFixture PRIVATE
+    "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+  target_compile_features(VGDirectionPickerWorkspaceFixture PRIVATE cxx_std_20)
+  target_compile_definitions(VGDirectionPickerWorkspaceFixture PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+    JUCE_USE_FLAC=0 JUCE_USE_OGGVORBIS=0 JUCE_USE_MP3AUDIOFORMAT=0)
+  target_link_libraries(VGDirectionPickerWorkspaceFixture PRIVATE juce::juce_gui_basics
+    juce::juce_audio_formats ${CMAKE_DL_LIBS})
 endif()
 
 if(VOXGLEAM_VALIDATE_DEVICE_CANDIDATES)

@@ -1,0 +1,165 @@
+#pragma once
+#include <juce_gui_basics/juce_gui_basics.h>
+#include "core/rack/wasapi_device_picker.hpp"
+#include "apps/desktop/direction_picker_copy.hpp"
+#include <functional>
+#include <thread>
+
+namespace desktop {
+// Windows-only optional panel for the default rack. Owned by the JUCE
+// message thread; the only worker reads IMMDevice properties on Refresh.
+class WinDevicePickerPanel final : public juce::Component {
+    using Flow=voxgleam::rack::wasapi::Flow;
+    using Picker=voxgleam::rack::wasapi::DevicePicker;
+    using Read=voxgleam::rack::wasapi::CatalogRead;
+public:
+    using Reader=std::function<Read(std::stop_token)>;
+#if defined(_WIN32)
+    WinDevicePickerPanel() : WinDevicePickerPanel([](std::stop_token stop) {
+        return voxgleam::rack::wasapi::readEndpointCatalog({},stop);
+    }) {}
+#endif
+    explicit WinDevicePickerPanel(Reader reader) : reader_(std::move(reader)) {
+        const auto text=[](const char* s) {return juce::String::fromUTF8(s);};
+        addAndMakeVisible(refresh_);
+        addAndMakeVisible(input_);
+        addAndMakeVisible(output_);
+        addAndMakeVisible(note_);
+        refresh_.setComponentID("winDevice.refresh");
+        refresh_.setButtonText(text("刷新设备"));
+        refresh_.setTitle(text("仅列出音频设备，不开启录音或播放"));
+        input_.setComponentID("winDevice.input");
+        output_.setComponentID("winDevice.output");
+        input_.setTitle(text("选择输入"));
+        output_.setTitle(text("选择输出"));
+        input_.setTextWhenNothingSelected(input_.getTitle());
+        output_.setTextWhenNothingSelected(output_.getTitle());
+        note_.setComponentID("winDevice.status");
+        note_.setMinimumHorizontalScale(.8f);
+        refresh_.onClick=[this]{ refresh(); };
+        input_.onChange=[this]{ select(Flow::capture,input_); };
+        output_.onChange=[this]{ select(Flow::playback,output_); };
+        update();
+    }
+    ~WinDevicePickerPanel() override { worker_.request_stop(); }
+    // The parent calls this when departing the page or when it receives a
+    // device lost/change receipt. Do not automatically refresh or play.
+    void invalidateDeviceInventory() {
+        model_.invalidate();
+        worker_.request_stop();
+        rebuild();
+        update();
+    }
+    void leave() {
+        leaving_=true;
+        invalidateDeviceInventory();
+    }
+    [[nodiscard]] bool mayLeave() const noexcept { return leaving_ && !running_; }
+    void entered() {
+        if (!leaving_ || running_) return;
+        leaving_=false;
+        update();
+    }
+    [[nodiscard]] const Picker& selection() const noexcept { return model_; }
+
+    void resized() override {
+        auto top=getLocalBounds().removeFromTop(30);
+        refresh_.setBounds(top.removeFromRight(96));
+        top.removeFromRight(6);
+        input_.setBounds(top.removeFromLeft((top.getWidth()-6)/2));
+        top.removeFromLeft(6);
+        output_.setBounds(top);
+        note_.setBounds(getLocalBounds().withTrimmedTop(34).removeFromTop(26));
+    }
+
+private:
+    static juce::String t(const char* s) { return juce::String::fromUTF8(s); }
+    void refresh() {
+        if (running_ || leaving_ || !reader_) return;
+        if (worker_.joinable()) worker_.join(); // completion callback already arrived
+        const auto revision=model_.beginRefresh();
+        rebuild();
+        if (!revision) { update(); return; }
+        try {
+            auto safe=juce::Component::SafePointer<WinDevicePickerPanel>(this);
+            auto result=std::make_shared<Read>();
+            worker_=std::jthread([safe,revision,result,read=reader_](std::stop_token stop) {
+                try { *result=read(stop); }
+                catch (...) { result->inventory={voxgleam::rack::InventoryStatus::failed}; }
+                juce::MessageManager::callAsync([safe,revision,result] {
+                    if (!safe) return;
+                    safe->running_=false;
+                    if (safe->model_.accept(revision,result->inventory,std::move(result->catalog)))
+                        safe->rebuild();
+                    safe->update();
+                });
+            });
+            running_=true;
+        } catch (...) {
+            (void)model_.accept(revision,{voxgleam::rack::InventoryStatus::failed},{});
+        }
+        update();
+    }
+    void select(Flow flow,juce::ComboBox& box) {
+        if (!model_.select(revision_,flow,static_cast<std::size_t>(box.getSelectedId())))
+            box.setSelectedId(static_cast<int>(model_.selected(flow)),juce::dontSendNotification);
+        update();
+    }
+    static juce::String category(voxgleam::rack::wasapi::EndpointKind kind) {
+        using K=voxgleam::rack::wasapi::EndpointKind;
+        switch (kind) {
+            case K::microphone: return t("麦克风 · ");
+            case K::headset: return t("耳麦 · ");
+            case K::headphones: return t("耳机 · ");
+            case K::speakers: return t("扬声器 · ");
+            case K::digital: return t("数字音频 · ");
+            case K::line: return t("线路 · ");
+            default: return {};
+        }
+    }
+    void rebuild() {
+        input_.hidePopup();
+        output_.hidePopup();
+        input_.clear(juce::dontSendNotification);
+        output_.clear(juce::dontSendNotification);
+        revision_=model_.revision();
+        int id=0;
+        for (const auto& row:model_.rows()) {
+            ++id;
+            const auto label=category(row.kind())+juce::String(row.label().c_str());
+            (row.flow()==Flow::capture?input_:output_).addItem(label,id);
+        }
+    }
+    void update() {
+        using S=Picker::State;
+        refresh_.setEnabled(!running_ && !leaving_);
+        input_.setEnabled(input_.getNumItems()>0);
+        output_.setEnabled(output_.getNumItems()>0);
+        auto text=t("未选择设备 · 未开启录音或耳返");
+        switch (model_.state()) {
+            case S::idle: break;
+            case S::scanning: text=t("正在读取设备列表 · 不会开启音频"); break;
+            case S::expired: text=t("设备列表已失效，请刷新后重新选择"); break;
+            case S::denied: text=t("Windows 拒绝读取设备列表 · 未开启音频"); break;
+            case S::unavailable: text=t("无法读取设备列表 · 未开启音频"); break;
+            case S::listed:
+                text=direction_copy::selection(input_.getNumItems()>0,output_.getNumItems()>0,
+                                               model_.selected(Flow::capture)!=0,model_.selected(Flow::playback)!=0);
+                if (model_.containerHint()==voxgleam::rack::wasapi::ContainerRelation::different)
+                    text+=t(" · 未启用跨设备耳返");
+                break;
+        }
+        note_.setText(text,juce::dontSendNotification);
+        note_.setTooltip(text);
+    }
+
+    Reader reader_;
+    Picker model_;
+    Picker::Revision revision_{};
+    juce::TextButton refresh_;
+    juce::ComboBox input_,output_;
+    juce::Label note_;
+    bool running_{},leaving_{};
+    std::jthread worker_;
+};
+}

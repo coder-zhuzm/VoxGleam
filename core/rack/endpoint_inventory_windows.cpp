@@ -41,7 +41,23 @@ ws::ContainerId nativeContainer(GUID g) {
     std::copy_n(g.Data4,id.tail.size(),id.tail.begin());
     return id;
 }
+ws::EndpointKind readKind(IPropertyStore& props) {
+    Prop value;
+    if (FAILED(props.GetValue(PKEY_AudioEndpoint_FormFactor,&value.value)) || value.value.vt!=VT_UI4)
+        return ws::EndpointKind::unknown;
+    switch (value.value.ulVal) {
+        case Microphone: return ws::EndpointKind::microphone;
+        case Speakers: return ws::EndpointKind::speakers;
+        case Headphones: return ws::EndpointKind::headphones;
+        case Headset: return ws::EndpointKind::headset;
+        case DigitalAudioDisplayDevice: case SPDIF: case UnknownDigitalPassthrough:
+            return ws::EndpointKind::digital;
+        case LineLevel: return ws::EndpointKind::line;
+        default: return ws::EndpointKind::unknown;
+    }
+}
 void readProperties(IPropertyStore& props,ws::RegistryEndpoint& entry) {
+    entry.kind=readKind(props);
     Prop group;
     if(SUCCEEDED(props.GetValue(PKEY_Device_ContainerId,&group.value))) {
         if(group.value.vt==VT_CLSID && group.value.puuid)

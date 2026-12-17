@@ -206,3 +206,8 @@
 - [分析页的帧精度选区](acceptance/VG-D1.md)现在按住边缘调整、框内拖动平移，松手沿用预览；可用 Shift 重选、Esc 取消。原来把手只是外观、松手忽略最后的位置且再截到 30 秒。干声选区现为最多 180 秒，另录的环境声仍为 30 秒；CLI、工程、匿名试听、文件导出和配套浏览器一起核对。旧版 30 秒以内的 v1 文件仍可读，旧浏览器页无法保证载入新版长选区。
 - [混响与延迟发送](acceptance/D4-sends-draft.md)支持本会话草稿与合成湿声响应；[插件目录](acceptance/D5-scene-catalog.md)显示具体身份和许可、可单独撤回本会话许可及逐槽移除不可用项；分轨页区分路由、目录和单路授权；建议页针对数字写法和已停用 EQ 给出字段级错误提示。没有新增真实设备、推流、模型或第三方插件的运行许可。
 - Linux 合批 CTest **56/56**、Node **9/9**，另以合成 WAV 实测 JUCE 拖边、平移、工程重开、四轨等响、导出及 Chromium 试听。180 秒和边界都覆盖 44.1/48 kHz，原文件不变。[Windows x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49969794418/job/154024942118)和 [Mac 27.0.1 Apple Silicon](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49969794418/job/154024942468)分别完成桌面构建和 **10/10** 无设备测试，未在这两端真机拖动或接音频。旧下载包和原先固定源码的 Mac 构建命令不自动更新。
+
+## 2026-12-17 · 双端输入／输出选择入口（仅目录）
+
+- [机架音频设备](acceptance/D4-direction-picker-workspace.md)新增长期默认关闭的 `VOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER`。用户可主动刷新后分别选择操作系统列出的输入和输出；不依赖 USB 专用声卡或输入输出同容器，但不会音频开流、申请麦克风权限、选用系统默认或把这套选择接给另一页。附带的旧 Windows 分析页 WASAPI 试听路径保持不变。
+- Linux 以注入目录验证两套真实 JUCE 控件。[Mac 27 Apple Silicon](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49970415919/job/154027015617)与 [Windows x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49970415919/job/154027016052)分别完成开启选项的原生桌面构建和合成注册表检查；未打开、录制或播放真实设备。两端下一阶段的明确输出和单路录音仍独立验证。不改变冻结试装包。
