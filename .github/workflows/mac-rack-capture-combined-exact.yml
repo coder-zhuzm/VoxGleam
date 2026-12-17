@@ -1,0 +1,55 @@
+name: Validate combined Mac rack and recording test workspace
+on:
+  push:
+    branches: ["ops-review/mac-rack-capture-combined-exact-20261217"]
+permissions:
+  contents: read
+jobs:
+  combined:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build both optional Mac workspaces into the isolated test app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          sw_vers
+          /usr/bin/xcrun --sdk macosx --show-sdk-version
+          git init -q juce-pinned
+          git -C juce-pinned fetch -q --depth=1 https://github.com/juce-framework/JUCE.git d6181bde38d858c283c3b7bf699ce6340c050b5d
+          git -C juce-pinned checkout -q --detach FETCH_HEAD
+          test "$(git -C juce-pinned rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cmake -S . -B combined -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DCMAKE_OSX_SYSROOT=macosx \
+            -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP=ON \
+            -DVOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP=OFF -DVOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT=ON \
+            -DVOXGLEAM_BUILD_MAC_LIVE_LAB=OFF -DVOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE=OFF \
+            -DVOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER=OFF -DVOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE=OFF \
+            -DVOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD=OFF -DVOXGLEAM_ENABLE_DESKTOP_SMOKE=OFF \
+            "-DVOXGLEAM_JUCE_SOURCE_DIR=$(pwd)/juce-pinned"
+          cmake --build combined --target VoxGleamDesktop --parallel 3
+          app="$(find combined -type d -name 'VoxGleam Rack Capture Test.app' -print -quit)"
+          test -n "$app"
+          info="$app/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$info")" = app.voxgleam.desktop.rack-capture-test
+          /usr/libexec/PlistBuddy -c 'Print NSMicrophoneUsageDescription' "$info"
+          ! /usr/libexec/PlistBuddy -c 'Print NSAudioCaptureUsageDescription' "$info"
+          binary="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$info")"
+          test "$(/usr/bin/xcrun lipo -archs "$app/Contents/MacOS/$binary")" = arm64
+          /usr/sbin/spctl --status
+          /usr/bin/codesign --force --sign - "$app"
+          /usr/bin/codesign --verify --deep --strict "$app"
+          /usr/sbin/spctl --status
+      - name: Verify idle startup and shutdown, no device or control touched
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$(find combined -type d -name 'VoxGleam Rack Capture Test.app' -print -quit)"
+          test -n "$app"
+          /usr/bin/xcrun swiftc -swift-version 5 ops-review/mac-rack-capture-idle-proof.swift -o "$RUNNER_TEMP/observe-idle"
+          open -na "$(pwd)/$app"
+          "$RUNNER_TEMP/observe-idle" "$(pwd)/$app"
