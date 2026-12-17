@@ -12,7 +12,7 @@ ctest --test-dir build --output-on-failure
 node --test tests/viewer/manifest.test.cjs
 ```
 
-CLI 精确选区以帧为单位，零开始，最长 30 s：
+CLI 精确选区以帧为单位，零开始，最长 180 s：
 ```sh
 ./build/voxgleam audition --input 180s.wav --out run01 --start-frame 96000 --frame-count 960000 --goal clarity --seed 42
 ```

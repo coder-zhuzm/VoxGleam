@@ -36,7 +36,7 @@ Visual Studio 多配置生成器下，命令行程序通常在 `build/Release/vo
 ./build/voxgleam render --input take.wav --report run02/analysis.json --goal natural --out run02 --seed 42
 ```
 
-分析和试听入口要求单段最多 30 秒。输入为单声道 canonical RIFF/WAVE（PCM16/24 或 IEEE float32，44.1/48 kHz，单个输入上限 64 MiB）。不支持隐式双声道合并、RF64 或任意采样率转换；遇到不支持的封装请在 DAW 显式导出。离线响度比较建议同一份输入、同一构建/测量库版本；指定 seed 用于重现同一构建的映射，不能替代留出片段。
+分析和试听的干声选区最多 180 秒，另录的环境声最多 30 秒。输入为 canonical RIFF/WAVE（PCM16/24 或 IEEE float32，44.1/48 kHz，非 RF64）；立体声干声须明确选取一个声道。不支持隐式双声道合并、RF64 或任意采样率转换；遇到不支持的封装请在 DAW 显式导出。离线响度比较建议同一份输入、同一构建/测量库版本；指定 seed 用于重现同一构建的映射，不能替代留出片段。
 
 ### 试听和参数选用
 

@@ -200,3 +200,9 @@
 - 分轨可先预览音轨和声道；成功写盘后另显示实际文件、目录和削波数。一次新录制或失败不会把旧清单显示成新结果，修改待录音轨也不重写已经保存的清单。
 - [建议工作台](verification/D7-save-accepted-offline-draft.md)能放弃下一份预览而保留上次已确认草稿及其 A/B。旧确认和放弃回调都不会作用于后来的同名预览。
 - Linux 同批 CTest **56/56**、浏览器逻辑 **9/9**；四块均有隔离 JUCE 实窗和合成用例。原生 [Windows x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49968763652/job/154021569284) 与 [Mac 27.0.1 Apple Silicon](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49968763652/job/154021569586)均完成桌面编译和 **6/6** 无设备测试。初次波次 CI 缺响度库，重跑用同批源码及固定 libebur128 1.2.6 通过原测试，不是放宽测试。未验证真实硬件、这两端实窗交互、Studio One 或 OBS；冻结试装包保持原样。
+
+## 2026-12-17 · 选区回弹、3 分钟选区与第二批桌面改进
+
+- [分析页的帧精度选区](acceptance/VG-D1.md)现在按住边缘调整、框内拖动平移，松手沿用预览；可用 Shift 重选、Esc 取消。原来把手只是外观、松手忽略最后的位置且再截到 30 秒。干声选区现为最多 180 秒，另录的环境声仍为 30 秒；CLI、工程、匿名试听、文件导出和配套浏览器一起核对。旧版 30 秒以内的 v1 文件仍可读，旧浏览器页无法保证载入新版长选区。
+- [混响与延迟发送](acceptance/D4-sends-draft.md)支持本会话草稿与合成湿声响应；[插件目录](acceptance/D5-scene-catalog.md)显示具体身份和许可、可单独撤回本会话许可及逐槽移除不可用项；分轨页区分路由、目录和单路授权；建议页针对数字写法和已停用 EQ 给出字段级错误提示。没有新增真实设备、推流、模型或第三方插件的运行许可。
+- Linux 合批 CTest **56/56**、Node **9/9**，另以合成 WAV 实测 JUCE 拖边、平移、工程重开、四轨等响、导出及 Chromium 试听。180 秒和边界都覆盖 44.1/48 kHz，原文件不变。[Windows x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49969794418/job/154024942118)和 [Mac 27.0.1 Apple Silicon](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49969794418/job/154024942468)分别完成桌面构建和 **10/10** 无设备测试，未在这两端真机拖动或接音频。旧下载包和原先固定源码的 Mac 构建命令不自动更新。
