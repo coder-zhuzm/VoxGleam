@@ -1,0 +1,64 @@
+name: D5 anchored layout native proof
+on:
+  push:
+    branches: [loop-native-d5-layout-8226b08]
+permissions:
+  contents: read
+concurrency:
+  group: voxgleam-d5-install-manifest-native
+  cancel-in-progress: false
+jobs:
+  mac:
+    if: github.repository == 'coder-zhuzm/VoxGleam' && !github.event.forced
+    runs-on: xcode-27
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile and exercise the strict layout reader on Apple Silicon
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 && "$(sw_vers -productVersion)" == 27.* ]]
+          git rev-parse HEAD
+          clang++ -arch arm64 -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror \
+            -I. tests/rack/vst3_install_manifest_test.cpp -o "$RUNNER_TEMP/vg-install-manifest"
+          [[ "$(lipo -archs "$RUNNER_TEMP/vg-install-manifest")" == arm64 ]]
+          "$RUNNER_TEMP/vg-install-manifest"
+  windows:
+    if: github.repository == 'coder-zhuzm/VoxGleam' && !github.event.forced
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile and exercise the strict layout reader on Windows x64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function RunChecked($name, [string[]]$argsList) {
+            & $name @argsList
+            if ($LASTEXITCODE -ne 0) { throw "$name failed: $LASTEXITCODE" }
+          }
+          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
+            throw 'Expected a native Windows x64 runner'
+          }
+          RunChecked git @('rev-parse','HEAD')
+          $project = Join-Path $env:RUNNER_TEMP 'vox-install-reader-project'
+          $build = Join-Path $env:RUNNER_TEMP 'vox-install-reader-build'
+          New-Item -ItemType Directory -Path $project | Out-Null
+          @'
+          cmake_minimum_required(VERSION 3.20)
+          project(VoxGleamNativeInstallLayout LANGUAGES CXX)
+          add_executable(vg-install-manifest "${VG_REPO}/tests/rack/vst3_install_manifest_test.cpp")
+          target_include_directories(vg-install-manifest PRIVATE "${VG_REPO}")
+          target_compile_features(vg-install-manifest PRIVATE cxx_std_20)
+          target_compile_definitions(vg-install-manifest PRIVATE _WIN32_WINNT=0x0A00)
+          target_compile_options(vg-install-manifest PRIVATE /W4 /WX /utf-8)
+          '@ | Set-Content -LiteralPath (Join-Path $project 'CMakeLists.txt') -Encoding ascii
+          $repository = $env:GITHUB_WORKSPACE.Replace('\','/')
+          RunChecked cmake @('-S',$project,'-B',$build,'-G','Visual Studio 17 2022','-A','x64',"-DVG_REPO=$repository")
+          RunChecked cmake @('--build',$build,'--config','Release','--target','vg-install-manifest')
+          RunChecked (Join-Path $build 'Release/vg-install-manifest.exe') @()
