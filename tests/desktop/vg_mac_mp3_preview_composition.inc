@@ -134,8 +134,10 @@ std::array<Fd,2> socketChannel() {
     for (const auto& fd:sockets)
         require(::fcntl(fd.id,F_SETFD,FD_CLOEXEC)==0 &&
                 ::setsockopt(fd.id,SOL_SOCKET,SO_NOSIGPIPE,&noSig,sizeof(noSig))==0,"bad proof socket flags");
-    require(::shutdown(sockets[0].id,SHUT_WR)==0 && ::shutdown(sockets[1].id,SHUT_RD)==0,
-            "proof socket directions unavailable");
+    // One half-close already leaves [0] reading from [1]. Darwin need
+    // not accept a redundant SHUT_RD on the paired endpoint afterwards.
+    if (::shutdown(sockets[0].id,SHUT_WR)!=0)
+        throw std::runtime_error(std::string("could not half-close read side: ")+std::strerror(errno));
     return sockets;
 }
 
