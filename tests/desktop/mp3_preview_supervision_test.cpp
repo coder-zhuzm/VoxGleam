@@ -45,7 +45,7 @@ int main(){
     const auto encoded=*w::encodeReply(9,{media});
     std::array<std::uint8_t,12> payload{};
     auto run=[&](Fake& f,std::stop_token stop={}){
-        return s::transact(f,req,payload,Fake::Clock::time_point{}+3s,stop);
+        return s::transact(f,req,payload,media,Fake::Clock::time_point{}+3s,stop);
     };
     Fake good;good.reply=encoded;
     check(run(good).outcome==s::Outcome::ok && good.bytes==req.size()+payload.size() && !good.cleans);
@@ -54,7 +54,7 @@ int main(){
     Fake partial; partial.reply=encoded; partial.replyLimit=w::replySize-1;
     check(run(partial).outcome==s::Outcome::badReply && partial.cleans==1);
     Fake bad; const w::Request zero{};
-    check(s::transact(bad,zero,payload,Fake::Clock::time_point{}+3s).outcome==s::Outcome::badRequest
+    check(s::transact(bad,zero,payload,media,Fake::Clock::time_point{}+3s).outcome==s::Outcome::badRequest
           && !bad.bytes && bad.cleans==1);
     Fake stale;stale.reply=*w::encodeReply(8,{media});
     check(run(stale).outcome==s::Outcome::badReply && !stale.cleans);
