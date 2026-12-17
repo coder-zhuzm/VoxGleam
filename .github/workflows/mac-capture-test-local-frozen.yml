@@ -1,0 +1,42 @@
+name: Check the frozen local Capture Test builder
+on:
+  push:
+    branches: ["ops-review/mac-capture-test-local-frozen-20261217-0427"]
+permissions:
+  contents: read
+jobs:
+  exact-builder:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify both script hashes and build-only path on fresh home
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd ops-review/mac-capture-test
+          printf '%s  %s\n' 'c0f83ed96f7b9e64e010aead2e2bf048462fc3c735d711b8d814d73dc500b437' 'build-voxgleam-capture-test.sh' '6abca0041c9ec94da1d8c207b970cc39f269adf2bcd5474748d0b3eaecffb7b9' 'prepare_local_bundle.py' | /usr/bin/shasum -a 256 -c -
+          /usr/sbin/spctl --status | grep -Fx 'assessments enabled'
+          home="$(mktemp -d "$RUNNER_TEMP/Vox Capture home.XXXXXXXX")"
+          old="$home/Applications/VoxGleam.app/Contents/MacOS/VoxGleam"
+          prior="$home/VoxGleam-local.prior/VoxGleam.app/Contents/MacOS/VoxGleam"
+          project="$home/Documents/Existing draft.vgproject"
+          mkdir -p "$(dirname "$old")" "$(dirname "$prior")" "$(dirname "$project")"
+          printf '%s\n' "prior main app" > "$old"
+          printf '%s\n' "prior local build" > "$prior"
+          printf '%s\n' "synthetic untouched project" > "$project"
+          /usr/bin/shasum -a 256 "$old" "$prior" "$project" > "$home/before.sha256"
+          HOME="$home" /bin/bash "./build-voxgleam-capture-test.sh" --build-only
+          work="$(find "$home" -maxdepth 1 -mindepth 1 -type d -name 'VoxGleam-capture-local.*' -print)"
+          test -d "$work"
+          test "$(/usr/bin/git -C "$work/source" rev-parse HEAD)" = aab3285a9bb67f2aa310a3af2cb780965ac77968
+          app="$work/VoxGleam Capture Test.app"
+          /usr/bin/codesign --verify --deep --strict "$app"
+          test "$(/usr/bin/xcrun lipo -archs "$app/Contents/MacOS/VoxGleam Capture Test")" = arm64
+          /usr/bin/xcrun otool -L "$app/Contents/MacOS/VoxGleam Capture Test" | grep -F '@loader_path/../Frameworks/libebur128.1.dylib'
+          /usr/bin/shasum -a 256 -c "$home/before.sha256"
+          /usr/sbin/spctl --status | grep -Fx 'assessments enabled'
+          test "$(pgrep -f "$app/Contents/MacOS/VoxGleam Capture Test" || true)" = ''
+          cat "$work/sealed-audit.json"
