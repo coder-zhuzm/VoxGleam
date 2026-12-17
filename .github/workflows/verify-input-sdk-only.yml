@@ -1,0 +1,31 @@
+name: Native capture SDK boundaries without hardware
+on:
+  push:
+    branches: [validation/raw-capture-sdk-without-devices-20261217]
+permissions:
+  contents: read
+jobs:
+  evidence:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [xcode-27, windows-2022]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile native SDK pieces and exercise only synthetic input
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cmake -S tests/recording/windows_raw_input_msvc -B adapter -G 'Visual Studio 17 2022' -A x64
+            cmake --build adapter --config Release
+          else
+            test "$(uname -m)" = arm64
+            cmake -S tests/mac_raw_input -B adapter -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DVOXGLEAM_CHECK_MAC_RAW_INPUT_SDK=ON
+            cmake --build adapter --target vg_mac_raw_input_sdk_check vg_mac_raw_capture_shape
+          fi
+          ctest --test-dir adapter -C Release --no-tests=error --output-on-failure
