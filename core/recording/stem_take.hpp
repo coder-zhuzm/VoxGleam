@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <utility>
 
 namespace voxgleam::recording {
 
@@ -48,6 +49,17 @@ struct TakeReport {
     std::array<std::uint64_t,4> clippedSamples{}; // raw / dry / wet / mix
 };
 
+// Optional raw-only publisher. The existing queue, serializer and close
+// handshake remain the only source of bytes. Implementations live on the
+// serialized non-RT owner and must be single-publication, fail-closed.
+class RawTakeSink {
+public:
+    virtual ~RawTakeSink()=default;
+    virtual bool appendPacked(std::span<const char>) noexcept=0;
+    virtual TakeStatus publishRaw(std::uint64_t frames) noexcept=0;
+    virtual void abandon() noexcept=0;
+};
+
 // Construct on a non-RT control/worker thread before exposing to the producer.
 // push(): one audio producer only, no file access, allocation, lock or wait.
 // drain(): one background consumer. Poll regularly; the queue is bounded,
@@ -61,12 +73,14 @@ public:
     static constexpr std::size_t maxFrames = 2048;
     static constexpr unsigned queueBlocks = 32;
 
-    StemTake(const std::filesystem::path& destination, TakeConfig config)
-        : config_(config), first_(config.firstFrame), next_(first_.value_or(0)) {
+    StemTake(const std::filesystem::path& destination, TakeConfig config,
+             std::shared_ptr<RawTakeSink> rawOnlySink={})
+        : config_(config), first_(config.firstFrame), next_(first_.value_or(0)), rawSink_(std::move(rawOnlySink)) {
         const auto t = config.tracks;
         enabled_ = {t.raw, t.dry, t.wet, t.mix};
         if ((config.sampleRate != 44100 && config.sampleRate != 48000) ||
             !(t.raw || t.dry || t.wet || t.mix) ||
+            (rawSink_ && (!t.raw || t.dry || t.wet || t.mix || config.interruptedRecovery)) ||
             destination.empty() || destination.filename().empty() ||
             destination.filename() == "." || destination.filename() == "..") {
             fail(TakeStatus::badConfig);
@@ -74,6 +88,7 @@ public:
         }
         try {
             slots_ = std::make_unique<Slot[]>(queueBlocks);
+            if (rawSink_) return;
             // Freeze relative paths now, not at the time of publication.
             batch_.emplace(std::filesystem::absolute(destination), false);
             if (config_.interruptedRecovery) recovery::reserveTakeIdentity(*batch_);
@@ -90,6 +105,8 @@ public:
             fail(TakeStatus::openFailed);
         }
     }
+
+    ~StemTake() { if(rawSink_ && status()!=TakeStatus::published) rawSink_->abandon(); }
 
     [[nodiscard]] TakeStatus status() const noexcept {
         return state_.load(std::memory_order_acquire);
@@ -202,6 +219,7 @@ private:
             try { f.close(); } catch (...) { /* original error is latched */ }
         }
         batch_.reset();
+        if(rawSink_) rawSink_->abandon();
     }
 
     void header(std::ostream& f, unsigned i, std::uint32_t bytes) const {
@@ -229,6 +247,10 @@ private:
                     packed[n++] = static_cast<char>((code >> shift) & 255u);
             }
         }
+        if(rawSink_) {
+            if(!rawSink_->appendPacked({packed.data(),n})) return fail(TakeStatus::writeFailed);
+            return true;
+        }
         streams_[i].write(packed.data(), static_cast<std::streamsize>(n));
         if (config_.interruptedRecovery) digests_[i].update({packed.data(),n});
         return true;
@@ -253,6 +275,13 @@ private:
     void publish() noexcept {
         if (!first_ || writtenFirst_ != *first_ || written_ != next_ - *first_) {
             fail(TakeStatus::frameGap);
+            return;
+        }
+        if(rawSink_) {
+            const auto outcome=rawSink_->publishRaw(written_);
+            if(outcome==TakeStatus::published) state_.store(outcome,std::memory_order_release);
+            else fail(outcome==TakeStatus::destinationExists || outcome==TakeStatus::writeFailed?
+                      outcome:TakeStatus::publishFailed);
             return;
         }
         try {
@@ -295,5 +324,6 @@ private:
     // Streams must be destroyed before Batch, which cleans up an incomplete take.
     std::optional<app::detail::Batch> batch_;
     std::array<std::ofstream,4> streams_;
+    std::shared_ptr<RawTakeSink> rawSink_;
 };
 } // namespace voxgleam::recording

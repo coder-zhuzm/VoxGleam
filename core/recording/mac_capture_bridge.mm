@@ -27,6 +27,7 @@ ui::Access readAccess() noexcept {
 constinit std::atomic_bool asking{};
 class Native final : public Backend {
 public:
+    explicit Native(ReviewedPrivateFolderProvider review):reviewPrivateFolder_(std::move(review)) {}
     ui::Access access() noexcept override { return readAccess(); }
     bool request(std::weak_ptr<Prompt> target) noexcept override {
         @autoreleasepool {
@@ -78,9 +79,14 @@ public:
         // Construction is deferred until here, not on start-up, enumeration,
         // selection or a permission reply. Native adapter revalidates all
         // input shape, authorization and no-output-bus gates after configure.
+        std::optional<native_raw_identity::FolderGrant> reviewed;
+        if(reviewPrivateFolder_) {
+            reviewed=reviewPrivateFolder_(destination.parent_path());
+            if(!reviewed || !reviewed->explicitlyChosen) return Open::notOpened;
+        }
         recorder_=std::make_unique<mac_raw::Recorder>();
         intent_=intent;
-        const auto started=recorder_->start(input,destination,true,true);
+        const auto started=recorder_->start(input,destination,true,true,reviewed);
         if (started==mac_raw::Recorder::Start::started) return Open::entered;
         return drained()?Open::notOpened:Open::mayOwn;
     } catch (...) { return drained()?Open::notOpened:Open::mayOwn; }
@@ -90,17 +96,25 @@ public:
     bool drained() const noexcept override { return !recorder_ || recorder_->phase()==raw_input::Phase::idle; }
     std::optional<Result> result() noexcept override {
         if (!recorder_ || !drained()) return {};
-        auto result=recorder_->takeFinished();
+        auto result=recorder_->takeFinishedWithIdentity();
         recorder_.reset();
         const auto intent=std::exchange(intent_,0);
         if (!result) return {};
-        return Result{intent,*result};
+        Result receipt{intent,result->finished};
+        if(result->identity) {
+            try { receipt.identity=std::make_shared<const native_raw_identity::Evidence>(std::move(*result->identity)); }
+            catch(...) {} // file saved even if optional handoff cannot be retained
+        }
+        return receipt;
     }
 private:
     std::unique_ptr<mac_raw::Recorder> recorder_;
     Id intent_{};
+    ReviewedPrivateFolderProvider reviewPrivateFolder_;
 };
 }
-std::unique_ptr<Backend> makeNativeBackend() { return std::make_unique<Native>(); }
+std::unique_ptr<Backend> makeNativeBackend(ReviewedPrivateFolderProvider review) {
+    return std::make_unique<Native>(std::move(review));
+}
 }
 #endif

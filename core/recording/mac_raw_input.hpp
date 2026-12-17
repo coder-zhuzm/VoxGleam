@@ -1,5 +1,8 @@
 #pragma once
 #include "core/recording/raw_input_take.hpp"
+#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+#include "core/recording/native_raw_identity.hpp"
+#endif
 #include <cmath>
 #include <string>
 
@@ -83,18 +86,21 @@ struct Lane {
 class Recorder final {
 public:
     enum class Start { started, busy, unavailable, badDestination, failedOrQuarantined };
+    struct Completed { raw::Finished finished; std::optional<native_raw_identity::Evidence> identity; };
     Recorder();
     ~Recorder();
     Recorder(const Recorder&)=delete;
     Recorder& operator=(const Recorder&)=delete;
 
     [[nodiscard]] Start start(const Selected&,const std::filesystem::path& explicitNewDirectory,
-                              bool userPressedRecord,bool ownsExclusiveInputTransport) noexcept;
+                              bool userPressedRecord,bool ownsExclusiveInputTransport,
+                              std::optional<native_raw_identity::FolderGrant> reviewedPrivateFolder={}) noexcept;
     [[nodiscard]] bool stop() noexcept; // momentary intent; keep polling until terminal
     void cancel() noexcept;
     void service() noexcept; // owner poll, <=100 ms apart while recording
     [[nodiscard]] raw::Phase phase() const noexcept;
     [[nodiscard]] std::optional<raw::Finished> takeFinished() noexcept;
+    [[nodiscard]] std::optional<Completed> takeFinishedWithIdentity() noexcept;
 private:
     struct Native;
     std::unique_ptr<Native> native_;

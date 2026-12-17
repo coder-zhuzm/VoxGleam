@@ -204,7 +204,8 @@ struct Recorder::Native {
     dispatch_queue_t events{};
     AudioObjectPropertyListenerBlock listener{},sourceListener{};
     bool sourceRegistered{};
-    std::optional<raw::Finished> finished;
+    std::optional<Recorder::Completed> finished;
+    std::shared_ptr<native_raw_identity::Writer> writer;
     Clock::time_point progress{};
     std::uint64_t seen{};
 
@@ -325,7 +326,15 @@ struct Recorder::Native {
         }
         if(!s.inputSource.drain()) return uncertain();
         if(inspect(s.selected)!=wanted) s.take.revoke(s.epoch);
-        finished=s.take.close(s.epoch,raw::Drain::closedAndDrained);
+        const auto closed=s.take.close(s.epoch,raw::Drain::closedAndDrained);
+        if(closed) {
+            finished.emplace(Recorder::Completed{*closed,{}});
+            if(writer && closed->lease==s.epoch && closed->completion==raw::Phase::sealed &&
+               closed->writer.status==TakeStatus::published && closed->writer.frames) {
+                if(auto identity=writer->takeEvidence()) finished->identity.emplace(std::move(*identity));
+            }
+        }
+        writer.reset();
         listener=nullptr; sourceListener=nullptr; events=nullptr; count=0;
         cb.reset();
         slot.store(false,std::memory_order_release);
@@ -339,7 +348,8 @@ Recorder::~Recorder() {
     if(!native_->finish()) (void)native_.release(); // uncertain native lifetime: keep disarmed refcon + process slot
 }
 Recorder::Start Recorder::start(const Selected& selected,const std::filesystem::path& dest,
-                                bool explicitClick,bool ownsTransport) noexcept try {
+                                bool explicitClick,bool ownsTransport,
+                                std::optional<native_raw_identity::FolderGrant> reviewedPrivateFolder) noexcept try {
     auto& n=*native_;
     if(n.cb || n.finished || slot.load(std::memory_order_acquire)) return Start::busy;
     const auto facts=explicitClick&&ownsTransport?inspect(selected):Facts{};
@@ -358,7 +368,11 @@ Recorder::Start Recorder::start(const Selected& selected,const std::filesystem::
     };
     if(!n.configure() || !authorized()) return fail(Start::failedOrQuarantined);
     if(!ctx->take.prepared(ctx->epoch,observed)) return fail(Start::failedOrQuarantined);
-    if(!ctx->take.start(ctx->epoch,dest,observed)) return fail(Start::badDestination);
+    if(reviewedPrivateFolder) {
+        n.writer=native_raw_identity::Writer::begin(*reviewedPrivateFolder,dest,selected.input.rate);
+        if(!n.writer) return fail(Start::badDestination);
+    }
+    if(!ctx->take.start(ctx->epoch,dest,observed,n.writer)) return fail(Start::badDestination);
     if(inspect(selected)!=facts || !n.readBack() || ctx->take.phase(ctx->epoch)!=raw::Phase::capturing)
         return fail(Start::failedOrQuarantined);
     n.startAttempted=true;
@@ -401,6 +415,14 @@ void Recorder::service() noexcept {
 raw::Phase Recorder::phase() const noexcept {
     return native_->cb?native_->cb->take.phase(native_->cb->epoch):raw::Phase::idle;
 }
-std::optional<raw::Finished> Recorder::takeFinished() noexcept {return std::exchange(native_->finished,std::nullopt);}
+std::optional<Recorder::Completed> Recorder::takeFinishedWithIdentity() noexcept {
+    auto result=std::move(native_->finished);
+    native_->finished.reset();
+    return result;
+}
+std::optional<raw::Finished> Recorder::takeFinished() noexcept {
+    const auto result=takeFinishedWithIdentity();
+    return result?std::optional{result->finished}:std::nullopt;
+}
 } // namespace voxgleam::recording::mac_raw
 #endif

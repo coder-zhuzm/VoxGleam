@@ -107,6 +107,10 @@ public:
         folder_=exactLocalParent; clearReceipt(); return true;
     }
 
+    [[nodiscard]] bool currentSavedVersion(Id seen) const noexcept {
+        return current(seen) && stage_==Stage::saved && permission_.access==Access::granted;
+    }
+
     [[nodiscard]] View view() const {
         const auto allowed=visible_ && version_;
         const auto available=allowed && !busy();

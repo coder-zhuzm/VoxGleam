@@ -11,6 +11,8 @@ echo "Proof binaries: $scratch"
 cd "$root"
 cxx=(xcrun --sdk macosx clang++ -std=c++20 -arch arm64 -I. -Icore/dsp/include)
 "${cxx[@]}" tests/mac_capture_bridge/bridge.cpp -o "$scratch/bridge-fixture"
+"${cxx[@]}" -DVOXGLEAM_BUILD_MAC_RAW_INPUT=1 tests/mac_capture_bridge/bridge.cpp -o "$scratch/bridge-identity-fixture"
+"$scratch/bridge-identity-fixture"
 "$scratch/bridge-fixture"
 "${cxx[@]}" -DVOXGLEAM_BUILD_MAC_RAW_INPUT=1 -fobjc-arc -dynamiclib \
   core/recording/mac_capture_bridge.mm core/recording/mac_raw_input.mm \
