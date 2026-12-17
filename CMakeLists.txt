@@ -96,7 +96,12 @@ if(BUILD_TESTING)
   set_tests_properties(vg_mp3_frame_probe PROPERTIES TIMEOUT 15)
   set_tests_properties(vg_suggestion_snapshot PROPERTIES TIMEOUT 20)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
-  add_test(NAME vg_release_preflight COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tests/release" -v)
+  add_executable(vg_d5_generated_manifest_fixture tests/rack/vst3_generated_manifest_fixture.cpp)
+  target_compile_features(vg_d5_generated_manifest_fixture PRIVATE cxx_std_20)
+  target_include_directories(vg_d5_generated_manifest_fixture PRIVATE "${PROJECT_SOURCE_DIR}")
+  add_test(NAME vg_release_preflight COMMAND "${CMAKE_COMMAND}" -E env
+    "VG_D5_MANIFEST_READER=$<TARGET_FILE:vg_d5_generated_manifest_fixture>"
+    "${Python3_EXECUTABLE}" -B -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tests/release" -v)
   add_test(NAME cli_wav_e2e COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_e2e.py" "$<TARGET_FILE:voxgleam>")
   option(VOXGLEAM_TEST_OFFLINE "Test audition workflow (requires libebur128 runtime)" ON)
   if(VOXGLEAM_TEST_OFFLINE)
