@@ -1,68 +1,72 @@
-name: D5 reviewed generator native proof
+name: D5 Python Windows identity diagnostic
 on:
   push:
     branches: [loop-native-d5-generator-654b486]
 permissions:
   contents: read
-concurrency:
-  group: voxgleam-d5-manifest-generator-native
-  cancel-in-progress: false
 jobs:
-  mac:
-    if: github.repository == 'coder-zhuzm/VoxGleam' && !github.event.forced
-    runs-on: xcode-27
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Round-trip inert files through Python and Apple Silicon C++ reader
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$(uname -m)" == arm64 && "$(sw_vers -productVersion)" == 27.* ]]
-          git rev-parse HEAD
-          python3 --version
-          clang++ -arch arm64 -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror \
-            -I. tests/rack/vst3_generated_manifest_fixture.cpp -o "$RUNNER_TEMP/vg-generated-reader"
-          [[ "$(lipo -archs "$RUNNER_TEMP/vg-generated-reader")" == arm64 ]]
-          export VG_D5_MANIFEST_READER="$RUNNER_TEMP/vg-generated-reader"
-          python3 -B -m unittest discover -s tests/release -p test_d5_install_manifest.py -v
   windows:
     if: github.repository == 'coder-zhuzm/VoxGleam' && !github.event.forced
     runs-on: windows-2022
-    timeout-minutes: 8
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Round-trip inert files through Python and Windows x64 C++ reader
+      - name: Compare Python stat views on stable temporary data
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          function RunChecked($name, [string[]]$argsList) {
-            & $name @argsList
-            if ($LASTEXITCODE -ne 0) { throw "$name failed: $LASTEXITCODE" }
-          }
-          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
-            throw 'Expected Windows x64'
-          }
-          RunChecked git @('rev-parse','HEAD')
-          RunChecked python @('--version')
-          $project = Join-Path $env:RUNNER_TEMP 'vox-generator-project'
-          $build = Join-Path $env:RUNNER_TEMP 'vox-generator-build'
-          New-Item -ItemType Directory -Path $project | Out-Null
           @'
-          cmake_minimum_required(VERSION 3.20)
-          project(VoxGleamGeneratedManifestProof LANGUAGES CXX)
-          add_executable(vg-generated-reader "${VG_REPO}/tests/rack/vst3_generated_manifest_fixture.cpp")
-          target_include_directories(vg-generated-reader PRIVATE "${VG_REPO}")
-          target_compile_features(vg-generated-reader PRIVATE cxx_std_20)
-          target_compile_definitions(vg-generated-reader PRIVATE _WIN32_WINNT=0x0A00)
-          target_compile_options(vg-generated-reader PRIVATE /W4 /WX /utf-8)
-          '@ | Set-Content -LiteralPath (Join-Path $project 'CMakeLists.txt') -Encoding ascii
-          $repository = $env:GITHUB_WORKSPACE.Replace('\','/')
-          RunChecked cmake @('-S',$project,'-B',$build,'-G','Visual Studio 17 2022','-A','x64',"-DVG_REPO=$repository")
-          RunChecked cmake @('--build',$build,'--config','Release','--target','vg-generated-reader')
-          $env:VG_D5_MANIFEST_READER = Join-Path $build 'Release/vg-generated-reader.exe'
-          RunChecked python @('-B','-m','unittest','discover','-s','tests/release','-p','test_d5_install_manifest.py','-v')
+          import ctypes
+          from ctypes import wintypes
+          import msvcrt
+          import os
+          from pathlib import Path
+          import sys
+          import tempfile
+
+          class Info(ctypes.Structure):
+              _fields_ = [
+                  ("attributes", wintypes.DWORD),
+                  ("created", wintypes.FILETIME),
+                  ("accessed", wintypes.FILETIME),
+                  ("written", wintypes.FILETIME),
+                  ("volume", wintypes.DWORD),
+                  ("size_hi", wintypes.DWORD),
+                  ("size_lo", wintypes.DWORD),
+                  ("links", wintypes.DWORD),
+                  ("index_hi", wintypes.DWORD),
+                  ("index_lo", wintypes.DWORD),
+              ]
+
+          call = ctypes.windll.kernel32.GetFileInformationByHandle
+          call.argtypes = (wintypes.HANDLE, ctypes.POINTER(Info))
+          call.restype = wintypes.BOOL
+          fields = ("st_dev", "st_ino", "st_mode", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
+          print("Python", sys.version.split()[0])
+          variants = {}
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp).resolve()
+              for i in range(24):
+                  path = root / f"synthetic-{i}.txt"
+                  path.write_bytes(b"constant inert bytes\n")
+                  before = os.lstat(path)
+                  fd = os.open(path, os.O_RDONLY | os.O_BINARY)
+                  try:
+                      through = os.fstat(fd)
+                      assert os.read(fd, before.st_size) == b"constant inert bytes\n"
+                      again = os.lstat(path)
+                      final = os.fstat(fd)
+                      assert tuple(getattr(before, k) for k in fields) == tuple(getattr(again, k) for k in fields)
+                      assert tuple(getattr(through, k) for k in fields) == tuple(getattr(final, k) for k in fields)
+                      changed = tuple(k for k in fields if getattr(before, k) != getattr(through, k))
+                      variants[changed] = variants.get(changed, 0) + 1
+                      got = Info()
+                      assert call(msvcrt.get_osfhandle(fd), ctypes.byref(got))
+                      if i < 2 or (changed and variants[changed] == 1):
+                          print("stable-field-differences", [(k,getattr(before,k),getattr(through,k)) for k in changed])
+                          print("native size/links/id match", got.size_hi == 0 and got.size_lo == before.st_size,
+                                got.links == before.st_nlink, (got.index_hi << 32) | got.index_lo == before.st_ino)
+                  finally:
+                      os.close(fd)
+          print("snapshot mismatch summary", variants)
+          '@ | python -B -
+          if ($LASTEXITCODE -ne 0) { throw "diagnostic failed: $LASTEXITCODE" }
