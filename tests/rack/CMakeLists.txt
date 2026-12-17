@@ -132,3 +132,11 @@ target_include_directories(vg_scene_catalog_review PRIVATE "${PROJECT_SOURCE_DIR
 target_link_libraries(vg_scene_catalog_review PRIVATE Threads::Threads)
 add_test(NAME vg_scene_catalog_review COMMAND vg_scene_catalog_review)
 set_tests_properties(vg_scene_catalog_review PROPERTIES TIMEOUT 20)
+
+if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(vg_vst3_file_identity vst3_file_identity_test.cpp)
+  target_compile_features(vg_vst3_file_identity PRIVATE cxx_std_20)
+  target_include_directories(vg_vst3_file_identity PRIVATE "${PROJECT_SOURCE_DIR}")
+  add_test(NAME vg_vst3_file_identity COMMAND vg_vst3_file_identity)
+  set_tests_properties(vg_vst3_file_identity PROPERTIES TIMEOUT 20)
+endif()
