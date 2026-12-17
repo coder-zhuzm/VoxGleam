@@ -181,3 +181,9 @@
 
 - [场景备份修复](acceptance/D5-scene-safe-copy.md)会列出当前会话不可用的所有插件槽。显式确认后只从新副本的当前配置清空这些槽；不会移位、覆盖原备份、修改编辑中的配置或自定义库，也不会批准、替换或加载插件。副本可重新打开预览，不会自动应用。
 - Linux 集中回归 **56/56**，独立 JUCE 窗实测文件选择、完整槽位预览、取消、不写入原目录、成功另存／重新打开，以及路由许可变化后迟到选择不落盘。[Windows x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49957374669/job/153983836180)与 [Mac 27.0.1 Apple Silicon](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49957374669/job/153983836571)分别完成原生桌面构建和 2/2 无设备核心测试，未在这两端操作该窗口。冻结试装包未改，未连接真实声卡或第三方宿主，不保证识别所有映射网络卷。
+
+## 2026-12-17 · 伴奏 MP3 波形的两段独立验证
+
+- [Mac 27 Apple Silicon 原生解码](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49957086988/job/153982865609)：固定合成单声道 CBR 和双声道 VBR 在自有子进程实际解码；父端只接收定长波形数据。测试子进程在真实解码后人为停住，取消或超时均回收子进程并保留之前预览。文件被替换或选择代次过期时拒绝回填；不等于可中断所有系统 I/O。
+- [Linux JUCE 独立界面夹具](../tests/desktop/mp3_rack_panel_fixture/README.md)使用实际 RackPanel 画出真 WAV，并用模拟回包测试预览替换、取消、超时、过期选择和离开机架；不使用真实 MP3 解码、系统文件选择器或输出设备。两段测试相互独立，不能合称产品端到端验证。
+- 运行原生解码夹具：`python3 -B tests/desktop/vg_mac_mp3_preview_composition_runner.py`（Mac 27 arm64，需已安装 Xcode 工具，无参数）。默认桌面、导入类型、冻结试装包和播放路径均未改。尚无真实文件导入或系统沙箱验证。

@@ -2,7 +2,9 @@
 // Compile into an owner-private mktemp directory /private/tmp/vg-mac-worker-proof.*
 // with the fixed binary basename vg_mac_mp3_worker_lifecycle_proof. The only
 // executable inspected or spawned is this proof's own currently mapped image.
-// No media/source paths, codec, devices, external executable, or OS settings.
+// Default: no media, codec, devices, external executable, or OS settings.
+// Optional developer-only composition: fixed sealed synthetic inputs through
+// the same private self-image boundary; per-socket SIGPIPE policy only.
 #if !defined(__APPLE__) || (!defined(__aarch64__) && !defined(__arm64__))
 #error "This synthetic proof requires native macOS arm64"
 #endif
@@ -43,6 +45,13 @@
 #include <thread>
 #include <unistd.h>
 #include <utility>
+#if defined(VG_MAC_MP3_PROCESS_COMPOSITION)
+#include "apps/desktop/apple_mp3_waveform_candidate.hpp"
+#include "tests/desktop/vg_mp3_waveform_wire.hpp"
+#include <CommonCrypto/CommonDigest.h>
+#include <memory>
+#include <sys/socket.h>
+#endif
 #if !defined(O_NOFOLLOW_ANY) || !defined(O_EVTONLY) || !defined(AT_SYMLINK_NOFOLLOW_ANY) || \
     !defined(POSIX_SPAWN_CLOEXEC_DEFAULT)
 #error "Required Darwin no-link and default-close spawn flags are unavailable"
@@ -51,7 +60,11 @@
 namespace {
 using namespace std::chrono_literals;
 using Clock=std::chrono::steady_clock;
+#if defined(VG_MAC_MP3_PROCESS_COMPOSITION)
+constexpr char childFlag[]="--synthetic-mac-mp3-wave-proof-v1";
+#else
 constexpr char childFlag[]="--synthetic-mac-worker-proof-v1";
+#endif
 constexpr char fixedBasename[]="vg_mac_mp3_worker_lifecycle_proof";
 constexpr char runRoot[]="/private/tmp";
 constexpr char workPrefix[]="vg-mac-worker-proof.";
@@ -97,11 +110,25 @@ Reply makeReply(std::uint64_t ticket,std::span<const std::uint8_t> input,bool ve
     put(raw,8,ticket,8); put(raw,16,checksum(input),8);
     return raw;
 }
-bool checkPipe(int fd,int access) {
+bool checkProofFd(int fd,int access) {
+#if defined(VG_MAC_MP3_PROCESS_COMPOSITION)
+    (void)access; // socketpair roles are imposed by shutdown before spawn
+    struct stat info{};
+    const auto mode=::fcntl(fd,F_GETFL);
+    int kind{};
+    socklen_t length=sizeof(kind);
+    struct sockaddr_storage address{};
+    socklen_t addressSize=sizeof(address);
+    return ::fstat(fd,&info)==0 && S_ISSOCK(info.st_mode) && mode>=0 && !(mode&O_NONBLOCK) &&
+        ::getsockopt(fd,SOL_SOCKET,SO_TYPE,&kind,&length)==0 && kind==SOCK_STREAM &&
+        ::getsockname(fd,reinterpret_cast<struct sockaddr*>(&address),&addressSize)==0 &&
+        address.ss_family==AF_UNIX;
+#else
     struct stat info{};
     const auto mode=::fcntl(fd,F_GETFL);
     return ::fstat(fd,&info)==0 && S_ISFIFO(info.st_mode) &&
         mode>=0 && (mode&O_ACCMODE)==access && !(mode&O_NONBLOCK);
+#endif
 }
 bool verifyWorkerDescriptors() {
     // The entire live FD table is checked before reading any protocol bytes,
@@ -117,7 +144,7 @@ bool verifyWorkerDescriptors() {
         seen[static_cast<std::size_t>(fd)]=true;
     }
     if (::fcntl(leakSentinel,F_GETFD)!=-1 || errno!=EBADF ||
-        !checkPipe(childIn,O_RDONLY) || !checkPipe(childOut,O_WRONLY)) return false;
+        !checkProofFd(childIn,O_RDONLY) || !checkProofFd(childOut,O_WRONLY)) return false;
     struct stat nullDevice{};
     if (::lstat(stdioNull,&nullDevice)!=0 || !S_ISCHR(nullDevice.st_mode)) return false;
     for (int fd=0;fd<3;++fd) {
@@ -154,7 +181,7 @@ bool writeReply(std::span<const std::uint8_t> data) {
     }
     return true;
 }
-[[noreturn]] void worker() {
+[[maybe_unused,noreturn]] void worker() {
     const struct rlimit noCore{0,0};
     if (::setrlimit(RLIMIT_CORE,&noCore)!=0 || !verifyWorkerDescriptors()) ::_exit(31);
     verifySelfInWorker();
@@ -298,7 +325,7 @@ struct NotOwnedOps {
     pid_t reap(pid_t pid,int&) const noexcept { ++counts.reaps; return pid; }
 };
 
-void proveNoUnownedSignal() {
+[[maybe_unused]] void proveNoUnownedSignal() {
     // No real PIDs or system signals in these injected ownership regressions.
     FakeCounts lostOnExit, lostOnFinish, ambiguous, unrelated;
     {
@@ -581,7 +608,7 @@ Receipt finish(Job& job) {
     require(::waitpid(receipt.pid,&unused,WNOHANG)==-1 && errno==ECHILD,"still a waitable proof child");
     return receipt;
 }
-void expect(Mode mode,std::chrono::milliseconds ms,Outcome why,const char* label) {
+[[maybe_unused]] void expect(Mode mode,std::chrono::milliseconds ms,Outcome why,const char* label) {
     Owner owner;
     const auto ticket=owner.next();
     Job task(owner,ticket,mode,ms);
@@ -596,9 +623,17 @@ void expect(Mode mode,std::chrono::milliseconds ms,Outcome why,const char* label
     if (why==Outcome::childSignal) require(WIFSIGNALED(receipt.status) && WTERMSIG(receipt.status)==SIGTERM,label);
     std::printf("PASS %s: child reaped\n",label);
 }
+#if defined(VG_MAC_MP3_PROCESS_COMPOSITION)
+#include "tests/desktop/vg_mac_mp3_preview_composition.inc"
+#endif
 } // namespace
 
 int main(int argc,char** argv) try {
+#if defined(VG_MAC_MP3_PROCESS_COMPOSITION)
+    if (argc==2 && std::string_view(argv[1])==childFlag) mp3Worker();
+    require(argc==1,"standalone proof accepts no custom media, path or executable");
+    return mp3Composition();
+#else
     if (argc==2 && std::string_view(argv[1])==childFlag) worker();
     require(argc==1,"standalone proof accepts no path, binary or user data");
     // Inherited SIG_IGN can survive exec and auto-reap a child. Set a
@@ -663,6 +698,7 @@ int main(int argc,char** argv) try {
         std::puts("PASS pending cancel killed/reaped child, invalidated generation, no publication");
     }
     return 0;
+#endif
 } catch (const std::exception& error) {
     std::fprintf(stderr,"FAIL: %s\n",error.what());
     return 1;
