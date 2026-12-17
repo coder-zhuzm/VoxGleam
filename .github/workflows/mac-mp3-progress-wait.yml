@@ -1,0 +1,21 @@
+name: Native Mac MP3 wait policy and exact composition
+on:
+  push:
+    branches: ['verify/mac-mp3-progress-wait-20261218']
+permissions:
+  contents: read
+jobs:
+  exact-native-composition:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          sw_vers
+          binary="$(mktemp -t vg-progress)"
+          trap 'rm -f "$binary"' EXIT
+          clang++ -std=c++20 -Wall -Wextra -Werror -I . tests/desktop/mac_mp3_progress_wait_test.cpp -o "$binary"
+          "$binary"
+          python3 -B tests/desktop/vg_mac_mp3_exact_helper_composition_runner.py
