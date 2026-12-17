@@ -1,0 +1,17 @@
+name: Native Mac standalone MP3 helper
+on:
+  push:
+    branches: ['verify/mac-mp3-standalone-helper-20261217']
+permissions:
+  contents: read
+jobs:
+  native-helper:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          sw_vers
+          python3 -B tests/desktop/vg_mac_mp3_decode_helper_runner.py
