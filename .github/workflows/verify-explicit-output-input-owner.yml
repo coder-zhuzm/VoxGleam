@@ -1,0 +1,56 @@
+name: Optional CoreAudio output and offline capture contract native build
+on:
+  push:
+    branches: [validation/explicit-output-and-raw-input-owner-20261217]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: xcode-27
+            mode: mac-output
+          - runner: windows-2022
+            mode: windows-chooser
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 23
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Native desktop compile only with safely scoped options
+        shell: bash
+        env:
+          BUILD_MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          juce="${RUNNER_TEMP}/vg-juce-device"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          if [[ "$BUILD_MODE" == windows-chooser ]]; then
+            args=(-G "Visual Studio 17 2022" -A x64 -DVOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT=OFF)
+          else
+            test "$(uname -m)" = arm64
+            sw_vers
+            args=(-G Ninja -DCMAKE_OSX_ARCHITECTURES=arm64 -DVOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT=ON)
+          fi
+          cmake -S . -B native_build "${args[@]}" -DCMAKE_BUILD_TYPE=Release -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER=ON -DVOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE=OFF -DVOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE=OFF -DVOXGLEAM_BUILD_MAC_LIVE_LAB=OFF -DVOXGLEAM_ENABLE_DESKTOP_SMOKE=OFF -DVOXGLEAM_BUILD_LOCAL_REVIEW_TOOLS=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          cmake --build native_build --config Release --target VoxGleamDesktop vg_raw_input_take vg_stem_take voxgleam-suggestion-review --parallel 2
+      - name: Verify mono synthetic writer and CLI without real I/O or model service
+        shell: bash
+        run: |
+          set -euo pipefail
+          ctest --test-dir native_build -C Release -R '^vg_(raw_input_take|stem_take)$' --no-tests=error --output-on-failure
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            exe=native_build/Release/voxgleam-suggestion-review.exe
+          else
+            exe=native_build/voxgleam-suggestion-review
+            app=native_build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.app
+            test -x "$app/Contents/MacOS/VoxGleam"
+            nm -u "$app/Contents/MacOS/VoxGleam" > symbols.txt
+            grep -q _AudioOutputUnitStart symbols.txt
+            ! /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$app/Contents/Info.plist"
+          fi
+          python3 -B tests/recommend/suggestion_review_saved_smoke.py "$exe"
