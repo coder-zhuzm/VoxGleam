@@ -29,7 +29,7 @@ namespace juce {
 class RackPreviewProofChooser {
 public:
     using Completed=std::function<void(const RackPreviewProofChooser&)>;
-    RackPreviewProofChooser(const String&,const File&,const String&) {}
+    RackPreviewProofChooser(const String&,const File&,const String& pattern) { lastPattern=pattern; }
     ~RackPreviewProofChooser() { if (pending==this) pending=nullptr; }
     void launchAsync(int,Completed complete) {
         proof::require(!pending,"chooser replacement happened before retirement");
@@ -44,6 +44,7 @@ public:
         current->completed_(*current);
     }
     static inline RackPreviewProofChooser* pending{};
+    static inline String lastPattern;
 private:
     File result_;
     Completed completed_;
@@ -194,8 +195,21 @@ private:
                     BlockedReaders::wait(fake->releaseReader);
                     fake->backingSawStop=stop.stop_requested();
                 }
+#if defined(VG_NATIVE_MP3_RACK_FIXTURE)
+                require(p.extension()!=".mp3","MP3 bypassed the opt-in reader");
+#endif
                 return voxgleam::desktop::rackPreviewProofRead(p,stop);
             },
+#if defined(VG_NATIVE_MP3_RACK_FIXTURE)
+            [fake=fakes](const fs::path& p,std::stop_token stop) {
+                if(p.filename()=="strict-drain.mp3") {
+                    fake->backingEntered=true;
+                    BlockedReaders::wait(fake->releaseReader);
+                    fake->backingSawStop=stop.stop_requested();
+                }
+                return voxgleam::desktop::rackPreviewProofRead(p,stop);
+            },
+#endif
         };
     }
     juce::TextButton& scanButton() {
@@ -211,7 +225,14 @@ private:
                 return *b;
         throw std::runtime_error("actual RackPanel import/cancel button not available");
     }
-    void openChooser() { importButton(false).onClick(); }
+    void openChooser() {
+        importButton(false).onClick();
+#if defined(VG_NATIVE_MP3_RACK_FIXTURE)
+        require(juce::RackPreviewProofChooser::lastPattern.contains("*.mp3"),"opt-in chooser did not expose MP3");
+#else
+        require(!juce::RackPreviewProofChooser::lastPattern.contains("*.mp3"),"default chooser unexpectedly exposes MP3");
+#endif
+    }
     void choice(const juce::File& f) { openChooser(); juce::RackPreviewProofChooser::settle(f); }
     void next(Stage s) { stage=s; fence=Clock::now()+4s; }
     Pixels wavePixels() {

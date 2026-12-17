@@ -27,7 +27,11 @@ public:
     using Preview=voxgleam::rack::BackingPreview;
     struct Readers {
         std::function<Inventory(std::stop_token)> inventory;
-        std::function<Preview(const std::filesystem::path&,std::stop_token)> backing;
+        using BackingReader=std::function<Preview(const std::filesystem::path&,std::stop_token)>;
+        BackingReader backing;
+        // Only supplied by an explicit developer build with a supervised worker.
+        // This callback must not decode in-process or open an audio device.
+        BackingReader supervisedMp3{};
     };
 
     // Binds a drain to this instance and this exact leave generation. An
@@ -282,11 +286,20 @@ private:
         backingPick_.setEnabled(!backingChooser_ && (!reading || !backingWorker_.stopping()));
         repaint();
     }
+    [[nodiscard]] bool supervisedMp3Available() const noexcept {
+#if defined(__APPLE__) && defined(__arm64__)
+        return static_cast<bool>(readers_.supervisedMp3);
+#else
+        return false;
+#endif
+    }
     void chooseBacking() {
         if(backingChooser_ || backingWorker_.active() || !advance(backingEpoch_)) return;
         const auto initial=backing_?asFile(backing_->source).getParentDirectory():juce::File{};
         const auto epoch=backingEpoch_;
-        backingChooser_=std::make_unique<juce::FileChooser>(t("选择伴奏文件"),initial,voxgleam::desktop::backingPickerPattern());
+        auto pattern=voxgleam::desktop::backingPickerPattern();
+        if(supervisedMp3Available()) pattern+=";*.mp3";
+        backingChooser_=std::make_unique<juce::FileChooser>(t("选择伴奏文件"),initial,pattern);
         backingChooser_->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,
            [safe=juce::Component::SafePointer<RackPanel>(this),epoch](const juce::FileChooser& chooser) {
                if(!safe) return;
@@ -315,7 +328,9 @@ private:
 
     void beginBacking(const juce::File& picked) {
         if(backingWorker_.active() || !advance(backingEpoch_)) return;
-        const bool started=backingWorker_.start(backingEpoch_,[read=readers_.backing,picked](std::stop_token stop) {
+        const auto& read = supervisedMp3Available() && picked.hasFileExtension("mp3")
+            ? readers_.supervisedMp3 : readers_.backing;
+        const bool started=backingWorker_.start(backingEpoch_,[read,picked](std::stop_token stop) {
             BackingResult result;
             try {
                 auto value=read(nativePath(picked),stop);
