@@ -1,0 +1,33 @@
+name: Native Mac MP3 RackPanel fixture
+on:
+  push:
+    branches: ['verify/mac-mp3-rack-native-20261217']
+    paths:
+      - 'tests/desktop/mp3_rack_panel_fixture/**'
+      - 'tests/desktop/vg_mac_mp3_rack_runner.py'
+permissions:
+  contents: read
+jobs:
+  native-rack-preview:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: juce-framework/JUCE
+          ref: d6181bde38d858c283c3b7bf699ce6340c050b5d
+          path: juce-pinned
+          persist-credentials: false
+      - name: Build actual RackPanel against the fixed native decoder worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers
+          test "$(uname -m)" = arm64
+          test "$(git -C juce-pinned rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cmake -S tests/desktop/mp3_rack_panel_fixture -B build/rack-native -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOT_TEST_JUCE_SOURCE="$PWD/juce-pinned" -DVG_NATIVE_MP3_RACK_FIXTURE=ON
+          cmake --build build/rack-native --target vg_mp3_rack_panel_fixture --parallel 3
+          python3 -B tests/desktop/vg_mac_mp3_rack_runner.py "$PWD/build/rack-native/vg_mp3_rack_panel_fixture"
