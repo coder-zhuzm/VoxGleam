@@ -44,26 +44,35 @@ public:
         }
     }
     endpoints::Snapshot readInputs() noexcept override { return endpoints::readSnapshot({}); }
-    bool supported(const mac_raw::Selected& selected) noexcept override try {
+    bool supported(const mac_raw::Selected& input) noexcept override {
+        return inspectInput(input)==InputStatus::selectable;
+    }
+    InputStatus inspectInput(const mac_raw::Selected& selected) noexcept override try {
         using namespace endpoints::hal;
         const auto& c=selected.input;
-        if (!c.input || c.input>std::numeric_limits<AudioDeviceID>::max() ||
-            (c.rate!=44100 && c.rate!=48000) || !c.channels || c.channels>32 || c.monoChannel>=c.channels)
-            return false;
+        if (!c.input || c.input>std::numeric_limits<AudioDeviceID>::max() || selected.uid.empty())
+            return InputStatus::identity;
+        if (!c.channels || c.channels>32 || c.monoChannel>=c.channels) return InputStatus::channelCount;
+        if (c.rate!=44100 && c.rate!=48000) return InputStatus::unsupportedRate;
         const auto device=static_cast<AudioDeviceID>(c.input);
-        if (stringProperty(device,kAudioDevicePropertyDeviceUID)!=selected.uid || selected.uid.empty()) return false;
-        UInt32 alive{},period{};
+        if (stringProperty(device,kAudioDevicePropertyDeviceUID)!=selected.uid) return InputStatus::identity;
+        UInt32 alive{},period{},bytes{};
+        Float64 nominal{};
+        const auto streams=property(kAudioDevicePropertyStreams,kAudioDevicePropertyScopeInput);
+        if (!get(device,property(kAudioDevicePropertyDeviceIsAlive),alive) || !alive ||
+            AudioObjectGetPropertyDataSize(device,&streams,0,nullptr,&bytes)!=noErr ||
+            !get(device,property(kAudioDevicePropertyBufferFrameSize),period) ||
+            !get(device,property(kAudioDevicePropertyNominalSampleRate),nominal))
+            return InputStatus::unreadable;
+        if (bytes!=sizeof(AudioStreamID)) return InputStatus::streamLayout;
         AudioStreamID stream{};
         AudioStreamBasicDescription format{};
-        return get(device,property(kAudioDevicePropertyDeviceIsAlive),alive) && alive &&
-               get(device,property(kAudioDevicePropertyBufferFrameSize),period) && period &&
-               period<=StemTake::maxFrames &&
-               get(device,property(kAudioDevicePropertyStreams,kAudioObjectPropertyScopeInput),stream) && stream &&
-               get(stream,property(kAudioStreamPropertyVirtualFormat),format) &&
-               format.mSampleRate==c.rate && format.mChannelsPerFrame==c.channels &&
-               format.mFormatID==kAudioFormatLinearPCM && format.mFramesPerPacket==1 &&
-               format.mBytesPerFrame && format.mBitsPerChannel;
-    } catch (...) { return false; }
+        if (!get(device,streams,stream) || !stream || !get(stream,property(kAudioStreamPropertyVirtualFormat),format))
+            return InputStatus::unreadable;
+        return assessStream({period,nominal,format.mSampleRate,format.mChannelsPerFrame,format.mFramesPerPacket,
+                             format.mBytesPerFrame,format.mBitsPerChannel,format.mFormatID==kAudioFormatLinearPCM},
+                            c.rate,c.channels);
+    } catch (...) { return InputStatus::unreadable; }
     Open open(Id intent,const mac_raw::Selected& input,const fs::path& destination) noexcept override try {
         if (!intent || recorder_ || readAccess()!=ui::Access::granted) return Open::notOpened;
         // Construction is deferred until here, not on start-up, enumeration,

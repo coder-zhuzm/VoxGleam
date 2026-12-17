@@ -2,6 +2,7 @@
 #include "core/recording/mac_raw_input.hpp"
 #include "core/recording/raw_capture_workflow.hpp"
 #include "core/rack/mac_endpoint_registry.hpp"
+#include <algorithm>
 #include <utility>
 
 namespace voxgleam::recording::mac_capture {
@@ -16,6 +17,26 @@ struct Prompt final {
     void finish() noexcept { completed.store(true,std::memory_order_release); }
 };
 
+enum class InputStatus {
+    selectable, identity, transport, channelCount, unknownRate, unsupportedRate,
+    streamLayout, format, unreadable, noInput, scanFailed
+};
+
+// Read-only HAL facts. Property reads and transport remain separately
+// fenced on the native path; these facts are not authority to open a unit.
+struct StreamFacts {
+    std::uint32_t period{};
+    double nominal{},actual{};
+    unsigned channels{},framesPerPacket{},bytesPerFrame{},bitsPerChannel{};
+    bool linearPcm{};
+};
+[[nodiscard]] inline InputStatus assessStream(const StreamFacts& f,unsigned rate,unsigned channels) noexcept {
+    if (!f.period || f.period>StemTake::maxFrames || f.nominal!=rate || f.actual!=rate ||
+        f.channels!=channels || !f.linearPcm || f.framesPerPacket!=1 || !f.bytesPerFrame ||
+        !f.bitsPerChannel) return InputStatus::format;
+    return InputStatus::selectable;
+}
+
 // Control thread only (except Prompt). No output API or System Settings launch.
 struct Backend {
     virtual ~Backend()=default;
@@ -23,6 +44,9 @@ struct Backend {
     virtual bool request(std::weak_ptr<Prompt>) noexcept=0;
     virtual endpoints::Snapshot readInputs() noexcept=0;
     virtual bool supported(const mac_raw::Selected&) noexcept=0;
+    virtual InputStatus inspectInput(const mac_raw::Selected& input) noexcept {
+        return supported(input)?InputStatus::selectable:InputStatus::format;
+    }
     enum class Open { entered, notOpened, mayOwn };
     struct Result { Id intent; raw_input::Finished take; };
     virtual Open open(Id,const mac_raw::Selected&,const fs::path&) noexcept=0;
@@ -38,6 +62,10 @@ struct InputRow {
     std::uint32_t object{}; // ephemerally scoped here, never saved in a project
     std::string name;
     unsigned channels{},rate{};
+    InputStatus status{InputStatus::selectable};
+    [[nodiscard]] bool selectable() const noexcept {
+        return catalog && object && status==InputStatus::selectable;
+    }
 };
 
 // One bridge per mounted owner; host calls tick on its serialized control
@@ -79,7 +107,7 @@ public:
     void leave() {
         visible_=false;
         prompt_.reset(); promptId_=0;
-        selected_={}; selectedRow_={}; catalog_={}; revision_=0;
+        selected_={}; selectedRow_={}; catalog_={}; offered_.clear(); revision_=0;
         revoke(workflow_.disappear());
         if (active_) settle();
     }
@@ -104,17 +132,32 @@ public:
         }
         catalog_=std::move(fresh);
         revision_=++next_;
+        offered_.clear();
         std::vector<InputRow> result;
-        for (const auto& r:catalog_.rows)
-            if (catalog_.lookup(endpoints::Side::input,r.object) && valid(r))
-                result.push_back({revision_,r.object,
-                                  r.name.find(r.uid)==r.name.npos?r.name:std::string{},
-                                  r.input.channels,r.rate});
+        // A zero-id informational row allows the Mac view to explain empty
+        // or failed enumeration without reporting it as an offered endpoint.
+        if (!catalog_.ok) return {{0,0,{},0,0,InputStatus::scanFailed}};
+        for (const auto& r:catalog_.rows) {
+            if (!r.input.channels) continue; // output-only endpoints are not microphones
+            auto status=policy(r);
+            if (catalog_.lookup(endpoints::Side::input,r.object)!=&r) status=InputStatus::identity;
+            if (status==InputStatus::selectable) {
+                // No selected channel, granted permission, or capture lease
+                // is implied by inspecting the static stream properties.
+                const mac_raw::Selected preview{{r.object,0,revision_,r.rate,r.input.channels,0},r.uid};
+                status=backend_->inspectInput(preview);
+            }
+            if (status==InputStatus::selectable) offered_.push_back(r.object);
+            result.push_back({revision_,r.object,r.uid.empty() || r.name.find(r.uid)!=r.name.npos?
+                                  std::string{}:r.name,r.input.channels,r.rate,status});
+        }
+        if (result.empty()) return {{0,0,{},0,0,InputStatus::noInput}};
         return result;
     }
     bool choose(Id seen,Id catalogRevision,std::uint32_t object,unsigned explicitChannel) {
         if (!visible_ || active_ || !catalogRevision || catalogRevision!=revision_ ||
-            next_==std::numeric_limits<Id>::max() || seen!=view().version) return false;
+            next_==std::numeric_limits<Id>::max() || seen!=view().version ||
+            std::find(offered_.begin(),offered_.end(),object)==offered_.end()) return false;
         const auto* row=catalog_.lookup(endpoints::Side::input,object);
         if (!row || !valid(*row) || explicitChannel>=row->input.channels) return false;
         mac_raw::Selected next{{row->object,++next_,revision_,row->rate,row->input.channels,explicitChannel},row->uid};
@@ -180,12 +223,17 @@ public:
         settle();
     }
 private:
-    static bool valid(const endpoints::Endpoint& r) noexcept {
+    static InputStatus policy(const endpoints::Endpoint& r) noexcept {
         using T=endpoints::Transport;
-        return r.object && !r.uid.empty() && r.uid.size()<=1024 && r.uid.find('\0')==r.uid.npos &&
-            r.input.channels && r.input.channels<=32 && (r.rate==44100 || r.rate==48000) &&
-            (r.transport==T::builtIn || r.transport==T::usb || r.transport==T::bluetooth);
+        if (!r.object || r.uid.empty() || r.uid.size()>1024 || r.uid.find('\0')!=r.uid.npos)
+            return InputStatus::identity;
+        if (r.transport!=T::builtIn && r.transport!=T::usb && r.transport!=T::bluetooth)
+            return InputStatus::transport;
+        if (!r.input.channels || r.input.channels>32) return InputStatus::channelCount;
+        if (!r.rate) return InputStatus::unknownRate;
+        return r.rate==44100 || r.rate==48000?InputStatus::selectable:InputStatus::unsupportedRate;
     }
+    static bool valid(const endpoints::Endpoint& r) noexcept {return policy(r)==InputStatus::selectable;}
     static bool sameInput(const endpoints::Endpoint& a,const endpoints::Endpoint& b) noexcept {
         return valid(a) && valid(b) && a.object==b.object && a.uid==b.uid && a.transport==b.transport &&
                a.rate==b.rate && a.input==b.input;
@@ -240,6 +288,7 @@ private:
     std::unique_ptr<Backend> backend_;
     ui::Workflow workflow_;
     endpoints::Snapshot catalog_;
+    std::vector<std::uint32_t> offered_;
     endpoints::Endpoint selectedRow_;
     mac_raw::Selected selected_;
     std::shared_ptr<Prompt> prompt_;

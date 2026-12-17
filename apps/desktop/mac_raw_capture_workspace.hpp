@@ -2,6 +2,7 @@
 #include "apps/desktop/raw_capture_host.hpp"
 #include "core/recording/mac_capture_bridge.hpp"
 #include "core/rack/endpoint_inventory.hpp"
+#include <algorithm>
 #include <utility>
 #ifdef __APPLE__
 #include <fcntl.h>
@@ -14,11 +15,29 @@ namespace desktop::mac_capture_app {
 using Bridge=voxgleam::recording::mac_capture::Bridge;
 using Backend=voxgleam::recording::mac_capture::Backend;
 using Row=voxgleam::recording::mac_capture::InputRow;
+using InputStatus=voxgleam::recording::mac_capture::InputStatus;
 using Host=raw_capture_host::Host<Bridge>;
 namespace fs=std::filesystem;
 namespace gui=juce;
 using Completion=std::function<void()>;
 inline gui::String t(const char* text) {return gui::String::fromUTF8(text);}
+
+inline gui::String inputReason(InputStatus status) {
+    switch (status) {
+        case InputStatus::selectable: return t("设备预检通过。选一个通道；不会启动录音。");
+        case InputStatus::identity: return t("设备身份不唯一或已变化，不能确认选择。");
+        case InputStatus::transport: return t("此设备类型未接入录音（如虚拟或聚合设备）。");
+        case InputStatus::channelCount: return t("录音仅支持 1–32 个输入声道的设备。");
+        case InputStatus::unknownRate: return t("系统未报告可核验的输入采样率。");
+        case InputStatus::unsupportedRate: return t("当前采样率不支持；录音仅支持 44.1 或 48 kHz。");
+        case InputStatus::streamLayout: return t("当前输入不是单一音频流，暂不能录音。");
+        case InputStatus::format: return t("当前流格式或缓冲区与录音要求不符。");
+        case InputStatus::unreadable: return t("当前输入参数未能核验。请关闭后重新查看。");
+        case InputStatus::noInput: return t("本次未检测到输入设备。播放设备不列在这里。");
+        case InputStatus::scanFailed: return t("未能读取系统输入目录；不表示没有麦克风。");
+    }
+    return t("未能核验此输入。");
+}
 
 // Workbench-confined mutually exclusive transport. Revoking a permit does
 // not drop ownership. Only retention of the actual lease by Bridge decides
@@ -199,32 +218,54 @@ private:
     void showInputs(const std::vector<Row>& rows,Host::Services::InputComplete complete) {
         struct Fields : gui::Component {
             gui::ComboBox input,channel;
+            gui::Label reason;
+            void explain(const gui::String& text) {
+                reason.setText(text,gui::dontSendNotification);
+                reason.setTooltip(text);
+            }
             Fields() {
-                addAndMakeVisible(input);addAndMakeVisible(channel);
+                addAndMakeVisible(input);addAndMakeVisible(channel);addAndMakeVisible(reason);
+                reason.setComponentID("raw.input-dialog-status");
+                reason.setMinimumHorizontalScale(.84f);
+                reason.setFont(gui::Font(gui::FontOptions(13.f)));
                 input.setComponentID("raw.input-dialog-device");
                 channel.setComponentID("raw.input-dialog-channel");
                 input.setTitle(t("输入设备"));channel.setTitle(t("录制通道"));
                 input.setTextWhenNothingSelected(t("请选择输入设备"));
                 channel.setTextWhenNothingSelected(t("请选择录制通道"));
-                channel.setEnabled(false);setSize(490,72);
+                channel.setEnabled(false);setSize(510,105);
             }
             void resized() override {
                 auto r=getLocalBounds();
                 input.setBounds(r.removeFromTop(31));r.removeFromTop(8);channel.setBounds(r.removeFromTop(31));
+                reason.setBounds(r.withTrimmedTop(4));
             }
         };
         if (retiring_ || !isShowing() || rows.empty() || inputs_ || chooser_) {complete({});return;}
         auto choices=std::make_shared<Fields>();
         auto dialog=std::make_unique<gui::AlertWindow>(t("选录制输入"),
-            t("分别选定设备和一个录制通道。确认选择不会启动麦克风。"),
+            t("查看输入的当前状态。应用不会改变设备、采样率或系统默认设置。"),
             gui::MessageBoxIconType::NoIcon,this);
         dialog->setComponentID("raw.input-dialog");
         auto snapshot=std::make_shared<const std::vector<Row>>(rows);
-        for (std::size_t i=0;i<rows.size();++i) {
-            auto name=gui::String::fromUTF8(rows[i].name.c_str()).removeCharacters("\r\n\t").trim().substring(0,75);
-            if (name.isEmpty()) name=t("未命名输入");
-            auto label=gui::String(int(i+1))+"  "+name+"  · "+gui::String(rows[i].rate)+" Hz";
-            choices->input.addItem(label,static_cast<int>(i+1));
+        const auto allNoDevices=rows.size()==1 &&
+            (rows.front().status==InputStatus::noInput || rows.front().status==InputStatus::scanFailed);
+        const auto anySelectable=std::any_of(rows.begin(),rows.end(),[](const auto& row){return row.selectable();});
+        if (allNoDevices) {
+            choices->input.setEnabled(false);
+            choices->input.setTextWhenNothingSelected(t("没有可选输入"));
+            choices->explain(inputReason(rows.front().status));
+        } else {
+            choices->explain(anySelectable?t("选择输入及通道；不会自动录音。"):
+                t("当前没有兼容输入。选中一项可查看原因。"));
+            for (std::size_t i=0;i<rows.size();++i) {
+                auto name=gui::String::fromUTF8(rows[i].name.c_str()).removeCharacters("\r\n\t").trim().substring(0,70);
+                if (name.isEmpty()) name=t("未命名输入");
+                auto label=gui::String(int(i+1))+"  "+name+(rows[i].rate?
+                    "  · "+gui::String(rows[i].rate)+" Hz":t("  · 采样率未知"));
+                if (!rows[i].selectable()) label+=t("  · 不可录");
+                choices->input.addItem(label,static_cast<int>(i+1));
+            }
         }
         dialog->addCustomComponent(choices.get());
         dialog->addButton(t("取消"),0,gui::KeyPress(gui::KeyPress::escapeKey));
@@ -235,13 +276,20 @@ private:
         choices->input.onChange=[form,accept,snapshot]{
             form->channel.clear(gui::dontSendNotification);
             const auto i=form->input.getSelectedId();
-            const auto n=i>0 && std::size_t(i)<=snapshot->size()?(*snapshot)[std::size_t(i-1)].channels:0;
+            const auto* row=i>0 && std::size_t(i)<=snapshot->size()?&(*snapshot)[std::size_t(i-1)]:nullptr;
+            const auto n=row && row->selectable()?row->channels:0;
+            if (row) form->explain(inputReason(row->status));
             for (unsigned c=1;c<=n;++c)
                 form->channel.addItem(t("通道 ")+gui::String(c),static_cast<int>(c));
             form->channel.setEnabled(n!=0);
             accept->setEnabled(false);
         };
-        choices->channel.onChange=[form,accept]{accept->setEnabled(form->input.getSelectedId()>0 && form->channel.getSelectedId()>0);};
+        choices->channel.onChange=[form,accept,snapshot]{
+            const auto row=form->input.getSelectedId(),channel=form->channel.getSelectedId();
+            const auto* current=row>0 && std::size_t(row)<=snapshot->size()?&(*snapshot)[std::size_t(row-1)]:nullptr;
+            accept->setEnabled(current && current->selectable() && channel>0 &&
+                               static_cast<unsigned>(channel)<=current->channels);
+        };
         const auto epoch=++chooserEpoch_;
         inputs_=dialog.get();
         dialog.release()->enterModalState(true,gui::ModalCallbackFunction::create(
@@ -251,9 +299,13 @@ private:
                 const auto row=choices->input.getSelectedId(),channel=choices->channel.getSelectedId();
                 if (choice==1 && row>0 && std::size_t(row)<=snapshot->size() && channel>0) {
                     const auto& exact=(*snapshot)[std::size_t(row-1)];
-                    if (static_cast<unsigned>(channel)<=exact.channels) {
+                    if (exact.selectable() && static_cast<unsigned>(channel)<=exact.channels) {
                         complete(Host::Input{exact.catalog,exact.object,static_cast<unsigned>(channel-1)});
-                        if (safe) safe->panel_.refresh();
+                        if (safe) {
+                            if (!safe->host_->snapshot().state.input.input)
+                                safe->setNote(t("输入未确认。设备或格式可能有变化，请重新选麦克风。"));
+                            safe->panel_.refresh();
+                        }
                         return;
                     }
                 }
