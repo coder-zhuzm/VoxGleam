@@ -176,3 +176,8 @@
 
 - [构建方显式生成器](verification/D5-generate-install-manifest.md)读取独立已审记录和摘要，与固定布局实际成员逐一复核，再输出规范清单和单独校验值。不会用当前目录给自己授权，不安装、不签名、不运行扫描助手或插件，不接入正常打包。
 - 首轮 Windows 原生发现路径和打开句柄的 Python 属性比较会误拒同一文件；Windows 路径快照和真实读取改为同源原生 no-follow 句柄，大小、链接数、卷、文件身份、时间与已审摘要均保留核验。复验 [Windows 9/9](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49955333285/job/153977012100)、[Mac 27 arm64 9/9](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49955333285/job/153977012968)，Windows 另通过 32 次跨进程生成与真实链接拒绝。Linux 常规发布 CTest 包含真实 C++ 消费器，63/63；均为惰性构建数据，未运行 helper、加载目标或发布。
+
+## 2026-12-17 · 插件不可用时另存场景副本
+
+- [场景备份修复](acceptance/D5-scene-safe-copy.md)会列出当前会话不可用的所有插件槽。显式确认后只从新副本的当前配置清空这些槽；不会移位、覆盖原备份、修改编辑中的配置或自定义库，也不会批准、替换或加载插件。副本可重新打开预览，不会自动应用。
+- Linux 集中回归 **56/56**，独立 JUCE 窗实测文件选择、完整槽位预览、取消、不写入原目录、成功另存／重新打开，以及路由许可变化后迟到选择不落盘。[Windows x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49957374669/job/153983836180)与 [Mac 27.0.1 Apple Silicon](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49957374669/job/153983836571)分别完成原生桌面构建和 2/2 无设备核心测试，未在这两端操作该窗口。冻结试装包未改，未连接真实声卡或第三方宿主，不保证识别所有映射网络卷。
