@@ -20,7 +20,8 @@ T* descend(Component& root,Match match) {
 
 class Fixture final : public Component,private Timer {
 public:
-    explicit Fixture(File root,bool clipboard) : root_(std::move(root)),testClipboard_(clipboard),panel_(target_) {
+    explicit Fixture(File root,bool clipboard,bool hosted)
+        : root_(std::move(root)),testClipboard_(clipboard),hosted_(hosted),panel_(target_) {
         addAndMakeVisible(panel_);
         if (testClipboard_) SystemClipboard::copyTextToClipboard("synthetic-unchanged");
         panel_.bindReviewGuards([this] { return owner_; },[this] { return source_; });
@@ -36,6 +37,14 @@ private:
     bool status(const char* value) const { return label() && label()->getText().contains(String::fromUTF8(value)); }
     void done(bool ok,const char* note) {
         stopTimer();
+        if (hosted_) {
+            const auto receipt=root_.getChildFile("result.txt");
+            const auto record=ok ? String("D7_NATIVE_DIALOGS_PASS") :
+                String("D7_NATIVE_DIALOGS_FAIL step=")+String(step_)+" "+note;
+            // Windows GUI-subsystem processes may not expose stderr in some
+            // harnesses. Emit an independent, local test result after all checks.
+            if (receipt.exists() || !receipt.replaceWithText(record+"\n",false,false,"\n")) ok=false;
+        }
         std::cerr<<(ok?"PASS ":"FAIL ")<<note<<std::endl;
         JUCEApplicationBase::getInstance()->setApplicationReturnValue(ok?0:1);
         JUCEApplicationBase::getInstance()->systemRequestedQuit();
@@ -56,12 +65,30 @@ private:
         return true;
     }
     void grabCapture(const char* name="save-panel-synthetic.png") {
+        if (hosted_) return; // No screenshots from disposable-runner mode.
         const auto picture=panel_.createComponentSnapshot(panel_.getLocalBounds());
         FileOutputStream out(root_.getChildFile(name));
         if (out.openedOk()) PNGImageFormat().writeImageToStream(picture,out);
     }
     void timerCallback() override {
         if (++ticks_>180) return done(false,"timed out on synthetic UI sequence");
+#if JUCE_MAC
+        if (hosted_ && step_==0 && panel_.isShowing()) {
+            // Direct fixture launches/triggerClick bypass JUCE's physical
+            // mouse-down path that activates a foreground macOS application.
+            // Establish that normal precondition in the disposable runner,
+            // but keep the actual editor-focus assertion below.
+            if (!requestedHostedActivation_) {
+                requestedHostedActivation_=true;
+                Process::makeForegroundProcess();
+                getTopLevelComponent()->toFront(true);
+            }
+            if (!Process::isForegroundProcess() || !getPeer() || !getPeer()->isFocused()) {
+                if (ticks_>=44) return done(false,"hosted-mac-window-not-active");
+                return;
+            }
+        }
+#endif
         auto* validate=action("suggest.validate");
         auto* apply=action("suggest.apply");
         auto* save=action("suggest.save");
@@ -108,8 +135,11 @@ private:
                 validate->triggerClick(); ++step_; break;
             case 107:
                 if (!status("eq[0].db") || !status("-3 至 3")) return;
-                if (input->getHighlightedText()!="-4.5" || !input->hasKeyboardFocus(true) || apply->isEnabled() ||
-                    save->isEnabled() || target_.revision!=1) return done(false,"invalid range accepted or not selected");
+                if (apply->isEnabled()) return done(false,"invalid-preview-allowed-apply");
+                if (save->isEnabled()) return done(false,"invalid-preview-allowed-save");
+                if (target_.revision!=1) return done(false,"invalid-preview-mutated-draft");
+                if (input->getHighlightedText()!="-4.5") return done(false,"out-of-range-number-not-selected");
+                if (!input->hasKeyboardFocus(true)) return done(false,"out-of-range-editor-not-focused");
                 input->insertTextAtCaret("-1.25");
                 step_=1; break;
             case 1:
@@ -272,7 +302,10 @@ private:
         }
     }
     File root_;
-    const bool testClipboard_;
+    const bool testClipboard_,hosted_;
+#if JUCE_MAC
+    bool requestedHostedActivation_{};
+#endif
     rv::Target target_{{},rv::Transport::stopped,rv::Transport::stopped,1};
     desktop::SuggestionPanel panel_;
     String approved_,oldText_,copied_;
@@ -283,9 +316,9 @@ private:
 
 class FixtureWindow final : public DocumentWindow {
 public:
-    explicit FixtureWindow(const File& root,bool clipboard) : DocumentWindow("D7 synthetic draft copy",Colours::black,closeButton) {
+    explicit FixtureWindow(const File& root,bool clipboard,bool hosted) : DocumentWindow("D7 synthetic draft copy",Colours::black,closeButton) {
         setUsingNativeTitleBar(false);
-        setContentOwned(new Fixture(root,clipboard),true);
+        setContentOwned(new Fixture(root,clipboard,hosted),true);
         centreWithSize(520,462);
         setVisible(true);
     }
@@ -299,10 +332,12 @@ public:
     void initialise(const String&) override {
         const auto args=getCommandLineParameterArray();
         const bool clipboard=args.size()==2 && args[1]=="--isolated-clipboard";
-        if ((!clipboard && args.size()!=1) || !File(args[0]).isDirectory()) {
+        const bool hosted=args.size()==2 && args[1]=="--hosted-gui";
+        if ((!clipboard && !hosted && args.size()!=1) || !File(args[0]).isDirectory() ||
+            (hosted && File(args[0]).getNumberOfChildFiles(File::findFilesAndDirectories)!=0)) {
             setApplicationReturnValue(2); quit(); return;
         }
-        window_=std::make_unique<FixtureWindow>(File(args[0]),clipboard);
+        window_=std::make_unique<FixtureWindow>(File(args[0]),clipboard,hosted);
     }
     void shutdown() override { window_.reset(); }
 private:
