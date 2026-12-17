@@ -1,0 +1,49 @@
+name: Optional directional device catalog native evidence
+on:
+  push:
+    branches: [validation/windows-mac-direction-selector-20261217]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2022, xcode-27]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile the opt-in Windows and Mac chooser, never start the app
+        shell: bash
+        run: |
+          set -euo pipefail
+          juce="${RUNNER_TEMP}/vg-juce-device"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          args=()
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            args=(-G "Visual Studio 17 2022" -A x64)
+          else
+            test "$(uname -m)" = arm64
+            sw_vers
+            args=(-G Ninja -DCMAKE_OSX_ARCHITECTURES=arm64)
+          fi
+          cmake -S . -B native_build "${args[@]}" -DCMAKE_BUILD_TYPE=Release -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER=ON -DVOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE=OFF -DVOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE=OFF -DVOXGLEAM_BUILD_MAC_LIVE_LAB=OFF "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          cmake --build native_build --config Release --target VoxGleamDesktop --parallel 2
+      - name: Run only synthetic inventory data in native SDK fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cmake -S tests/rack/windows_device_picker_msvc -B picker_synth -G "Visual Studio 17 2022" -A x64
+            cmake --build picker_synth --config Release --parallel 2
+            ctest --test-dir picker_synth -C Release --no-tests=error --output-on-failure
+          else
+            /usr/bin/xcrun clang++ -std=c++20 -O2 -arch arm64 -I. tests/rack/mac_endpoint_hal_fixture.cpp -framework CoreAudio -framework CoreFoundation -o mac-hal-fake
+            ./mac-hal-fake
+            /usr/bin/xcrun clang++ -std=c++20 -O2 -arch arm64 -I. tests/rack/mac_endpoint_registry_test.cpp -framework CoreAudio -framework CoreFoundation -o mac-registry-fake
+            ./mac-registry-fake
+          fi
