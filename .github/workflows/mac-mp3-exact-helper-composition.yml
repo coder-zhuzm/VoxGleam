@@ -1,0 +1,17 @@
+name: Native Mac exact MP3 helper composition
+on:
+  push:
+    branches: ['verify/mac-mp3-exact-helper-composition-20261218']
+permissions:
+  contents: read
+jobs:
+  exact-native-composition:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          sw_vers
+          python3 -B tests/desktop/vg_mac_mp3_exact_helper_composition_runner.py
