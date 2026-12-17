@@ -1,4 +1,4 @@
-name: D5 Python Windows identity diagnostic
+name: D5 Windows generator stat diagnosis
 on:
   push:
     branches: [loop-native-d5-generator-654b486]
@@ -10,11 +10,50 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 5
     steps:
-      - name: Compare Python stat views on stable temporary data
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compare exact generator path and descriptor observations without changing outcomes
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $env:VG_D5_DIAG_SOURCE = $env:GITHUB_WORKSPACE
+          $env:VG_D5_DIAG_WRAPPER = Join-Path $env:RUNNER_TEMP 'vox-generator-diagnostic.py'
           @'
+          import os
+          from pathlib import Path
+          import sys
+
+          sys.path.insert(0, str(Path(os.environ["VG_D5_DIAG_SOURCE"]) / "scripts/release"))
+          import d5_install_manifest as generator
+
+          fields = ("st_dev", "st_ino", "st_mode", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
+          original_measure = generator.measure
+          original_stamp = generator.stamp
+
+          def measure(path, limit, expected_size=None, capture=False):
+              observed = []
+              def recorded(s):
+                  item = original_stamp(s)
+                  observed.append(item)
+                  return item
+              generator.stamp = recorded
+              try:
+                  return original_measure(path, limit, expected_size, capture)
+              except generator.Rejected as failed:
+                  if str(failed) in ("file_changed_while_opening", "file_changed_while_reading"):
+                      diffs = [name for i, name in enumerate(fields)
+                               if len({item[i] for item in observed}) > 1]
+                      print("DIAG", "review" if capture else "artifact", str(failed), ",".join(diffs), file=sys.stderr)
+                  raise
+              finally:
+                  generator.stamp = original_stamp
+
+          generator.measure = measure
+          sys.exit(generator.main())
+          '@ | Set-Content -LiteralPath $env:VG_D5_DIAG_WRAPPER -Encoding ascii
+          @'
+          from collections import Counter
           import ctypes
           from ctypes import wintypes
           import msvcrt
@@ -22,51 +61,84 @@ jobs:
           from pathlib import Path
           import sys
           import tempfile
+          import unittest
+
+          sys.path.insert(0, str(Path(os.environ["VG_D5_DIAG_SOURCE"]) / "tests/release"))
+          import test_d5_install_manifest as fixtures
+
+          print("Python", sys.version.split()[0])
+          fixtures.SCRIPT = Path(os.environ["VG_D5_DIAG_WRAPPER"])
+          stats = Counter()
+          for target in (fixtures.WIN, fixtures.MAC):
+              for _ in range(16):
+                  group = unittest.TestCase()
+                  try:
+                      stage = fixtures.Stage(group, target)
+                      result = stage.invoke()
+                      detail = [line for line in result.stderr.decode("utf-8", "replace").splitlines()
+                                if line.startswith("DIAG ")]
+                      stats[(target, result.returncode, tuple(detail))] += 1
+                  finally:
+                      group.doCleanups()
+          print("exact generator run summary (target, exit, differing field names)", dict(stats))
 
           class Info(ctypes.Structure):
-              _fields_ = [
-                  ("attributes", wintypes.DWORD),
-                  ("created", wintypes.FILETIME),
-                  ("accessed", wintypes.FILETIME),
-                  ("written", wintypes.FILETIME),
-                  ("volume", wintypes.DWORD),
-                  ("size_hi", wintypes.DWORD),
-                  ("size_lo", wintypes.DWORD),
-                  ("links", wintypes.DWORD),
-                  ("index_hi", wintypes.DWORD),
-                  ("index_lo", wintypes.DWORD),
-              ]
+              _fields_ = [("attributes", wintypes.DWORD), ("created", wintypes.FILETIME),
+                          ("accessed", wintypes.FILETIME), ("written", wintypes.FILETIME),
+                          ("volume", wintypes.DWORD), ("size_hi", wintypes.DWORD), ("size_lo", wintypes.DWORD),
+                          ("links", wintypes.DWORD), ("index_hi", wintypes.DWORD), ("index_lo", wintypes.DWORD)]
 
-          call = ctypes.windll.kernel32.GetFileInformationByHandle
-          call.argtypes = (wintypes.HANDLE, ctypes.POINTER(Info))
-          call.restype = wintypes.BOOL
-          fields = ("st_dev", "st_ino", "st_mode", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
-          print("Python", sys.version.split()[0])
-          variants = {}
-          with tempfile.TemporaryDirectory() as tmp:
-              root = Path(tmp).resolve()
-              for i in range(24):
-                  path = root / f"synthetic-{i}.txt"
-                  path.write_bytes(b"constant inert bytes\n")
-                  before = os.lstat(path)
-                  fd = os.open(path, os.O_RDONLY | os.O_BINARY)
+          kernel = ctypes.windll.kernel32
+          info = kernel.GetFileInformationByHandle
+          info.argtypes = (wintypes.HANDLE, ctypes.POINTER(Info))
+          info.restype = wintypes.BOOL
+          open_name = kernel.CreateFileW
+          open_name.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+          open_name.restype = wintypes.HANDLE
+          close = kernel.CloseHandle
+          close.argtypes = (wintypes.HANDLE,)
+          close.restype = wintypes.BOOL
+          bad = ctypes.c_void_p(-1).value
+
+          def observe(handle):
+              st = Info()
+              assert handle != bad and info(handle, ctypes.byref(st))
+              return st
+
+          with tempfile.TemporaryDirectory() as temp:
+              path = Path(temp).resolve() / "inert.bin"
+              path.write_bytes(b"test marker")
+              fd = os.open(path, os.O_RDONLY | os.O_BINARY)
+              direct = open_name(str(path), 0x80, 7, None, 3, 0x00200000, None)
+              try:
+                  left = observe(msvcrt.get_osfhandle(fd))
+                  right = observe(direct)
+                  print("two native handles agree on volume and file index",
+                        (left.volume, left.index_hi, left.index_lo) == (right.volume, right.index_hi, right.index_lo))
+              finally:
+                  if direct != bad:
+                      close(direct)
+                  os.close(fd)
+              link = path.parent / "inert-link"
+              try:
+                  link.symlink_to(path)
+              except OSError as failure:
+                  if failure.winerror not in (5, 1314):
+                      raise
+                  print("SKIP synthetic reparse fixture: permission")
+              else:
+                  reparse = 0x400
+                  ordinary = os.open(link, os.O_RDONLY | os.O_BINARY)
+                  nofollow = open_name(str(link), 0x80, 7, None, 3, 0x00200000, None)
                   try:
-                      through = os.fstat(fd)
-                      assert os.read(fd, before.st_size) == b"constant inert bytes\n"
-                      again = os.lstat(path)
-                      final = os.fstat(fd)
-                      assert tuple(getattr(before, k) for k in fields) == tuple(getattr(again, k) for k in fields)
-                      assert tuple(getattr(through, k) for k in fields) == tuple(getattr(final, k) for k in fields)
-                      changed = tuple(k for k in fields if getattr(before, k) != getattr(through, k))
-                      variants[changed] = variants.get(changed, 0) + 1
-                      got = Info()
-                      assert call(msvcrt.get_osfhandle(fd), ctypes.byref(got))
-                      if i < 2 or (changed and variants[changed] == 1):
-                          print("stable-field-differences", [(k,getattr(before,k),getattr(through,k)) for k in changed])
-                          print("native size/links/id match", got.size_hi == 0 and got.size_lo == before.st_size,
-                                got.links == before.st_nlink, (got.index_hi << 32) | got.index_lo == before.st_ino)
+                      print("link flags: lstat / os.open descriptor / native explicit no-follow",
+                            bool(os.lstat(link).st_file_attributes & reparse),
+                            bool(observe(msvcrt.get_osfhandle(ordinary)).attributes & reparse),
+                            bool(observe(nofollow).attributes & reparse))
                   finally:
-                      os.close(fd)
-          print("snapshot mismatch summary", variants)
+                      if nofollow != bad:
+                          close(nofollow)
+                      os.close(ordinary)
           '@ | python -B -
           if ($LASTEXITCODE -ne 0) { throw "diagnostic failed: $LASTEXITCODE" }
