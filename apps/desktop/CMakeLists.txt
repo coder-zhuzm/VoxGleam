@@ -195,3 +195,20 @@ if(WIN32 AND VOXGLEAM_VALIDATE_DEVICE_CANDIDATES)
     target_compile_options(vg_win_backing_pane_compile PRIVATE /utf-8)
   endif()
 endif()
+
+if(WIN32)
+  add_executable(vg_win_anonymous_workbench "${PROJECT_SOURCE_DIR}/tests/desktop/clipboard.cpp"
+    "${PROJECT_SOURCE_DIR}/core/rack/endpoint_inventory_windows.cpp")
+  target_compile_features(vg_win_anonymous_workbench PRIVATE cxx_std_20)
+  target_include_directories(vg_win_anonymous_workbench PRIVATE
+    "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+  target_compile_definitions(vg_win_anonymous_workbench PRIVATE
+    JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_JACK=0
+    JUCE_ASIO=0 JUCE_DIRECTSOUND=0 JUCE_USE_MP3AUDIOFORMAT=0 JUCE_USE_OGGVORBIS=0
+    JUCE_USE_FLAC=0 VOXGLEAM_DESKTOP_SMOKE=0)
+  if(MSVC)
+    target_compile_options(vg_win_anonymous_workbench PRIVATE /utf-8)
+  endif()
+  target_link_libraries(vg_win_anonymous_workbench PRIVATE
+    juce::juce_audio_devices juce::juce_gui_basics juce::juce_audio_formats ole32 uuid)
+endif()

@@ -1,0 +1,76 @@
+name: Native devices-off product regression
+on:
+  push:
+    branches: [loop-native-bd1e3a7]
+permissions:
+  contents: read
+concurrency:
+  group: voxgleam-loop-native-bd1e3a7
+  cancel-in-progress: false
+jobs:
+  mac:
+    if: github.repository == 'coder-zhuzm/VoxGleam' && !github.event.forced
+    runs-on: xcode-27
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Native arm64 build and synthetic Core Audio tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 && "$(sw_vers -productVersion)" == 27.* ]]
+          git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/vox-juce"
+          [[ "$(git -C "$RUNNER_TEMP/vox-juce" rev-parse HEAD)" == d6181bde38d858c283c3b7bf699ce6340c050b5d ]]
+          cmake -S . -B "$RUNNER_TEMP/vox-build" -G Ninja -DCMAKE_BUILD_TYPE=Release             -DBUILD_TESTING=ON -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_VST3=OFF             -DVOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE=ON -DCMAKE_OSX_ARCHITECTURES=arm64             -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DVOXGLEAM_JUCE_SOURCE_DIR="$RUNNER_TEMP/vox-juce"
+          cmake --build "$RUNNER_TEMP/vox-build" --parallel 2 --target VoxGleamDesktop vg_rack_mac_catalog vg_coreaudio_duplex vg_mac_device_owner vg_coreaudio_backing_integration vg_vst3_scan_test
+          ctest --test-dir "$RUNNER_TEMP/vox-build" -R '^(vg_rack_mac_catalog|vg_coreaudio_duplex|vg_mac_device_owner|vg_coreaudio_backing_integration|vg_vst3_scan)$' --output-on-failure --no-tests=error
+          [[ "$(lipo -archs "$RUNNER_TEMP/vox-build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.app/Contents/MacOS/VoxGleam")" == arm64 ]]
+  windows:
+    if: github.repository == 'coder-zhuzm/VoxGleam' && !github.event.forced
+    runs-on: windows-2022
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Native x64 build and synthetic no-device anonymous path
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function RunChecked($name, [string[]]$argsList) {
+            & $name @argsList
+            if ($LASTEXITCODE -ne 0) { throw "$name failed: $LASTEXITCODE" }
+          }
+          $juce = Join-Path $env:RUNNER_TEMP 'vox-juce'
+          $meter = Join-Path $env:RUNNER_TEMP 'vox-meter'
+          $build = Join-Path $env:RUNNER_TEMP 'vox-build'
+          $meterBuild = Join-Path $env:RUNNER_TEMP 'vox-meter-build'
+          $input = Join-Path $env:RUNNER_TEMP 'vox-input'
+          $session = Join-Path $env:RUNNER_TEMP 'vox-session'
+          RunChecked git @('clone','--depth','1','--branch','8.0.8','https://github.com/juce-framework/JUCE.git',$juce)
+          RunChecked git @('clone','--depth','1','--branch','v1.2.6','https://github.com/jiixyj/libebur128.git',$meter)
+          if ((git -C $juce rev-parse HEAD) -cne 'd6181bde38d858c283c3b7bf699ce6340c050b5d' -or
+              (git -C $meter rev-parse HEAD) -cne '67b33abe1558160ed76ada1322329b0e9e058b02') {
+            throw 'Unexpected pinned dependency revision'
+          }
+          $gen = @('-G','Visual Studio 17 2022','-A','x64')
+          RunChecked cmake (@('-S',$meter,'-B',$meterBuild,'-DBUILD_SHARED_LIBS=ON','-DENABLE_TESTS=OFF') + $gen)
+          RunChecked cmake @('--build',$meterBuild,'--config','Release','--parallel','2','--target','ebur128')
+          $dll = Get-ChildItem -LiteralPath $meterBuild -File -Recurse -Filter 'ebur128.dll'
+          if (@($dll).Count -ne 1) { throw 'Expected exactly one meter DLL' }
+          RunChecked cmake (@('-S','.','-B',$build,'-DVOXGLEAM_BUILD_DESKTOP=ON','-DVOXGLEAM_BUILD_VST3=OFF',
+                "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce",'-DBUILD_TESTING=ON') + $gen)
+          RunChecked cmake @('--build',$build,'--config','Release','--parallel','2','--target','VoxGleamDesktop',
+            'voxgleam','vg_win_anonymous_workbench','vg_vst3_scan_test')
+          Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $build 'Release/ebur128.dll')
+          $cli=Join-Path $build 'Release/voxgleam.exe'
+          $fixture=Join-Path $build 'apps/desktop/Release/vg_win_anonymous_workbench.exe'
+          RunChecked python @('examples/make_demo.py',$input)
+          $wav=Join-Path $input 'take.wav'
+          $original=(Get-FileHash -Algorithm SHA256 -LiteralPath $wav).Hash
+          RunChecked $cli @('audition','--input',$wav,'--out',$session,'--seed','42','--goal','clarity')
+          RunChecked $fixture @($session)
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $wav).Hash -ne $original) { throw 'Source changed' }
+          RunChecked ctest @('--test-dir',$build,'-C','Release','-R','^vg_vst3_scan$','--output-on-failure','--no-tests=error')
