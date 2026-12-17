@@ -19,3 +19,14 @@ jobs:
           set -eu
           c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I. tests/desktop/mp3_preview_supervision_test.cpp -o /tmp/vg-supervision
           /tmp/vg-supervision
+      - name: Verify the bounded Mac channel and fail-closed static helper checks
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers
+          test "$(uname -m)" = arm64
+          xcrun clang++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I. tests/desktop/mac_mp3_nonblocking_channel_test.cpp -o /tmp/vg-mp3-channel
+          /tmp/vg-mp3-channel
+          xcrun clang++ -std=c++20 -Wall -Wextra -Wpedantic -Werror -I. tests/desktop/mac_mp3_helper_preflight_test.cpp -framework Security -framework CoreFoundation -o /tmp/vg-helper-preflight
+          /tmp/vg-helper-preflight
