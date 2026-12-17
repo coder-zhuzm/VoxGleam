@@ -59,6 +59,7 @@ pid_t launch(int peer) {
     need(::posix_spawnattr_setflags(&attr.value, POSIX_SPAWN_CLOEXEC_DEFAULT) == 0 &&
          ::posix_spawn_file_actions_adddup2(&acts.value, peer, STDIN_FILENO) == 0 &&
          ::posix_spawn_file_actions_adddup2(&acts.value, peer, STDOUT_FILENO) == 0 &&
+         ::posix_spawn_file_actions_addclose(&acts.value, peer) == 0 &&
          ::posix_spawn_file_actions_addopen(&acts.value, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0,
          "restrict inherited descriptors");
     pid_t pid{};
