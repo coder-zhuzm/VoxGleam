@@ -1,0 +1,28 @@
+name: Mac isolated MP3 waveform composition
+on:
+  push:
+    branches: [mac-mp3-preview-composition-validation]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: xcode-27
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify sealed synthetic inputs and bounded envelope messages
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 && "$(sw_vers -productVersion)" == 27.* ]]
+          [[ "$(xcrun --sdk macosx --show-sdk-version)" == 27.* ]]
+          python3 -B tests/desktop/vg_apple_mp3_preview_runner.py --verify-fixtures
+          c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I. -Icore/dsp/include tests/desktop/vg_mp3_waveform_wire_test.cpp -o "$RUNNER_TEMP/vg-mp3-wire"
+          "$RUNNER_TEMP/vg-mp3-wire"
+      - name: Decode two sealed MP3s in owned child and verify cancel timeout and preservation
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B tests/desktop/vg_mac_mp3_preview_composition_runner.py
