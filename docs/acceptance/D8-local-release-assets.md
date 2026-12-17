@@ -39,3 +39,18 @@ python scripts/release/stage_windows.py verify @common --package cli --program-s
 1. 先用合成 PE 样本覆盖正确普通/延迟导入、坏 RVA/重叠/无结束项、路径名或未知 DLL、调试和未声明 VC CRT、转发/不存在的 meter 导出。档案用新目录，确认拒绝不覆盖源件和旧暂存。
 2. 再用已批准的真实 Windows x64 Release desktop/CLI/meter 分包，独立对照 `dumpbin /DEPENDENTS`、`dumpbin /IMPORTS` 与 `dumpbin /EXPORTS`，确认收据与文件摘要可复现；在干净 Win10/11 测试支持的依赖条件、启动、CLI 调用、WAV 导出和 meter 负例。不含真实发布包的目录不可计为通过。
 3. Mac 用真实 pinned arm64 依赖及新的 direct-link app 对照 `otool -L`，实际加载、导入、测量、导出、一次性副本移除 meter 的负例。原生签名/公证、Windows 签名、封装、分发是后续独立批准事项。任何收据都保持 `distribution: blocked`。
+
+## 已下载四件套的只读核对
+
+从可信源码检出（版本和依赖钉住值须与候选包匹配）运行：
+
+```sh
+python3 -B scripts/release/verify_acceptance.py \
+  --assets "附件目录" --target windows-x64 \
+  --source-commit "完整提交SHA" --sums-sha256 "独立取得的SHA256SUMS摘要"
+```
+
+四个附件为桌面 ZIP、对应源码 TAR.GZ、`stage-receipt.json` 和 `SHA256SUMS`。
+摘要应从构建方独立取得，不能用待验证文件自行生成并当作信任依据。工具只读检查
+归档成员、二进制头、收据和关联源提交，不解包、不启动、不声称发布者身份可信。
+系统签名、公证和目标机启动仍须独立验收。

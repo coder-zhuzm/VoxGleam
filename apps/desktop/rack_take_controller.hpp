@@ -26,6 +26,10 @@ public:
         takeRouting::OpenedGraph opened;
         bool captureConsent{}, outputConsent{};
     };
+    struct SavedSignal {
+        unsigned rate{}; // Keep the published duration valid after the route closes.
+        std::array<std::uint64_t,4> clippedSamples{};
+    };
     struct View {
         Id epoch{};
         unsigned rate{};
@@ -35,6 +39,7 @@ public:
         takeRouting::BusMeter monitor, stream;
         OutputNotice note{OutputNotice::unavailable};
         std::uint64_t frames{};
+        SavedSignal saved{};
     };
 
     // Serialized non-RT device/disk owner. Keep the bridge alive until the
@@ -48,7 +53,7 @@ public:
         rate_=lease.opened.rate;
         pairs_=lease.opened.ready;
         notice_=OutputNotice::ready;
-        finalFrames_=0;
+        finalFrames_=0; saved_={};
         pendingFaultNotice_=false;
         wasCapturing_=false;
         firstDisplay_=0;
@@ -148,7 +153,9 @@ public:
             copy.controls=(word>>controlShift)==copy.epoch?unpack(word):takeRouting::DualControls{};
             copy.monitor=decodeMeter(monitorMeter_.load(std::memory_order_relaxed));
             copy.stream=decodeMeter(streamMeter_.load(std::memory_order_relaxed));
-            if(copy.note==OutputNotice::recording) copy.frames=frameDisplay_.load(std::memory_order_relaxed);
+            if(view_.note==OutputNotice::recording || view_.note==OutputNotice::stopping ||
+               view_.note==OutputNotice::writing)
+                copy.frames=frameDisplay_.load(std::memory_order_relaxed);
         }
         return copy;
     }
@@ -163,6 +170,7 @@ public:
         view_.busy=true;
         view_.note=OutputNotice::queued;
         view_.frames=0;
+        view_.saved={};
         return true;
     }
     // An exact successful receipt, available to a future explicit "show
@@ -260,8 +268,10 @@ private:
         const auto done=graph_.service();
         if(!done) return;
         finalFrames_=done->writer.frames;
-        if(done->writer.status==takeRecording::TakeStatus::published)
+        if(done->writer.status==takeRecording::TakeStatus::published) {
             pathReceipt_=std::move(pendingPath_);
+            saved_={rate_,done->writer.clippedSamples};
+        }
         pendingPath_.clear();
         if(done->reason==takeRouting::TakePhase::graphFault) {
             const auto kind=drop_.load(std::memory_order_acquire);
@@ -293,10 +303,17 @@ private:
             publishedPath_=std::move(pathReceipt_);
             pathReceipt_.clear();
         }
-        if(!epoch_ || (start_ && start_->epoch!=epoch_)) start_.reset();
+        if(start_ && start_->epoch!=epoch_) {
+            start_.reset();
+            // A close before service accepted this start must not resurrect
+            // the previous take's success, path, duration or clipping warning.
+            if(!epoch_) notice_=note=OutputNotice::captureLost;
+        }
         if(stop_!=epoch_) stop_=0;
+        if(start_) note=OutputNotice::queued;
+        const bool committed=note==OutputNotice::saved;
         view_={epoch_,rate_,maySend(epoch_),state!=P::idle || bool(start_) || pendingFaultNotice_,pairs_,{},{},{},
-               start_?OutputNotice::queued:note,finalFrames_};
+               note,committed?finalFrames_:0,committed?saved_:SavedSignal{}};
     }
 
     takeRouting::TakeGraph graph_;
@@ -312,6 +329,7 @@ private:
     takeRouting::Pairs pairs_;
     OutputNotice notice_{OutputNotice::unavailable};
     std::uint64_t takeCounter_{},finalFrames_{};
+    SavedSignal saved_{};
     std::filesystem::path pendingPath_,pathReceipt_;
     bool pendingFaultNotice_{};
     // UI and worker share only this mailbox; RT never observes it.
@@ -337,8 +355,8 @@ public:
     [[nodiscard]] TakePanelSnapshot snapshot() const override {
         const auto v=owner_.view();
         return {false,v.ready&&!directory_.empty()&&!pickerOpen_,!v.busy&&!pickerOpen_,v.pairs,v.controls,
-                v.monitor,v.stream,v.note,v.frames,v.rate,
-                directory_.empty()?text("请选择保存目录"):label_};
+                v.monitor,v.stream,v.note,v.frames,v.saved.rate?v.saved.rate:v.rate,
+                directory_.empty()?text("请选择保存目录"):label_,v.saved.clippedSamples};
     }
     void selectFolder() override {
         if(pickerOpen_ || owner_.view().busy) return;

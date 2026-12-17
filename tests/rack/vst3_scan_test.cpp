@@ -19,7 +19,8 @@ sc::Class record() {
 }
 int fixture(sc::Ticket id,const fs::path& path,const fs::path& reply) {
     const auto mode=path.stem().string();
-    if (mode=="fail") return 17;
+    if (mode=="fail" || (mode.starts_with("repair-") && !fs::exists(path/"repaired"))) return 17;
+    if (mode=="repair-empty") return sc::wire::write(reply,id,{})?0:1;
     if (mode=="crash") {
 #ifndef _WIN32
         const rlimit core{0,0};
@@ -93,12 +94,21 @@ void subprocess(const fs::path& self) {
     Temp temp;
     sc::Coordinator c(self,temp.dir);
     auto run=[&](std::string_view mode,Status outcome,std::chrono::milliseconds limit=2s) {
-        const auto started=c.start(temp.input(mode),limit);
+        const auto module=temp.input(mode);
+        const auto started=c.start(module,limit);
         expect(started.status==Status::queued && started.ticket,"queue");
         auto result=wait(c,started.ticket);
         expect(result.status==outcome && result.ticket==started.ticket,"fixture outcome");
         expect(outcome==Status::listed ? result.classes==std::vector{record()} : result.classes.empty(),
                "unexpected listing");
+        if (outcome==Status::listed || outcome==Status::empty) {
+            expect(!c.quarantine(module),"good scan quarantined");
+        } else {
+            const auto held=c.quarantine(module);
+            const auto refused=c.start(module);
+            expect(held && held->lastAttempt==started.ticket && held->reason==outcome &&
+                   refused.status==Status::quarantined && !refused.ticket,"repeat after bad scan");
+        }
         return started.ticket;
     };
     expect(c.start("relative.vst3").status==Status::invalidPath &&
@@ -129,11 +139,14 @@ void subprocess(const fs::path& self) {
         if (!exists) std::this_thread::sleep_for(4ms);
     } while (!exists && std::chrono::steady_clock::now()<observe);
     expect(exists && !c.poll(early.ticket) && wait(c,early.ticket).status==Status::timeout,"reply before exit");
-    const auto active=c.start(temp.input("cancel"));
+    expect(c.start(temp.dir/"early.vst3").status==Status::quarantined,"early reply escaped timeout");
+    const auto cancelled=temp.input("cancel");
+    const auto active=c.start(cancelled);
     expect(active.status==Status::queued && active.ticket!=old && !c.cancel(old) && !c.poll(old),
            "stale generation affected current");
     expect(c.start(temp.input("busy")).status==Status::busy,"overlapping request");
-    expect(c.cancel(active.ticket) && wait(c,active.ticket).status==Status::cancelled,"explicit cancellation");
+    expect(c.cancel(active.ticket) && wait(c,active.ticket).status==Status::cancelled &&
+           !c.quarantine(cancelled),"explicit cancellation");
 #ifdef __linux__
     run("fork",Status::listed);
     std::this_thread::sleep_for(750ms);
@@ -143,6 +156,68 @@ void subprocess(const fs::path& self) {
     for (const auto& e:fs::directory_iterator(temp.dir))
         expect(!e.path().filename().string().starts_with("vgscan-"),"response directory leaked");
 }
+void retry(const fs::path& self) {
+    Temp temp;
+    sc::Coordinator c(self,temp.dir);
+    const auto module=temp.input("repair-vocal");
+    const auto other=temp.input("repair-empty");
+    const auto sibling=temp.dir/"other"/module.filename();
+    fs::create_directories(sibling/"repaired");
+    const auto first=c.start(module);
+    expect(first.status==Status::queued && wait(c,first.ticket).status==Status::failed,"initial failure");
+    const auto separate=c.start(sibling);
+    expect(separate.status==Status::queued && wait(c,separate.ticket).status==Status::listed,
+           "same filename under a different directory");
+    const auto second=c.start(other);
+    expect(second.status==Status::queued && wait(c,second.ticket).status==Status::failed,"second failure");
+    expect(c.retry(module,0).status==Status::staleRetry &&
+           c.retry(module,second.ticket).status==Status::staleRetry &&
+           c.retry(sibling,first.ticket).status==Status::staleRetry,"unrelated retry");
+    const auto again=c.retry(module,first.ticket);
+    expect(again.status==Status::queued && again.ticket!=first.ticket &&
+           !c.poll(first.ticket) && !c.cancel(first.ticket) &&
+           wait(c,again.ticket).status==Status::failed &&
+           c.retry(module,first.ticket).status==Status::staleRetry,"failed retry must renew ticket");
+    fs::create_directory(module/"repaired");
+    const auto stop=c.retry(module,again.ticket);
+    expect(stop.status==Status::queued && c.start(module).status==Status::busy &&
+           c.cancel(stop.ticket) && wait(c,stop.ticket).status==Status::cancelled,"cancel retry");
+    const auto held=c.quarantine(module);
+    expect(held && held->reason==Status::failed && held->lastAttempt==stop.ticket &&
+           c.start(module).status==Status::quarantined &&
+           c.retry(module,again.ticket).status==Status::staleRetry,"cancellation cannot clear or replay");
+    const auto restored=c.retry(module,stop.ticket);
+    expect(restored.status==Status::queued && wait(c,restored.ticket).classes==std::vector{record()} &&
+           !c.quarantine(module) && c.retry(module,stop.ticket).status==Status::staleRetry &&
+           c.start(other).status==Status::quarantined,"successful retry clears exactly one module");
+    const auto fresh=c.start(module);
+    expect(fresh.status==Status::queued && wait(c,fresh.ticket).status==Status::listed,"rescanning restored path");
+    fs::create_directory(other/"repaired");
+    const auto empty=c.retry(other,second.ticket);
+    expect(empty.status==Status::queued && wait(c,empty.ticket).status==Status::empty &&
+           !c.quarantine(other),"valid empty retry");
+}
+#ifdef __linux__
+void capacity(const fs::path& self) {
+    Temp temp;
+    sc::Coordinator c(self,temp.dir);
+    sc::Ticket first{};
+    for (std::size_t i=0;i<sc::maxQuarantined;++i) {
+        const auto failed=c.start(temp.input("repair-"+std::to_string(i)));
+        expect(failed.status==Status::queued && wait(c,failed.ticket).status==Status::failed,"fill quarantine");
+        if (!i) first=failed.ticket;
+    }
+    const auto fresh=temp.input("new");
+    const auto oldest=temp.dir/"repair-0.vst3";
+    expect(c.start(fresh).status==Status::quarantineFull &&
+           c.start(oldest).status==Status::quarantined,"no eviction when full");
+    fs::create_directory(oldest/"repaired");
+    const auto released=c.retry(oldest,first);
+    expect(released.status==Status::queued && wait(c,released.ticket).status==Status::listed,"retry when full");
+    const auto next=c.start(fresh);
+    expect(next.status==Status::queued && wait(c,next.ticket).status==Status::listed,"released capacity");
+}
+#endif
 void real(const fs::path& worker,const fs::path& ownedFixture) {
     Temp temp;
     sc::Coordinator c(worker,temp.dir);
@@ -171,7 +246,13 @@ int main(int argc,char** argv) try {
     }
 #endif
     protocol();
-    subprocess(fs::canonical(argv[0]));
+    const auto self=fs::canonical(argv[0]);
+    subprocess(self);
+    retry(self);
+#ifdef __linux__
+    capacity(self);
+#endif
+    std::puts("PASS scan-session quarantine: exact path, failure receipt, stale/cancelled retry and recovery");
     std::puts("PASS isolated scan: scope, quoted argv, crash, timeout, cancel, stale/oversize/malformed reply and restart");
     if (argc==3) real(fs::canonical(argv[1]),fs::canonical(argv[2]));
     return 0;

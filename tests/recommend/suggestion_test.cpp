@@ -109,6 +109,48 @@ void limits() {
     expect(review.stage(validText).error==Error::outOfRange,"invalid base");
 }
 
+void editGuidance() {
+    auto target=idle();
+    Review review(target);
+    const auto base=target.params;
+    struct BadValue { const char* key; const char* invalid; double low,high; };
+    for (const BadValue& f:{
+        BadValue{"hpfHz","0",45,110}, {"eq[0].hz","39",40,16000}, {"eq[1].hz","16001",40,16000},
+        {"eq[0].q","0.499999",.5,3}, {"eq[1].q","4",.5,3}, {"eq[0].db","-4",-3,3},
+        {"eq[1].db","3.000001",-3,3}, {"comp.thresholdDbfs","1",-60,0}, {"comp.ratio","4",1,3},
+        {"comp.attackMs","0.01",.1,200}, {"comp.releaseMs","2500",5,2000},
+        {"deEss.hz","2200",3500,11000}, {"deEss.maxReductionDb","4.1",0,4}
+    }) {
+        const auto text=std::string("  ```json\r\n")+object(std::string("\"")+f.key+"\":  "+f.invalid+"  ")+"\r\n```\t";
+        const auto previous=review.stage(validText).preview;
+        const auto result=review.stage(text);
+        const auto& problem=result.problem;
+        expect(result.error==Error::outOfRange && !result.preview && problem.parameter==f.key &&
+               problem.low==f.low && problem.high==f.high && text.substr(problem.offset,problem.length)==f.invalid,
+               "wrong parameter hint or numeric selection");
+        expect(review.apply(previous,yes)==Error::stale,"invalid edit must disarm the old preview");
+    }
+    const auto key=[&](std::string_view text,std::string_view marked,Error error) {
+        const auto result=review.stage(text);
+        const auto& problem=result.problem;
+        expect(result.error==error && !result.preview && problem.parameter.empty() &&
+               problem.offset==text.rfind(marked) && text.substr(problem.offset,problem.length)==marked,
+               "select only the offending key without echoing untrusted content");
+    };
+    key(object(R"("hpfHz":75, "hpfHz":80)"),R"("hpfHz")",Error::duplicate);
+    key(R"({"params":{"hpfHz":80},"schemaVersion":1,"schemaVersion":1})",R"("schemaVersion")",Error::duplicate);
+    key(object(R"("comp.ratio":4,"private-tag":0)"),R"("private-tag")",Error::forbidden);
+    key(R"({"schemaVersion":1,"params":{"hpfHz":75},"apply":true})",R"("apply")",Error::forbidden);
+    key(object(R"("":1)"),R"("")",Error::forbidden);
+    const auto inactive=review.stage(object(R"("eq[1].hz":0,"comp.ratio":4)"));
+    expect(inactive.problem.parameter=="comp.ratio","inactive EQ shadowed the real error");
+    const auto multiple=review.stage(object(R"("deEss.hz":2400,"eq[0].q":4)"));
+    expect(multiple.problem.parameter=="deEss.hz","highlight first invalid input, not first schema field");
+    expect(!review.stage("bad").problem.length && !review.stage(validText).problem.length &&
+           !review.stage(std::string(4097,'x')).problem.length,"stale diagnostics");
+    expect(target.params==base && target.revision==17,"guidance changed draft");
+}
+
 void transportLocks() {
     using T=Transport;
     Target unknown;
@@ -197,7 +239,7 @@ void audition() {
 }
 
 int main() try {
-    grammar(); limits(); transportLocks(); reviewFlow(); audition();
+    grammar(); limits(); editGuidance(); transportLocks(); reviewFlow(); audition();
     std::puts("PASS local suggestions: grammar, DSP bounds, 8 transport locks, review/undo, 44.1/48 kHz");
     return 0;
 } catch (const std::exception& ex) {

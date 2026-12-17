@@ -21,6 +21,7 @@ struct TakePanelSnapshot {
     std::uint64_t elapsedFrames{};
     unsigned rate{};
     juce::String folder;
+    std::array<std::uint64_t,4> clippedSamples{}; // saved PCM24: raw, dry, wet, mix
 };
 
 // Message-thread port. Implementations translate fresh explicit intents to
@@ -49,6 +50,7 @@ public:
         label(route_,{},muted_,12);
         label(leaf_,{},muted_,12);
         label(clock_,{},paper_,18,true);
+        clock_.setComponentID("take.clock");
         clock_.setJustificationType(Justification::centredRight);
         label(status_,{},paper_,13); status_.setComponentID("take.status");
         label(tapLabel_,t("分轨 / WAV 24-bit"),muted_,12);
@@ -56,9 +58,8 @@ public:
         button(record_,t("录音"),"take.record",[this]{act();});
         record_.setColour(TextButton::buttonColourId,juce::Colour::fromRGB(102,47,53));
 
-        const std::array<juce::String,4> names{t("原始干声"),t("对齐干声"),t("湿声"),t("混音")};
         for (unsigned i=0;i<tracks_.size();++i) {
-            button(tracks_[i],names[i],"take.track."+String(int(i)),[this]{refresh();},true);
+            button(tracks_[i],trackNames_[i],"take.track."+String(int(i)),[this]{refresh();},true);
             tracks_[i].setToggleState(i==0,dontSendNotification);
         }
         bus(monitor_,t("监听"),"take.monitor");
@@ -89,8 +90,7 @@ public:
         leaf_.setText(s.folder.isEmpty()?t("未选目录"):s.folder,dontSendNotification);
         route_.setText(s.canRecord?t("采集已准备"):t("采集未准备"),dontSendNotification);
         route_.setColour(Label::textColourId,s.canRecord?accent_:muted_);
-        status_.setText(notice(s.notice,!anyTrack()),dontSendNotification);
-        status_.setColour(Label::textColourId,isFault(s.notice)?alert_:paper_);
+        showStatus(s);
     }
 
     void paint(juce::Graphics& g) override {
@@ -171,6 +171,28 @@ private:
     static inline const auto accent_=juce::Colour::fromRGB(171,232,167);
     static inline const auto alert_=juce::Colour::fromRGB(255,150,135);
     static juce::String t(const char* utf8) {return juce::String::fromUTF8(utf8);}
+    const std::array<juce::String,4> trackNames_{t("原始干声"),t("对齐干声"),t("湿声"),t("混音")};
+
+    void showStatus(const TakePanelSnapshot& s) {
+        // Report only the committed writer counts, not the live bus limiter
+        // or the editable track selection for the user's next take.
+        const auto line=notice(s.notice,!anyTrack());
+        juce::String detail,tracks;
+        if(s.notice==OutputNotice::saved) {
+            for(unsigned i=0;i<s.clippedSamples.size();++i) {
+                if(!s.clippedSamples[i]) continue;
+                detail+=(detail.isEmpty()?t(" · 削波采样："):t("，"))+trackNames_[i]+
+                        " "+juce::String(s.clippedSamples[i]);
+                tracks+=(tracks.isEmpty()?t(" · 削波："):t("、"))+trackNames_[i];
+            }
+        }
+        const auto full=line+detail;
+        // Long multi-track counts must not push the affected stem names off screen.
+        status_.setText(full.length()>38?line+tracks:full,juce::dontSendNotification);
+        status_.setDescription(full);
+        status_.setTooltip(full);
+        status_.setColour(juce::Label::textColourId,isFault(s.notice)||detail.isNotEmpty()?alert_:paper_);
+    }
 
     static bool isBusy(OutputNotice n) noexcept {
         return n==OutputNotice::queued || n==OutputNotice::recording ||

@@ -20,6 +20,36 @@ assert Path(os.environ["XAUTHORITY"]).is_file()
 output.mkdir(parents=True, exist_ok=True)
 takes = Path(tempfile.mkdtemp(dir=output, prefix="takes-"))
 log_path = output / ("disk-fixture.log" if disk_limit else "fixture.log")
+
+
+def verify_receipts():
+    root = Path(tempfile.mkdtemp(dir=output, prefix="receipts-"))
+    subprocess.run([str(exe), str(root), "--receipts"], check=True, timeout=20)
+    # Neither the invalid second take nor either abandoned start may publish.
+    folders = sorted(root.iterdir(), key=lambda p: int(p.name.rsplit("-", 1)[1]))
+    assert len(folders) == 3 and all(p.name.startswith("Take-") for p in folders)
+    assert [int(p.name.rsplit("-", 1)[1]) for p in folders] == [1, 3, 4]
+    hi, lo = 8388607, -8388608
+    for folder, frames, taps in (
+        (folders[0], 48000, {"raw": [hi, lo, hi], "dry": [lo, lo],
+                             "wet": [hi, hi, 0, hi], "mix": [lo] * 4}),
+        (folders[1], 128, {"raw": [hi, lo]}),
+        (folders[2], 128, {"raw": [hi, lo], "dry": [], "wet": [], "mix": [hi]}),
+    ):
+        assert {p.name for p in folder.iterdir()} == {s + ".wav" for s in taps}
+        for stem, expected in taps.items():
+            with wave.open(str(folder / (stem + ".wav")), "rb") as f:
+                assert f.getframerate() == 48000 and f.getnframes() == frames
+                assert f.getsampwidth() == 3 and f.getnchannels() == (2 if stem in ("wet", "mix") else 1)
+                head = f.readframes(128)
+                prefix = b"".join(v.to_bytes(3, "little", signed=True) for v in expected)
+                assert head == prefix.ljust(128 * f.getnchannels() * 3, b"\0")
+    print("PASS published receipts: exact stem sets, frame counts and first PCM24 blocks")
+
+
+if not disk_limit:
+    verify_receipts()
+
 x = c.CDLL("libX11.so.6")
 xt = c.CDLL("libXtst.so.6")
 for lib, name, args, out in (

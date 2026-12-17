@@ -1,4 +1,6 @@
 #include "core/rack/coreaudio_duplex.hpp"
+#include "core/rack/mac_device_owner.hpp"
+#include "apps/desktop/mac_rack_refresh_selection.hpp"
 #include <array>
 #include <cstdio>
 #include <stdexcept>
@@ -215,6 +217,78 @@ void faults() {
     check(owner.service({})==StreamState::changed && !hal.receiver,"stale proof after UID change rejected");
 }
 
+void refreshVisibleChoice() {
+    using desktop::mac_rack_device::RefreshSelection;
+    FakeHal hal;
+    DuplexMonitor backend(hal);
+    MacDeviceOwner owner(&backend);
+    const auto exact=hal.spec.device.binding;
+    const DuplexCandidate other{"Another device",18,44100,256};
+    auto rev=owner.beginRefresh();
+    check(owner.acceptCatalog(rev,hal.spec.catalog) && owner.select(rev,1,2),"explicit mic slot 2");
+    const auto oldConfirmation=owner.reviewConnection({});
+    const auto old=rev;
+    const auto same=RefreshSelection::capture(owner,old,1,2);
+    const auto mismatchedMic=RefreshSelection::capture(owner,old,1,1);
+    const auto mismatchedDevice=RefreshSelection::capture(owner,old,2,2);
+    const auto unknownSelection=RefreshSelection::capture(owner,old,0,0);
+
+    // An unrelated endpoint appears at the previous ordinal. Keep the exact
+    // hardware identity at its new row, never the new device in the old row.
+    hal.spec.catalog.duplex.insert(hal.spec.catalog.duplex.begin(),other);
+    rev=owner.beginRefresh();
+    check(!same.retainedOrdinal(owner,old,2) && !same.retainedOrdinal(owner,rev,2) &&
+          !owner.acceptCatalog(old,hal.spec.catalog),"pending refresh and stale replies cannot restore");
+    check(owner.acceptCatalog(rev,hal.spec.catalog) && same.retainedOrdinal(owner,rev,2)==2 &&
+          owner.view().physicalInput==2 && !hal.reads && !hal.starts,
+          "new catalog keeps exact reviewed endpoint and slot without I/O");
+    check(!same.retainedOrdinal(owner,old,2) && !same.retainedOrdinal(owner,rev,1) &&
+          !mismatchedMic.retainedOrdinal(owner,rev,2) && !mismatchedDevice.retainedOrdinal(owner,rev,2) &&
+          !unknownSelection.retainedOrdinal(owner,rev,2),
+          "stale or invisible row and unconfirmed UI choices must not inherit a new gate");
+    check(!owner.confirmConnection(oldConfirmation,true,true,{}) && !hal.reads &&
+          !owner.select(old,1,2),"refresh clears old explicit confirmation and selection token");
+
+    // The inventory has no live mic count or capture grant. In the gap
+    // before explicit connect the exact same displayed row can still become
+    // occupied, lose permission or lose the selected physical input.
+    const auto valid=hal.spec.device;
+    hal.spec.device.busy=true;
+    check(!owner.confirmConnection(owner.reviewConnection({}),true,true,{}) && !hal.watches,"busy route never acquired");
+    hal.spec.device=valid; hal.spec.device.hasExistingMicPermission=false;
+    check(!owner.confirmConnection(owner.reviewConnection({}),true,true,{}) && !hal.watches,"denied route never acquired");
+    hal.spec.device=valid; hal.spec.device.input.channels=1;
+    check(!owner.confirmConnection(owner.reviewConnection({}),true,true,{}) && !hal.watches,"vanished mic slot never acquired");
+    hal.spec.device=valid;
+    check(owner.confirmConnection(owner.reviewConnection({}),true,true,{}) &&
+          hal.starts==1 && owner.view().phase==OwnerPhase::opening &&
+          hal.spec.device.binding==exact && hal.receiver,"fresh confirmation still starts exact route muted");
+    const auto whileActive=RefreshSelection::capture(owner,rev,2,2);
+    owner.disconnect();
+    const auto staleShown=RefreshSelection::capture(owner,old,2,2);
+    const auto current=RefreshSelection::capture(owner,rev,2,2);
+    rev=owner.beginRefresh();
+    check(owner.acceptCatalog(rev,hal.spec.catalog) && current.retainedOrdinal(owner,rev,2)==2 &&
+          !whileActive.retainedOrdinal(owner,rev,2) && !staleShown.retainedOrdinal(owner,rev,2),
+          "only the stopped current UI revision can retain an unchanged route");
+
+    for (unsigned change=0;change<6;++change) {
+        rev=owner.beginRefresh();
+        check(owner.acceptCatalog(rev,hal.spec.catalog) && owner.select(rev,2,2),"reselect original same device");
+        const auto shown=RefreshSelection::capture(owner,rev,2,2);
+        auto changed=hal.spec.catalog;
+        if (change==0) changed.duplex[1].uid="Replacement with reused ordinal";
+        if (change==1) changed.duplex[1].objectId=19;
+        if (change==2) changed.duplex[1].frames=256;
+        if (change==3) changed.duplex.push_back(exact); // same UID ambiguous
+        if (change==4) changed.duplex.pop_back();
+        if (change==5) changed.summary.status=InventoryStatus::failed;
+        rev=owner.beginRefresh();
+        check(owner.acceptCatalog(rev,changed) && !shown.retainedOrdinal(owner,rev,changed.duplex.size()) &&
+              !owner.reviewConnection({}) && hal.starts==1,"unverified route requires explicit re-selection");
+    }
+}
+
 void concurrentRevocation() {
     FakeHal hal;
     DuplexMonitor owner(hal);
@@ -269,9 +343,10 @@ int main() try {
     for (unsigned hz:{44100U,48000U}) for (unsigned n:{128U,256U})
         for (Layout shape:{Layout::planarFloat32,Layout::interleavedFloat32}) matrix(hz,n,shape);
     faults();
+    refreshVisibleChoice();
     concurrentRevocation();
     destructionWhileUndrained();
-    std::puts("PASS injected duplex HAL: eight matrices, exact consent/format, callback proof/timing, quarantine + 64 late blocks; no Core Audio streams");
+    std::puts("PASS injected duplex HAL: eight matrices, exact consent/format/refresh, callback proof/timing, quarantine + 64 late blocks; no Core Audio streams");
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr,"%s\n",e.what());

@@ -1,4 +1,4 @@
-#include "apps/desktop/take_output_panel.hpp"
+#include "apps/desktop/rack_take_wiring.hpp"
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
@@ -18,6 +18,93 @@ namespace routing=voxgleam::routing;
 namespace rack=voxgleam::rack;
 namespace rec=voxgleam::recording;
 namespace fs=std::filesystem;
+
+// Exercise the actual owner, snapshot and label. Only the clock and taps
+// are synthetic. No chooser, native audio, user folder or stream is opened.
+void receiptCheck(const fs::path& directory) {
+    auto check=[](bool ok,const char* why){if(!ok) throw std::runtime_error(why);};
+    desktop::RackTakeBridge owner;
+    desktop::RackTakeController port(owner);
+    TakeOutputPanel panel(port);
+    panel.setSize(545,260);
+    auto* status=dynamic_cast<Label*>(panel.findChildWithID("take.status"));
+    const auto* time=dynamic_cast<Label*>(panel.findChildWithID("take.clock"));
+    check(status && time,"receipt labels");
+    const auto neutral=status->findColour(Label::textColourId);
+    const auto root=fs::canonical(directory);
+    constexpr unsigned n=128, hz=48000;
+    constexpr rec::Tracks all{true,true,true,true};
+    std::array<float,n> raw{},dry{},wetL{},wetR{},mixL{},mixR{},outL{},outR{};
+    raw[0]=1; raw[1]=-1; // exact full scale is not over-range
+    dry[0]=dry[1]=-1.2f;
+    wetL[0]=wetR[0]=wetR[1]=1.1f;
+    mixL[0]=mixL[1]=mixR[0]=mixR[1]=-2;
+    auto stamp=(std::uint64_t{1}<<35)+19;
+    rack::Id id=1;
+    auto connect=[&] {
+        check(owner.adoptQuiescent({{id,hz,n,rack::Clock::commonCallback,true,
+                                     {true,false},{true,false}},true,true}),"lease");
+    };
+    auto block=[&] {
+        const routing::GraphBlock b{stamp,n,{{},{},{},wetL,wetR,raw},dry,{mixL,mixR}};
+        check(owner.render(id,b,{{outL,outR},{}}).usable(),"render");
+        stamp+=n;
+        owner.service();
+    };
+    auto close=[&] {
+        check(owner.invalidate(id) && owner.closed(id,rack::CloseReceipt::closedAndDrained),"close");
+        panel.refresh();
+    };
+    auto cleared=[&](OutputNotice expected) {
+        panel.refresh();
+        const auto s=port.snapshot();
+        check(s.notice==expected && s.elapsedFrames==0 && !owner.publishedTake() &&
+              s.clippedSamples==std::array<std::uint64_t,4>{} &&
+              !status->getText().contains(String::fromUTF8("削波")) &&
+              status->getDescription()==status->getText() && status->getTooltip()==status->getText(),
+              "stale status or clipping counts");
+    };
+    connect();
+    check(owner.postStart(id,root,all),"start");
+    owner.service();
+    raw[2]=1.5f;
+    block();
+    raw[2]=0;
+    dry.fill(0); wetL.fill(0); wetR.fill(0); mixL.fill(0); mixR.fill(0);
+    for(unsigned i=1;i<hz/n;++i) block();
+    port.stopRecording(); owner.service(); panel.refresh();
+    check(time->getText()=="00:01" && !owner.publishedTake(),"stopping clock or early commit");
+    block(); panel.refresh();
+    const auto warning=String::fromUTF8("分轨已保存 · 削波采样：原始干声 1，对齐干声 2，湿声 3，混音 4");
+    check(owner.publishedTake() && port.snapshot().clippedSamples==std::array<std::uint64_t,4>{1,2,3,4}
+          && status->getText()==warning && status->getTooltip()==warning &&
+          status->getDescription()==warning && status->findColour(Label::textColourId)!=neutral,
+          "committed clipping warning");
+    close();
+    check(!owner.view().ready && owner.view().rate==0 && time->getText()=="00:01" &&
+          status->getText()==warning,"closing lost saved duration or counts");
+    ++id; connect(); cleared(OutputNotice::ready);
+    check(owner.postStart(id,root,all),"invalid audio start");
+    owner.service();
+    raw[2]=2; mixL[0]=std::numeric_limits<float>::quiet_NaN();
+    block(); block();
+    cleared(OutputNotice::invalidAudio);
+    raw[2]=0; mixL[0]=2; // clipped but not selected in the following take
+    check(owner.postStart(id,root,{true,false,false,false}),"clean start");
+    owner.service(); block(); port.stopRecording(); owner.service(); block(); panel.refresh();
+    check(owner.publishedTake() && status->getText()==String::fromUTF8("分轨已保存") &&
+          status->findColour(Label::textColourId)==neutral,"false clipping");
+    check(owner.postStart(id,root,all) && owner.postStop(id),"cancel before service");
+    owner.service(); cleared(OutputNotice::noFrames);
+    check(owner.postStart(id,root,all),"new start");
+    owner.service(); block(); port.stopRecording(); owner.service(); block(); panel.refresh();
+    check(status->getText()==String::fromUTF8("分轨已保存 · 削波采样：混音 1"),"wrong stem");
+    check(owner.postStart(id,root,all),"queued start");
+    cleared(OutputNotice::queued);
+    close(); cleared(OutputNotice::captureLost);
+    std::cout<<"PASS receipt: PCM24 clipping, stop and close duration, writer failure, "
+                "selected tracks only, cancellation, queued disconnect"<<std::endl;
+}
 
 class Fixture final : public Component, private Timer, private TakeOutputPort {
 public:
@@ -252,6 +339,7 @@ public:
         auto p=fs::absolute(fs::path(std::u8string(utf8.begin(),utf8.end())));
         if(!fs::is_directory(p) || !fs::is_empty(p)) throw std::invalid_argument("fixture destination is not empty");
         if(args.size()==2) {
+            if(args[1]=="--receipts") {receiptCheck(p); quit(); return;}
 #ifndef _WIN32
             rlimit limit{};
             if(args[1]!="--disk-limit" || getrlimit(RLIMIT_FSIZE,&limit)!=0) throw std::runtime_error("fixture limit");

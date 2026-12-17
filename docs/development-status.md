@@ -115,3 +115,12 @@
 - 干净检出 [aa6678b](https://github.com/coder-zhuzm/VoxGleam/commit/aa6678b87c52b34ad887f5a76714b03dc07beec5)，Linux Release 配置用合成素材集中跑完 CTest **51/51**。覆盖 WAV 导入与长选区、等响盲听和导出、离线建议与参数校验、DSP、录音恢复和软件路由。另从同一检出独立运行匿名试听目录六组夹具，全通过。未启音频设备、加载第三方插件或发布安装包。
 - [Mac 首验清单](acceptance/launch-checklist.zh-CN.md)适用于此前交付的冻结 ZIP：macOS 27 Apple Silicon 上启动、整段示例生成 A/B、系统播放器试听、新 WAV 导出和完全退出后重开工程。现有包未做 Developer ID 签名或 Apple 公证，也未在用户 Mac 启动验证；不包含冻结后的改动。
 - 下一步分开验：真实 Routist R2／Windows WASAPI 或 Mac Core Audio 的耳返、录音和拔插恢复；Studio One 6／第三方插件以及 OBS／双设备路由；正式发布前的签名、公证和系统安装。Windows 本次仅原生构建验证，未交安装包。MP3 实验和未接线的控制功能不算产品发布能力。
+
+## 2026-12-17 · 设备外继续落地（第一批候选）
+
+- Mac 机架：点击开启耳返前重新核对选定的物理输入和回调活性；输入消失或回调超时仍静音，旧确认作废。刷新设备只保留仍完全匹配的选择，重新检查权限和占用，不自动连接。合成 HAL 已验，不代表真机。
+- 插件：隔离扫描会话记住失败路径，精确匹配当前回执才允许显式复扫。扫描崩溃、超时和恢复有合成证据；不等同桌面黑名单持久化、第三方插件宿主或运行期隔离。
+- 分轨：保存回执记录逐轨削波采样数和时长，失败、取消或掉线不显示旧成功结果；Linux 生产桥接和界面用合成 WAV 验过，未接真实声卡或 OBS。
+- 离线建议：越界参数显示合法范围并选中待修正值，重复或不允许的键可定位；修改要重新校验，仍须单独应用。Linux JUCE 实窗已验，不会联系模型服务。
+- 下载核验：新增四件套[只读核验](acceptance/D8-local-release-assets.md)，不解包、不启动。开发机发布相关单测 44/44；两平台合成附件搭配对应产品提交的实际源码归档通过，未读取已交付的 Mac 草稿包。
+- Windows x64 冻结候选 [bd1e3a7](https://github.com/coder-zhuzm/VoxGleam/commit/bd1e3a7418878bff782cc963106c553881c2505d) 在 [Windows Server 2022 原生 CI](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49944797152/job/153941711551) 通过 Release 构建、ZIP 解包、桌面启动退出和独立 CLI 四轨等响生成。该运行未上传 ZIP，未验证 Win10／11 目标机。此候选与本节最新源码不同，已发 Mac ZIP 不变。后续 Windows 盲听新增独立的路径复制入口，Linux 已复测共用逻辑，Windows 入口待原生核验。

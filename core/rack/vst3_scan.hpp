@@ -25,7 +25,15 @@ extern char** environ;
 #endif
 
 namespace voxgleam::rack::scan {
-enum class Status { queued,busy,invalidPath,spawnFailed,exhausted,listed,empty,invalidReply,failed,timeout,cancelled };
+enum class Status {
+    queued,busy,invalidPath,spawnFailed,exhausted,listed,empty,invalidReply,failed,timeout,cancelled,
+    quarantined,staleRetry,quarantineFull
+};
+struct Quarantine {
+    Ticket lastAttempt{}; // includes a cancelled retry: its original confirmation is spent
+    Status reason{};      // last failure, preserved when a retry is cancelled
+};
+constexpr std::size_t maxQuarantined=64;
 struct Start { Status status{}; Ticket ticket{}; };
 struct Completed { Ticket ticket{}; Status status{}; std::vector<Class> classes; };
 
@@ -199,7 +207,10 @@ inline fs::path workspace(const fs::path& root) {
 // private response root. Poll periodically; late results are discarded.
 class Coordinator final {
     using Clock=std::chrono::steady_clock;
+    struct Hold { fs::path module; Quarantine record; };
     struct Job {
+        fs::path module;
+        std::size_t slot{};
         Ticket ticket{};
         Clock::time_point deadline;
         std::optional<Status> ended;
@@ -215,24 +226,22 @@ class Coordinator final {
     };
 public:
     Coordinator(fs::path worker,fs::path root):worker_(std::move(worker)),root_(std::move(root)) {}
+    // Keep one Coordinator for the scan session. Quarantine is scoped to
+    // precisely this selected path, not a vendor, class, or binary identity.
+    // It is neither persistent nor a substitute for independent approval.
+    [[nodiscard]] std::optional<Quarantine> quarantine(const fs::path& module) const noexcept {
+        const auto i=slotFor(module);
+        if (i==holds_.size() || module.empty()) return {};
+        return holds_[i].record;
+    }
     [[nodiscard]] Start start(const fs::path& module,std::chrono::milliseconds timeout=std::chrono::seconds(10)) {
-        if (job_) return {Status::busy};
-        std::error_code ec;
-        if (!wire::explicitModule(module) || !worker_.is_absolute() ||
-            !fs::is_regular_file(fs::symlink_status(worker_,ec)) || ec ||
-            timeout<std::chrono::milliseconds(10) || timeout>std::chrono::minutes(1))
-            return {Status::invalidPath};
-        if (!next_) return {Status::exhausted};
-        auto job=std::make_unique<Job>();
-        job->ticket=next_;
-        next_=next_==std::numeric_limits<Ticket>::max()?0:next_+1;
-        job->dir=detail::workspace(root_);
-        if (job->dir.empty() || !job->child.start(worker_,module,job->dir/resultName,job->ticket))
-            return {Status::spawnFailed};
-        job->deadline=Clock::now()+timeout;
-        auto id=job->ticket;
-        job_=std::move(job);
-        return {Status::queued,id};
+        return queue(module,timeout,{});
+    }
+    // Only after explicit confirmation against a current quarantine record
+    // from this owner. A successful scan does not grant permission to load.
+    [[nodiscard]] Start retry(const fs::path& module,Ticket lastAttempt,
+                              std::chrono::milliseconds timeout=std::chrono::seconds(10)) {
+        return queue(module,timeout,lastAttempt);
     }
     bool cancel(Ticket id) noexcept {
         if (!job_ || id!=job_->ticket || job_->ended) return false;
@@ -244,16 +253,60 @@ public:
         auto exited=job_->child.poll();
         if (!exited) return {};
         auto finished=std::move(job_);
-        if (finished->ended) return Completed{id,*finished->ended,{}};
-        if (!*exited) return Completed{id,Status::failed,{}};
-        auto classes=wire::read(finished->dir/resultName,id);
-        if (!classes) return Completed{id,Status::invalidReply,{}};
-        return Completed{id,classes->empty()?Status::empty:Status::listed,std::move(*classes)};
+        auto& hold=holds_[finished->slot];
+        if (finished->ended==Status::cancelled) {
+            if (!hold.module.empty()) hold.record.lastAttempt=id;
+            return Completed{id,Status::cancelled,{}};
+        }
+        if (!finished->ended && *exited) {
+            if (auto classes=wire::read(finished->dir/resultName,id)) {
+                hold={};
+                return Completed{id,classes->empty()?Status::empty:Status::listed,std::move(*classes)};
+            }
+        }
+        const auto failure=finished->ended.value_or(*exited?Status::invalidReply:Status::failed);
+        hold={std::move(finished->module),{id,failure}};
+        return Completed{id,failure,{}};
     }
 private:
+    std::size_t slotFor(const fs::path& module) const noexcept {
+        for (std::size_t i=0;i<holds_.size();++i) if (holds_[i].module==module) return i;
+        return holds_.size();
+    }
+    Start queue(const fs::path& module,std::chrono::milliseconds timeout,std::optional<Ticket> retryOf) {
+        if (job_) return {Status::busy};
+        std::error_code ec;
+        if (!wire::explicitModule(module) || !worker_.is_absolute() ||
+            !fs::is_regular_file(fs::symlink_status(worker_,ec)) || ec ||
+            timeout<std::chrono::milliseconds(10) || timeout>std::chrono::minutes(1))
+            return {Status::invalidPath};
+        auto slot=slotFor(module);
+        if (retryOf) {
+            if (slot==holds_.size() || *retryOf!=holds_[slot].record.lastAttempt) return {Status::staleRetry};
+        } else {
+            if (slot!=holds_.size()) return {Status::quarantined};
+            // Never discard an older failure to make space for a new module.
+            slot=slotFor({});
+            if (slot==holds_.size()) return {Status::quarantineFull};
+        }
+        if (!next_) return {Status::exhausted};
+        auto job=std::make_unique<Job>();
+        job->module=module;
+        job->slot=slot;
+        job->ticket=next_;
+        next_=next_==std::numeric_limits<Ticket>::max()?0:next_+1;
+        job->dir=detail::workspace(root_);
+        if (job->dir.empty() || !job->child.start(worker_,module,job->dir/resultName,job->ticket))
+            return {Status::spawnFailed};
+        job->deadline=Clock::now()+timeout;
+        auto id=job->ticket;
+        job_=std::move(job);
+        return {Status::queued,id};
+    }
     void stop(Status end) noexcept {
         job_->ended=end; job_->child.terminate();
     }
+    std::array<Hold,maxQuarantined> holds_{};
     fs::path worker_,root_;
     Ticket next_{1};
     std::unique_ptr<Job> job_;

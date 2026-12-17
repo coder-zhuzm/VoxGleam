@@ -174,7 +174,7 @@ public:
         if(v.note==OutputNotice::saved && v.frames) done=take_.publishedTake();
         // A new UI intent may supersede a previous result during this read.
         // Without the path, don't report a success to a native caller.
-        if(v.note==OutputNotice::saved && !done) {v.note=OutputNotice::unavailable; v.frames=0;}
+        if(v.note==OutputNotice::saved && !done) {v.note=OutputNotice::unavailable; v.frames=0; v.saved={};}
         return {v,std::move(done)};
     }
 

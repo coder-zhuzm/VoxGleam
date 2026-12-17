@@ -69,13 +69,46 @@ private:
         if (!validate || !apply || !save || !undo || !open || !input)
             return done(false,"missing panel controls");
         switch (step_) {
-            case 0: {
+            case 0:
                 if (!panel_.isShowing()) return;
                 panel_.refreshActions();
                 if (save->isEnabled()) return done(false,"blank state must not save");
                 input->setText(R"({"schemaVersion":1,"params":{"hpfHz":75,"eq[0].db":-1.25}})");
+                step_=100; break;
+            case 100:
+                if (!validate->isEnabled()) return;
+                validate->triggerClick(); ++step_; break;
+            case 101:
+                if (!apply->isEnabled()) return;
+                input->setText(String::fromUTF8(R"({"schemaVersion":1,"params":{"敏感字段":42}})"));
                 ++step_; break;
-            }
+            case 102:
+                if (apply->isEnabled() || !validate->isEnabled()) return;
+                validate->triggerClick(); ++step_; break;
+            case 103:
+                if (!status("不允许")) return;
+                if (input->getHighlightedText()!=String::fromUTF8(R"("敏感字段")") || status("敏感字段") ||
+                    apply->isEnabled() || target_.revision!=1) return done(false,"unsafe key location or echo");
+                input->setText(R"({"schemaVersion":1,"params":{"hpfHz":70,"hpfHz":80}})");
+                ++step_; break;
+            case 104:
+                if (!status("重新校验")) return;
+                validate->triggerClick(); ++step_; break;
+            case 105:
+                if (!status("重复")) return;
+                if (input->getHighlightedRegion().getStart()!=input->getText().lastIndexOf(R"("hpfHz")") ||
+                    apply->isEnabled()) return done(false,"wrong duplicate key highlighted");
+                input->setText(R"({"schemaVersion":1,"params":{"hpfHz":75,"eq[0].db":-4.5}})");
+                ++step_; break;
+            case 106:
+                if (!status("重新校验")) return;
+                validate->triggerClick(); ++step_; break;
+            case 107:
+                if (!status("eq[0].db") || !status("-3 至 3")) return;
+                if (input->getHighlightedText()!="-4.5" || !input->hasKeyboardFocus(true) || apply->isEnabled() ||
+                    save->isEnabled() || target_.revision!=1) return done(false,"invalid range accepted or not selected");
+                input->insertTextAtCaret("-1.25");
+                step_=1; break;
             case 1:
                 if (!validate->isEnabled()) return;
                 validate->triggerClick(); ++step_; break;

@@ -659,6 +659,10 @@ public:
         cancel.onClick = [this] { worker.request_stop(); cancel.setEnabled(false); statusText(tr("正在取消…")); };
 #if JUCE_WINDOWS
         refresh.onClick = [this] { enumerate(); };
+        addAndMakeVisible(copyListen);
+        copyListen.setName(copyListen.getButtonText());
+        copyListen.setTooltip(tr("复制仅含字母 WAV 的目录路径，不启动播放"));
+        copyListen.onClick = [this] { locateAudition(); };
 #else
         // File-only Analysis builds have no device picker or in-app playback.
         removeChildComponent(&devices);
@@ -773,6 +777,7 @@ public:
         refresh.setBounds(left.removeFromBottom(26).reduced(0, 1));
 #if JUCE_WINDOWS
         devices.setBounds(left.removeFromBottom(33).reduced(0, 2));
+        copyListen.setBounds(left.removeFromBottom(28).reduced(0, 2));
 #else
         playbackMode.setBounds(left.removeFromBottom(33).reduced(0, 2));
 #endif
@@ -941,9 +946,7 @@ private:
         closeDraft();
         rackVisible = next;
         if (next && (demoPending || demoLoading)) worker.request_stop();
-#if !JUCE_WINDOWS
         if (next && listenPending) worker.request_stop();
-#endif
         if (next) {
             // Keep source/range/choice and offline work, but stop any explicitly
             // opened Analysis output. The rack never inherits the endpoint.
@@ -1000,7 +1003,6 @@ private:
         const auto caption = output.player.isPlaying() ? tr("暂停") : tr("播放");
         if (play.getButtonText() != caption) play.setButtonText(caption);
     }
-#if !JUCE_WINDOWS
     static void checkListenFolder(const File& current, const File& outputFolder,
                                   voxgleam::desktop::anonymous_listen::Shape shape,
                                   std::stop_token token) {
@@ -1089,11 +1091,16 @@ private:
                         else
                             safe->statusText(tr("无法打开试听目录，请重新生成盲听。"));
 #else
-                        SystemClipboard::copyTextToClipboard(prepared.getFullPathName());
-                        safe->statusText(tr("已复制试听目录路径。"));
+                        const auto path=prepared.getFullPathName();
+                        bool copied=false;
+                        if (prepared.isDirectory() && !prepared.isSymbolicLink()) {
+                            SystemClipboard::copyTextToClipboard(path);
+                            copied=SystemClipboard::getTextFromClipboard()==path;
+                        }
+                        safe->statusText(copied ? tr("已复制试听目录路径。") :
+                                                  tr("未能复制试听目录路径，可重试。"));
 #if VOXGLEAM_DESKTOP_SMOKE
-                        if (safe->smokeParent.isDirectory() &&
-                            SystemClipboard::getTextFromClipboard()==prepared.getFullPathName())
+                        if (safe->smokeParent.isDirectory() && copied)
                             std::cerr << "AUDITION_LOCATION_COPIED" << std::endl;
 #endif
 #endif
@@ -1107,7 +1114,6 @@ private:
             update();
         }
     }
-#endif
     void enumerate() {
         output.rescan();
         devices.clear(dontSendNotification);
@@ -1119,9 +1125,7 @@ private:
     void stopOutput() { output.close(); pendingSeek = 0; }
     void invalidate() {
         closeDraft();
-#if !JUCE_WINDOWS
         listenFolder=File();
-#endif
         stopOutput(); clipsReady.reset(); session = File(); exported = File(); diagnostics = var(); previousChoice.clear(); revealed = false; chosen.reset(); selected = 0;
     }
     void statusText(const String& s) { status.setText(s, dontSendNotification); }
@@ -1344,11 +1348,13 @@ private:
     std::uint64_t draftOwnerEpoch_{};
     std::array<TextButton, 4> buttons;
     ComboBox goal, devices, channel;
-#if !JUCE_WINDOWS
+#if JUCE_WINDOWS
+    TextButton copyListen{tr("复制试听目录路径")};
+#else
     Label playbackMode;
+#endif
     File listenFolder;
     bool listenPending{};
-#endif
     Label name, dryLine, roomLine, rate, duration, status, clock;
     TextEditor diag;
     Wave wave;
@@ -1464,6 +1470,7 @@ void Workbench::update() {
 #if JUCE_WINDOWS
     play.setEnabled(!locked && ready); loop.setEnabled(!locked && ready);
     refresh.setEnabled(!locked); devices.setEnabled(!locked);
+    copyListen.setEnabled(!rackVisible && !locked && ready);
 #else
     play.setEnabled(false); loop.setEnabled(false);
     refresh.setEnabled(!rackVisible && !locked && ready);

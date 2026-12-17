@@ -95,6 +95,7 @@ public:
             if (fileOpened_) { fileOpened_=false; updateMode(); }
             const auto bytes = input_.getText().getNumBytesAsUTF8();
             count_.setText(String(static_cast<int>(bytes))+" / 4096 B", juce::dontSendNotification);
+            if (showingProblem_) notice(tx("内容已变更，请重新校验"));
             if (preview_ && input_.getText()!=reviewedText_) {
                 clearPreview();
                 notice(tx("内容已变更，请重新校验"));
@@ -292,6 +293,7 @@ private:
         addAndMakeVisible(b);
     }
     void notice(const String& text,bool warning=false) {
+        showingProblem_=false;
         status_.setColour(juce::Label::textColourId,warning?amber:quiet);
         status_.setText(text,juce::dontSendNotification);
     }
@@ -522,8 +524,27 @@ private:
         preview_=result.preview;
         reviewedText_=preview_ ? text : String{};
         showDiff();
-        notice(preview_ ? (fromFile ? tx("已打开 · 未应用") : tx("已校验 · 未应用")) : describe(result.error),
-               !preview_ && result.error!=Error::noChange);
+        auto message=preview_ ? (fromFile ? tx("已打开 · 未应用") : tx("已校验 · 未应用")) : describe(result.error);
+        const auto& problem=result.problem;
+        const auto locate=!preview_ && !fromFile && problem.length && problem.offset<=bytes &&
+                          problem.length<=bytes-problem.offset && text==input_.getText();
+        if (locate) {
+            // Reader offsets are UTF-8 bytes; the editor uses character indices.
+            // Highlight unknown keys in place, never echo them in the status.
+            const auto* raw=text.toRawUTF8();
+            const auto start=String::fromUTF8(raw,static_cast<int>(problem.offset)).length();
+            const auto count=String::fromUTF8(raw+problem.offset,static_cast<int>(problem.length)).length();
+            input_.grabKeyboardFocus();
+            input_.setHighlightedRegion({start,start+count});
+            if (result.error==Error::outOfRange && !problem.parameter.empty()) {
+                const auto number=[](double x) { return String(x,1).trimCharactersAtEnd("0").trimCharactersAtEnd("."); };
+                message=String::fromUTF8(problem.parameter.data(),static_cast<int>(problem.parameter.size()))+
+                        tx(" 范围 ")+number(problem.low)+tx(" 至 ")+number(problem.high);
+                if (problem.parameter=="hpfHz") message+=tx(" 或 null");
+            }
+        }
+        notice(message,!preview_ && result.error!=Error::noChange);
+        showingProblem_=locate;
         updateButtons();
         if (preview_) {
             input_.setCaretPosition(0);
@@ -626,7 +647,7 @@ private:
     Ticket preview_,applied_;
     String reviewedText_,rejectedText_;
     std::function<bool()> ownerAllows_,sourceStillCurrent_;
-    bool wasLocked_{},rejectedInsertion_{},sourceLocked_{},featureCopyObserved_{},fileOpened_{};
+    bool showingProblem_{},wasLocked_{},rejectedInsertion_{},sourceLocked_{},featureCopyObserved_{},fileOpened_{};
     std::vector<Row> rows_;
     PasteEditor input_;
     juce::Label title_,mode_,inputLabel_,count_,resultLabel_,status_;

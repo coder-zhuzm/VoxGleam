@@ -1,6 +1,7 @@
 #pragma once
 #include <voxgleam/chain.hpp>
 #include <charconv>
+#include <cstddef>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -31,7 +32,14 @@ struct Preview {
     std::uint64_t revision;
 };
 using Ticket = std::shared_ptr<const Preview>;
-struct Result { Error error; Ticket preview; };
+// Optional editor guidance, never part of Apply authority. Offsets are bytes
+// into the exact submitted text; only names from the fixed allowlist escape.
+struct Problem {
+    std::size_t offset{}, length{};
+    std::string_view parameter{};
+    double low{}, high{};
+};
+struct Result { Error error; Ticket preview; Problem problem{}; };
 
 namespace detail {
 // A closed suggestion grammar, not a general JSON or Markdown reader.
@@ -40,7 +48,12 @@ namespace detail {
 // text, paths, plugin IDs, output gain, transport, commands or nested values.
 class Reader {
 public:
-    explicit Reader(std::string_view text) : remaining_(text) {}
+    explicit Reader(std::string_view text) : begin_(text.data()), remaining_(text) {}
+    [[nodiscard]] Problem problem(Error error) const noexcept {
+        if (error==Error::forbidden || error==Error::duplicate) return keyProblem_;
+        if (error==Error::outOfRange) return rangeProblem_;
+        return {};
+    }
 
     Error read(dsp::Params& proposed) noexcept {
         if (remaining_.size()>4096) return Error::tooLarge;
@@ -71,7 +84,9 @@ public:
         return dsp::valid(proposed) ? Error::ok : Error::outOfRange;
     }
 private:
+    const char* begin_;
     std::string_view remaining_;
+    Problem keyProblem_{}, rangeProblem_{};
     static constexpr std::string_view spaces=" \n\r\t";
     void trim() noexcept {
         const auto first=remaining_.find_first_not_of(spaces);
@@ -90,6 +105,7 @@ private:
         const auto n=remaining_.find('"');
         if (n==std::string_view::npos) return false;
         key=remaining_.substr(0,n);
+        keyProblem_={static_cast<std::size_t>(key.data()-begin_)-1,n+2}; // Include quotes, even for "".
         remaining_.remove_prefix(n+1);
         return token(":");
     }
@@ -115,14 +131,17 @@ private:
     }
     Error readParams(dsp::Params& p) noexcept {
         if (!token("{")) return Error::syntax;
-        struct Field { std::string_view name; double* dest; bool seen=false; };
+        // Ranges match Trial::forCopy. These are hints only: dsp::valid
+        // remains authoritative after parsing the entire proposal, including
+        // the compatibility case where an inactive EQ stores Hz=0 and dB=0.
+        struct Field { std::string_view name; double* dest; double low,high; bool seen=false; Problem invalid{}; };
         Field allowed[]={
-            {"hpfHz",&p.hpfHz},
-            {"eq[0].hz",&p.eq[0].hz}, {"eq[0].q",&p.eq[0].q}, {"eq[0].db",&p.eq[0].db},
-            {"eq[1].hz",&p.eq[1].hz}, {"eq[1].q",&p.eq[1].q}, {"eq[1].db",&p.eq[1].db},
-            {"comp.thresholdDbfs",&p.comp.thresholdDbfs}, {"comp.ratio",&p.comp.ratio},
-            {"comp.attackMs",&p.comp.attackMs}, {"comp.releaseMs",&p.comp.releaseMs},
-            {"deEss.hz",&p.deEss.hz}, {"deEss.maxReductionDb",&p.deEss.maxReductionDb}
+            {"hpfHz",&p.hpfHz,45,110},
+            {"eq[0].hz",&p.eq[0].hz,40,16000}, {"eq[0].q",&p.eq[0].q,.5,3}, {"eq[0].db",&p.eq[0].db,-3,3},
+            {"eq[1].hz",&p.eq[1].hz,40,16000}, {"eq[1].q",&p.eq[1].q,.5,3}, {"eq[1].db",&p.eq[1].db,-3,3},
+            {"comp.thresholdDbfs",&p.comp.thresholdDbfs,-60,0}, {"comp.ratio",&p.comp.ratio,1,3},
+            {"comp.attackMs",&p.comp.attackMs,.1,200}, {"comp.releaseMs",&p.comp.releaseMs,5,2000},
+            {"deEss.hz",&p.deEss.hz,3500,11000}, {"deEss.maxReductionDb",&p.deEss.maxReductionDb,0,4}
         };
         do {
             std::string_view key;
@@ -134,10 +153,28 @@ private:
             field->seen=true;
             if (key=="hpfHz" && token("null")) p.hpfHz=0;
             else {
+                trim();
+                const auto start=remaining_.data();
                 if (!number(*field->dest)) return Error::syntax;
-                if (key=="hpfHz" && p.hpfHz==0) return Error::outOfRange;
+                const double value=*field->dest;
+                if (value<field->low || value>field->high) {
+                    const Problem problem{static_cast<std::size_t>(start-begin_),
+                        static_cast<std::size_t>(remaining_.data()-start),field->name,field->low,field->high};
+                    if (key=="hpfHz" && value==0) {
+                        rangeProblem_=problem;
+                        return Error::outOfRange;
+                    }
+                    field->invalid=problem;
+                }
             }
         } while (token(","));
+        for (const auto& field:allowed) {
+            if (!field.invalid.length) continue;
+            if (*field.dest==0 && ((field.dest==&p.eq[0].hz && p.eq[0].db==0) ||
+                                   (field.dest==&p.eq[1].hz && p.eq[1].db==0))) continue;
+            if (!rangeProblem_.length || field.invalid.offset<rangeProblem_.offset)
+                rangeProblem_=field.invalid;
+        }
         return token("}") ? Error::ok : Error::syntax;
     }
 };
@@ -157,8 +194,9 @@ public:
         if (!stopped()) return {Error::locked,{}};
         if (!dsp::valid(target_.params)) return {Error::outOfRange,{}};
         auto next=target_.params;
-        const auto e=detail::Reader(text).read(next);
-        if (e!=Error::ok) return {e,{}};
+        detail::Reader reader(text);
+        const auto e=reader.read(next);
+        if (e!=Error::ok) return {e,{},reader.problem(e)};
         if (next==target_.params) return {Error::noChange,{}};
         pending_=std::make_shared<const Preview>(Preview{target_.params,next,target_.revision});
         return {Error::ok,pending_};
