@@ -10,7 +10,13 @@
 #include "direction_picker_workspace.hpp"
 #include "mac_rack_workspace.hpp"
 #include "win_rack_workspace.hpp"
-#if VOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER || (defined(__APPLE__) && VOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE) || (defined(_WIN32) && VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE)
+#if JUCE_MAC && defined(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP) && VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP
+#include "mac_raw_capture_workspace.hpp"
+#define VG_MAC_RAW_CAPTURE_APP 1
+#else
+#define VG_MAC_RAW_CAPTURE_APP 0
+#endif
+#if VG_MAC_RAW_CAPTURE_APP || VOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER || (defined(__APPLE__) && VOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE) || (defined(_WIN32) && VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE)
 #define VOXGLEAM_HAS_DEVICE_WORKSPACE 1
 #else
 #define VOXGLEAM_HAS_DEVICE_WORKSPACE 0
@@ -714,6 +720,17 @@ public:
         tab.setToggleState(true, dontSendNotification);
         addAndMakeVisible(rackTab);
         addChildComponent(rackPanel);
+#if VG_MAC_RAW_CAPTURE_APP
+        rackTab.setButtonText(tr("录音"));
+        rackTab.setTitle(tr("录制原始干声 · 测试版"));
+        rackPanel.analysisReleased=[this] {
+            return rackVisible && !chooser && !projectSwitch && !output.opened() && !output.player.isPlaying()
+#if VG_MAC_ANALYSIS
+                && !macReleaseBlocked
+#endif
+                ;
+        };
+#endif
         addAndMakeVisible(suggestionButton);
         addAndMakeVisible(demoButton);
         demoButton.setName(demoButton.getButtonText());
@@ -860,7 +877,11 @@ public:
         if (rackVisible) {
             g.setColour(muted);
             g.setFont(13.f);
+#if VG_MAC_RAW_CAPTURE_APP
+            g.drawText(tr("VoxGleam  /  原始干声录音 · 测试"),12,0,290,52,Justification::centredLeft);
+#else
             g.drawText(tr("VoxGleam  /  实时机架"),12,0,220,52,Justification::centredLeft);
+#endif
             return;
         }
         g.fillRect(getLocalBounds().removeFromBottom(64));
@@ -974,6 +995,9 @@ private:
     void answerQuit(const Quit&, int);
     void finishQuit(const Quit&, const String&);
     bool isolatedAnalysisOwner() const {
+#if VG_MAC_RAW_CAPTURE_APP
+        if (!rackPanel.allowsAnalysis()) return false;
+#endif
         return !rackVisible && !rackPanel.armEnabled() &&
                rackPanel.state()==voxgleam::rack::PanelState::disconnected;
     }
@@ -1083,6 +1107,9 @@ private:
         applyRackVisibility(next);
     }
     void applyRackVisibility(bool next) {
+#if VG_MAC_RAW_CAPTURE_APP
+        if (!next && !rackPanel.allowsAnalysis()) return;
+#endif
 #if VG_MAC_ANALYSIS
         // Stay on Analysis until its exact registration has been retired.
         if (next && !releaseMacOutput()) return;
@@ -1098,7 +1125,14 @@ private:
             stopOutput();
             pendingSeek = cursor;
             devices.setSelectedId(0,dontSendNotification);
-#if VOXGLEAM_HAS_DEVICE_WORKSPACE
+#if VG_MAC_RAW_CAPTURE_APP
+            if (!rackPanel.enteredRack(!output.opened() && !output.player.isPlaying())) {
+                rackVisible=false;
+                statusText(tr("尚未确认试听释放，无法进入录音。"));
+                update();
+                return;
+            }
+#elif VOXGLEAM_HAS_DEVICE_WORKSPACE
             // A paused player or EOF does not prove that an output was released.
             rackPanel.enteredRack(!output.opened());
 #endif
@@ -1544,7 +1578,10 @@ private:
     TextButton openProject{tr("打开工程")}, saveProject{tr("保存工程")}, rackTab{tr("机架")};
     // The visible recorder has no production lease and this build cannot
     // start either transport. Switch to requireOwners before binding them.
-#if VOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER
+#if VG_MAC_RAW_CAPTURE_APP
+    // This exclusive test bundle never constructs the old native rack reader.
+    mac_capture_app::Workspace rackPanel;
+#elif VOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER
     DirectionPickerWorkspace rackPanel;
 #elif defined(__APPLE__) && VOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE
     MacRackWorkspace rackPanel;
@@ -1603,6 +1640,17 @@ private:
 
 void Workbench::requestWorkbenchQuit() {
     if (quitAttempt) return;
+#if VG_MAC_RAW_CAPTURE_APP
+    if (rackVisible) {
+        rackPanel.requestQuit([safe=SafePointer<Workbench>(this)] {
+            if (!safe || !safe->rackVisible || !safe->rackPanel.allowsAnalysis()) return;
+            // The usual unsaved-project check follows, after capture drain.
+            safe->applyRackVisibility(false);
+            safe->requestWorkbenchQuit();
+        });
+        return;
+    }
+#endif
 #if VG_MAC_ANALYSIS
     if (output.opened()) {
         if (!releaseMacOutput()) return;
@@ -2326,6 +2374,8 @@ class MainWindow final : public DocumentWindow {
 public:
 #if defined(VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD) && VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD
     MainWindow() : DocumentWindow(voxgleam::desktop::singleton::desktopTitle, bg, DocumentWindow::allButtons) {
+#elif VG_MAC_RAW_CAPTURE_APP
+    MainWindow() : DocumentWindow("VoxGleam Capture Test", bg, DocumentWindow::allButtons) {
 #else
     MainWindow() : DocumentWindow("VoxGleam", bg, DocumentWindow::allButtons) {
 #endif
@@ -2342,7 +2392,13 @@ public:
 
 class App final : public JUCEApplication {
 public:
-    const String getApplicationName() override { return "VoxGleam"; }
+    const String getApplicationName() override {
+#if VG_MAC_RAW_CAPTURE_APP
+        return "VoxGleam Capture Test";
+#else
+        return "VoxGleam";
+#endif
+    }
     const String getApplicationVersion() override { return "0.1.0"; }
 #if defined(VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD) && VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD
     // Returning false would enable JUCE's lock/broadcast of command-line

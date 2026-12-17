@@ -1,4 +1,25 @@
-voxgleam_mac_lab_app_args(_vg_rack_desktop_identity)
+option(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP "Build the separate Apple Silicon raw-capture test app" OFF)
+if(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP)
+  if(NOT APPLE OR NOT CMAKE_HOST_APPLE OR NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR
+     NOT CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$" OR
+     NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
+     CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS "27.0" OR
+     CMAKE_OSX_DEPLOYMENT_TARGET VERSION_GREATER_EQUAL "28.0" OR
+     VOXGLEAM_BUILD_MAC_LIVE_LAB OR VOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE OR
+     VOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER OR VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE OR
+     VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD OR VOXGLEAM_ENABLE_DESKTOP_SMOKE)
+    message(FATAL_ERROR "Capture Test needs native macOS 27 arm64 with all old rack/picker, startup-guard and smoke profiles OFF.")
+  endif()
+  if(NOT CMAKE_OBJCXX_COMPILER_LOADED)
+    enable_language(OBJCXX)
+  endif()
+  set(_vg_rack_desktop_identity PRODUCT_NAME "VoxGleam Capture Test"
+    BUNDLE_ID "app.voxgleam.desktop.capture-test"
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "Test recording only, after choosing an input and explicitly clicking Record.")
+else()
+  voxgleam_mac_lab_app_args(_vg_rack_desktop_identity)
+endif()
 juce_add_gui_app(VoxGleamDesktop COMPANY_NAME "VoxGleam" ${_vg_rack_desktop_identity})
 unset(_vg_rack_desktop_identity)
 target_sources(VoxGleamDesktop PRIVATE main.cpp)
@@ -18,6 +39,22 @@ target_link_libraries(VoxGleamDesktop PRIVATE juce::juce_gui_basics
   juce::juce_audio_formats ${CMAKE_DL_LIBS})
 if(MSVC)
   target_compile_options(VoxGleamDesktop PRIVATE /utf-8)
+endif()
+
+if(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP)
+  target_sources(VoxGleamDesktop PRIVATE
+    "${PROJECT_SOURCE_DIR}/core/recording/mac_raw_input.mm"
+    "${PROJECT_SOURCE_DIR}/core/recording/mac_capture_bridge.mm")
+  set_target_properties(VoxGleamDesktop PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED YES)
+  target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP=1 VOXGLEAM_BUILD_MAC_RAW_INPUT=1)
+  target_compile_options(VoxGleamDesktop PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>
+    $<$<COMPILE_LANGUAGE:OBJCXX>:-fblocks>)
+  find_library(VOX_CAPTURE_AUDIO_UNIT AudioUnit REQUIRED)
+  find_library(VOX_CAPTURE_AUDIO_TOOLBOX AudioToolbox REQUIRED)
+  find_library(VOX_CAPTURE_FOUNDATION Foundation REQUIRED)
+  find_library(VOX_CAPTURE_AVFOUNDATION AVFoundation REQUIRED)
+  target_link_libraries(VoxGleamDesktop PRIVATE ${VOX_CAPTURE_AUDIO_UNIT} ${VOX_CAPTURE_AUDIO_TOOLBOX}
+    ${VOX_CAPTURE_FOUNDATION} ${VOX_CAPTURE_AVFOUNDATION})
 endif()
 
 if(WIN32)
@@ -229,6 +266,21 @@ if(WIN32 AND VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE)
   target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE=1 NOMINMAX _WIN32_WINNT=0x0A00)
   # SDK inventory/ole32/uuid are already linked by the default Windows target.
   # No audible, capture, or automatic endpoint selection macro is defined.
+endif()
+
+option(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_WORKSPACE_FIXTURE "Build the Linux synthetic Capture Test workspace fixture" OFF)
+if(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_WORKSPACE_FIXTURE)
+  if(NOT BUILD_TESTING OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "The raw-capture workspace fixture requires an isolated Linux graphical test build.")
+  endif()
+  juce_add_gui_app(VGMacRawCaptureWorkspaceFixture PRODUCT_NAME "VoxGleam capture workspace test")
+  target_sources(VGMacRawCaptureWorkspaceFixture PRIVATE
+    "${PROJECT_SOURCE_DIR}/tests/desktop/mac_raw_capture_workspace_fixture.cpp")
+  target_include_directories(VGMacRawCaptureWorkspaceFixture PRIVATE
+    "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+  target_compile_features(VGMacRawCaptureWorkspaceFixture PRIVATE cxx_std_20)
+  target_compile_definitions(VGMacRawCaptureWorkspaceFixture PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+  target_link_libraries(VGMacRawCaptureWorkspaceFixture PRIVATE juce::juce_gui_basics)
 endif()
 
 option(VOXGLEAM_BUILD_DIRECTION_PICKER_WORKSPACE_FIXTURE "Build the Linux synthetic endpoint picker workspace" OFF)
