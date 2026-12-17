@@ -1,0 +1,19 @@
+name: Verify native Windows reviewed worker without hardware
+on:
+  push:
+    branches: ["ops-review/windows-reviewed-native-worker-exact-20261217"]
+permissions:
+  contents: read
+jobs:
+  fake-worker:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile exact native SDK adapters and run only injected ownership checks
+        run: |
+          cmake -S tests/windows_capture_review_worker -B build -A x64
+          cmake --build build --config Release --parallel 3
+          ctest --test-dir build -C Release --output-on-failure
