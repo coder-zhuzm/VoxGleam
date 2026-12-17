@@ -140,3 +140,8 @@
 - 两个平台已交付草稿均用授权账户实际下载四件套，并从可信源码运行 `verify_acceptance.py`：Windows 的 PE、Mac 的 arm64 Mach-O，以及 ZIP 成员、附件摘要与完整源码提交一致。只读复核没有安装、运行下载的应用或更改任何草稿。
 - Mac 伴奏待换入期间，先停播但保留原缓存；读失败或提交前取消可回到原曲，切换提交后不跨设备租期回填。Linux 合成回调分别验证两个不同 WAV、明确 Stop／Play、丢弃迟到结果。对伴奏切换的 17 个受测合成回调，普通 C++ `new/delete` 未触及，不能外推到驱动或其他分配。
 - 集中 Linux Release CTest **53/53**（新增伴奏替换、插件配置关卡两项）；离线建议原生 JUCE 测试验证待确认时不可回听旧版。
+
+### 第二批集中验收完成
+
+- 干净检出 `8877e57`，对应首批主分支后的 50 个 Git 文件与冻结变更清单逐项一致，Linux Release CTest **53/53**。两平台均完成原生桌面构建；[Windows x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49948083706/job/153952759481) 6/6、[macOS 27 Apple Silicon](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49948083706/job/153952760324) 10/10，覆盖场景批准、扫描隔离、分轨恢复、打包预检；Mac 另含伴奏替换和耳返合成回调。未接真实输入／输出设备，未安装第三方插件，未调用外部模型。
+- [Windows 冻结包首次验收](acceptance/windows-x64-first-run.zh-CN.md)只验证离线工作台；Mac 冻结包沿用既有清单。两份验收包不含本批源码，未替换。
