@@ -1,1 +1,0 @@
-{"schemaVersion":1,"id":"clear","params":{"hpfHz":null,"eq":[{"hz":2800,"q":1.1000000000000001,"db":0.75},{"hz":1000,"q":1,"db":0}],"comp":{"thresholdDbfs":-18.212329397936308,"ratio":1.6000000000000001,"attackMs":18,"releaseMs":110},"deEss":{"hz":6800,"maxReductionDb":1.25},"outputDb":2.4462522523553041}}

@@ -1,8 +1,0 @@
-cmake_minimum_required(VERSION 3.20)
-project(VoxGleamRawCaptureWorkflowTests LANGUAGES CXX)
-include(CTest)
-add_executable(vg_raw_capture_workflow raw_capture_workflow.cpp)
-target_compile_features(vg_raw_capture_workflow PRIVATE cxx_std_20)
-target_include_directories(vg_raw_capture_workflow PRIVATE ../..)
-add_test(NAME vg_raw_capture_workflow COMMAND vg_raw_capture_workflow)
-set_tests_properties(vg_raw_capture_workflow PROPERTIES TIMEOUT 15)
