@@ -17,7 +17,15 @@ struct Mock final : m::Backend {
         {"headset",22,"Same name",{1,2},{2,1},m::endpoints::Transport::bluetooth,44100},
         {"usb",31,"Same name",{2},{},m::endpoints::Transport::usb,48000},
         {"speaker",40,"Speaker",{},{2},m::endpoints::Transport::builtIn,48000},
-        {"loopback",32,"Virtual",{1},{2},m::endpoints::Transport::virtualDevice,48000}}};
+        {"loopback",32,"Virtual",{1},{2},m::endpoints::Transport::virtualDevice,48000},
+        {"narrow",33,"Bluetooth voice mode",{1},{2},m::endpoints::Transport::bluetooth,16000},
+        {"uid-34",34,"USB high rate",{2},{},m::endpoints::Transport::usb,96000},
+        {"unknown",35,"Bluetooth pending",{1},{},m::endpoints::Transport::bluetooth,0},
+        {"uid-36",36,"USB two streams",{2},{},m::endpoints::Transport::usb,48000},
+        {"codec",37,"USB unsupported format",{2},{},m::endpoints::Transport::usb,48000},
+        {"bad-read",38,"USB metadata unavailable",{1},{},m::endpoints::Transport::usb,48000}}};
+    bool streamsChanged{},usbFormatLost{};
+    unsigned checks{};
     Access permission{Access::notDetermined};
     std::weak_ptr<m::Prompt> reply;
     unsigned prompts{},opens{},aborts{},reads{};
@@ -34,7 +42,20 @@ struct Mock final : m::Backend {
         ++prompts; reply=std::move(finish); return true;
     }
     m::endpoints::Snapshot readInputs() noexcept override { ++reads; return catalog; }
-    bool supported(const mChoice& input) noexcept override { return input.input.channels>0; }
+    bool supported(const mChoice& input) noexcept override {
+        return inspectInput(input)==m::InputStatus::selectable;
+    }
+    m::InputStatus inspectInput(const mChoice& input) noexcept override {
+        ++checks;
+        using Status=m::InputStatus;
+        switch (input.input.input) {
+            case 31: return usbFormatLost?Status::format:Status::selectable;
+            case 36: return streamsChanged?Status::selectable:Status::streamLayout;
+            case 37: return Status::format;
+            case 38: return Status::unreadable;
+            default: return input.input.channels>0?Status::selectable:Status::format;
+        }
+    }
     Open open(m::Id id,const mChoice& selected,const m::fs::path& path) noexcept override {
         ++opens;
         intent=id; choice=selected;
@@ -80,9 +101,54 @@ int main() try {
     bridge.appear();
     check(!native.reads && !native.prompts && bridge.view().permission==m::ui::PermissionAction::askSystem,
           "appear asks or scans");
+    using Status=m::InputStatus;
+    const m::StreamFacts facts{128,48000,48000,2,1,4,32,true};
+    auto wrong=facts;wrong.actual=16000;
+    check(m::assessStream(facts,48000,2)==Status::selectable &&
+          m::assessStream(wrong,48000,2)==Status::format,"actual stream rate not a nominal rate guess");
+    wrong=facts;wrong.linearPcm=false;
+    check(m::assessStream(wrong,48000,2)==Status::format,"non-PCM admitted");
+    wrong=facts;wrong.period=0;
+    check(m::assessStream(wrong,48000,2)==Status::format,"missing period admitted");
+    wrong=facts;wrong.framesPerPacket=2;
+    check(m::assessStream(wrong,48000,2)==Status::format,"packet shape admitted");
     auto rows=bridge.refresh(true);
-    check(rows.size()==3 && !native.opens && !bridge.choose(ver(),rows.front().catalog,40,0),"direction/virtual");
+    const auto requireRow=[&](unsigned object,std::string_view label,unsigned rate,Status status) {
+        const auto found=std::find_if(rows.begin(),rows.end(),[&](const auto& row){return row.object==object;});
+        check(found!=rows.end() && found->name==label && found->rate==rate && found->status==status &&
+              found->selectable()==(status==Status::selectable),
+              ("incorrect detected input or compatibility reason for object "+std::to_string(object)).c_str());
+        if (status!=Status::selectable)
+            check(!bridge.choose(ver(),found->catalog,found->object,0),"unsupported input became selected");
+    };
+    check(rows.size()==10 && !native.opens && !native.prompts && !bridge.choose(ver(),rows.front().catalog,40,0),
+          "not an input, automatic open or prompt");
+    requireRow(10,"Mac microphone",48000,Status::selectable);
+    requireRow(22,"Same name",44100,Status::selectable);
+    requireRow(31,"Same name",48000,Status::selectable);
+    requireRow(32,"Virtual",48000,Status::transport);
+    requireRow(33,"Bluetooth voice mode",16000,Status::unsupportedRate);
+    requireRow(34,"USB high rate",96000,Status::unsupportedRate);
+    requireRow(35,"Bluetooth pending",0,Status::unknownRate);
+    requireRow(36,"USB two streams",48000,Status::streamLayout);
+    requireRow(37,"USB unsupported format",48000,Status::format);
+    requireRow(38,"USB metadata unavailable",48000,Status::unreadable);
+    native.streamsChanged=true;
+    check(!bridge.choose(ver(),rows.front().catalog,36,0),"a blocked row changed without explicit refresh");
+    rows=bridge.refresh(true);
+    requireRow(36,"USB two streams",48000,Status::selectable);
+    const auto inventory=native.catalog;
+    native.catalog={true,{inventory.rows[3]}}; // output-only hardware
+    rows=bridge.refresh(true);
+    check(rows.size()==1 && rows[0].status==Status::noInput && !rows[0].selectable() &&
+          !bridge.choose(ver(),rows[0].catalog,rows[0].object,0),"empty sentinel acts like an endpoint");
+    native.catalog={};
+    rows=bridge.refresh(true);
+    check(rows.size()==1 && rows[0].status==Status::scanFailed && !rows[0].selectable(),"read failure looked empty");
+    native.catalog=inventory;
+    rows=bridge.refresh(true);
     check(bridge.choose(ver(),rows.front().catalog,22,0),"headset choice");
+    std::puts("PASS input feedback: physical inputs remain visible at reported rates; incompatible, missing and failed catalog states keep capture disabled");
     const auto folder=[&] {
         const auto request=bridge.chooseFolder(ver(),true);
         check(request && bridge.finishFolder(request,parent,true),"folder");
@@ -115,6 +181,10 @@ int main() try {
           !bridge.start(ver(),true,parent/"no-transport",{}) &&
           !bridge.start(ver(),true,scratch.path/"outside",acquire()) &&
           !native.opens,"preflight bypass");
+    native.usbFormatLost=true;
+    check(!bridge.start(ver(),true,parent/"format-changed",acquire()) && !native.opens &&
+          !m::fs::exists(parent/"format-changed"),"layout changed after selection started capture");
+    native.usbFormatLost=false;
     check(bridge.start(ver(),true,parent/"valid",acquire()) && native.choice.input.monoChannel==1,"start exact");
     check(native.sample(90)==r::Feed::queued && bridge.stop(ver(),true) &&
           native.sample(94)==r::Feed::stopBoundary,"actual RAW writer");

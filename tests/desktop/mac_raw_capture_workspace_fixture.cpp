@@ -27,7 +27,7 @@ class Fake final : public mac::Backend {
 public:
     mac::ui::Access authorization{mac::ui::Access::notDetermined};
     std::weak_ptr<mac::Prompt> prompt;
-    unsigned requests{},lists{},starts{},aborts{};
+    unsigned requests{},lists{},starts{},aborts{},catalogMode{};
     bool held{},drainNow{};
     Selected exact;
     fs::path child;
@@ -37,10 +37,15 @@ public:
     }
     mac::endpoints::Snapshot readInputs() noexcept override {
         ++lists;
+        if (catalogMode==1) return {true,{}};
+        if (catalogMode==2) return {};
         return {true,{{"fixture-1",1,"Internal Mic",{1},{},mac::endpoints::Transport::builtIn,48000},
-                      {"fixture-2",2,"Headset",{2},{},mac::endpoints::Transport::bluetooth,44100}}};
+                      {"fixture-2",2,"Headset",{2},{},mac::endpoints::Transport::bluetooth,44100},
+                      {"fixture-3",3,"BT voice",{1},{},mac::endpoints::Transport::bluetooth,16000},
+                      {"fixture-4",4,"USB studio",{2},{},mac::endpoints::Transport::usb,96000},
+                      {"fixture-5",5,"USB invalid PCM",{2},{},mac::endpoints::Transport::usb,48000}}};
     }
-    bool supported(const Selected&) noexcept override {return true;}
+    bool supported(const Selected& selected) noexcept override {return selected.input.input!=5;}
     Open open(mac::Id,const Selected& choice,const fs::path& destination) noexcept override {
         exact=choice;child=destination;++starts;held=true;return Open::entered;
     }
@@ -100,6 +105,16 @@ private:
         confirm->triggerClick();
         return true;
     }
+    bool noInputDialog(const char* reason) {
+        auto* modal=dynamic_cast<AlertWindow*>(Component::getCurrentlyModalComponent());
+        if (!modal || modal->getComponentID()!="raw.input-dialog") return false;
+        auto& input=control<ComboBox>(*modal,"raw.input-dialog-device");
+        auto& status=control<Label>(*modal,"raw.input-dialog-status");
+        auto* confirm=modal->getButton(t("确认输入"));
+        check(confirm && !confirm->isEnabled() && !input.isEnabled() && status.getText().contains(t(reason)),
+              "empty/error state shows selectable input or wrong label");
+        modal->triggerButtonClick(t("取消"));return true;
+    }
     bool withInputDialog() {
         auto* modal=dynamic_cast<AlertWindow*>(Component::getCurrentlyModalComponent());
         if (!modal || modal->getComponentID()!="raw.input-dialog") return false;
@@ -108,6 +123,17 @@ private:
         auto* confirm=modal->getButton(t("确认输入"));
         check(confirm && !confirm->isEnabled() && !input.getSelectedId() && !channel.isEnabled(),
               "default input or channel exposed as selected");
+        const auto missing=[&](int row,const char* name,const char* rate,const char* reason) {
+            const auto text=input.getItemText(row-1);
+            check(text.contains(name) && text.contains(rate) && text.contains(t("不可录")),"input was hidden or mislabeled");
+            input.setSelectedId(row,sendNotificationSync);
+            check(!channel.getNumItems() && !channel.isEnabled() && !confirm->isEnabled() &&
+                  control<Label>(*modal,"raw.input-dialog-status").getText().contains(t(reason)) && !native_->starts,
+                  "unsupported input exposed an actionable choice");
+        };
+        missing(3,"BT voice","16000 Hz","采样率不支持");
+        missing(4,"USB studio","96000 Hz","采样率不支持");
+        missing(5,"USB invalid PCM","48000 Hz","流格式");
         input.setSelectedId(2,sendNotificationSync);
         check(!confirm->isEnabled() && channel.isEnabled() && channel.getNumItems()==2 && !channel.getSelectedId(),
               "input selection activated or preselected a channel");
@@ -141,16 +167,29 @@ private:
                 break;
             case 3:
                 if (!canPress("raw.input")) return;
+                native_->catalogMode=1;
                 press("raw.input");
                 break;
-            case 4: if (!withInputDialog()) return; break;
+            case 4: if (!noInputDialog("本次未检测到输入设备")) return; break;
             case 5:
+                if (Component::getCurrentlyModalComponent() || !canPress("raw.input")) return;
+                native_->catalogMode=2;
+                press("raw.input");
+                break;
+            case 6: if (!noInputDialog("未能读取系统输入目录")) return; break;
+            case 7:
+                if (Component::getCurrentlyModalComponent() || !canPress("raw.input")) return;
+                native_->catalogMode=0;
+                press("raw.input");
+                break;
+            case 8: if (!withInputDialog()) return; break;
+            case 9:
                 if (!control<Label>(ws_,"raw.input-state").getText().contains(t("通道 2"))) return;
                 check(!native_->starts && !canPress("raw.record"),"input confirmation recorded");
                 press("raw.folder");
                 break;
-            case 6: if (!chooseDirectory()) return; break;
-            case 7:
+            case 10: if (!chooseDirectory()) return; break;
+            case 11:
                 if (!canPress("raw.record")) return;
                 renderReallyClosed_=false;
                 press("raw.record");
@@ -161,8 +200,8 @@ private:
                 check(!native_->starts,"replaced folder still authorized");
                 press("raw.folder");
                 break;
-            case 8: if (!chooseDirectory()) return; break;
-            case 9:
+            case 12: if (!chooseDirectory()) return; break;
+            case 13:
                 if (!canPress("raw.record")) return;
                 check(!native_->starts,"folder confirmation recorded");
                 press("raw.record");
@@ -175,7 +214,7 @@ private:
                       control<Label>(ws_,"raw.workspace-note").getText().contains(t("停止并保存")),
                       "navigation silently discarded or released an active take");
                 break;
-            case 10:
+            case 14:
                 if (!canPress("raw.cancel")) return;
                 press("raw.cancel");
                 check(native_->aborts && native_->held,"cancel fabricated close");
@@ -184,11 +223,11 @@ private:
                 check(!ws_.allowsAnalysis() && !analysis_ && !quit_ && !ws_.enteredRack(true),
                       "held capture allowed navigation, quit or remount");
                 break;
-            case 11:
+            case 15:
                 check(!ws_.allowsAnalysis() && !analysis_ && !quit_,"timer manufactured a drain");
                 native_->drainNow=true;
                 break;
-            case 12:
+            case 16:
                 if (!quit_) return;
                 check(!analysis_ && quit_==1 && ws_.allowsAnalysis() && !native_->held,
                       "quit did not supersede navigation after drain");
@@ -197,7 +236,7 @@ private:
                 ws_.requestAnalysis([this]{++analysis_;});
                 check(analysis_==1 && ws_.allowsAnalysis(),"idle view wouldn't retire after confirm");
                 stopTimer();
-                std::puts("PASS Capture Test workspace: exact channel, explicit permission/location/record, rechecked Analysis and directory, cancel/drain/quit and inert remount");
+                std::puts("PASS Capture Test workspace: empty/unreadable/unsupported inputs explained, exact channel, explicit permission/location/record, rechecked Analysis and directory, cancel/drain/quit and inert remount");
                 JUCEApplicationBase::getInstance()->quit();
                 break;
         }
