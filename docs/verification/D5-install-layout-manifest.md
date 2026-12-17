@@ -2,8 +2,9 @@
 
 这是第一方插件布局的只读声明，不是安装回执、扫描审批或执行凭据。D8
 [发布兼容性清单](../acceptance/D8-release-compatibility-manifest.md)仍不包括
-VST3，[私有构建核对](D5-file-identity.md)也不是可分发 worker 的信任根。当前仓库
-没有生成或打包本清单，不改变已交付的验收包。
+VST3，[私有构建核对](D5-file-identity.md)也不是可分发 worker 的信任根。开发方可用
+[独立生成器](D5-generate-install-manifest.md)创建候选清单；默认构建和发布不调用它，
+现有验收包不包括本清单。
 
 ## 独立锚先于解析
 
