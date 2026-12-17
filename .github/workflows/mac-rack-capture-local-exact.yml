@@ -1,0 +1,109 @@
+name: Verify frozen Mac Rack Capture local build (no launch)
+on:
+  push:
+    branches: [ops-review/mac-rack-capture-local-exact-20261217]
+permissions:
+  contents: read
+jobs:
+  local-build:
+    if: github.repository == 'coder-zhuzm/VoxGleam' && !github.event.forced
+    runs-on: xcode-27
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact scripts, compile isolated app and audit, never launch
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+          readonly source_pin=ae5056045ce1bc8400ab250dbe751a24bcbcaed6
+          readonly source_tree=28ad71a30df8a1b49fb3195895376e8035564c9a
+          handoff="$PWD/ops-review/mac-rack-capture-test"
+          (
+            cd "$handoff"
+            /usr/bin/shasum -a 256 -c - <<'FROZEN'
+          a7a1b6a19718fea730a95bd4fbda3d882889e7a9ba41ded039e99cb893f37920  ./build-voxgleam-rack-capture-test.sh
+          061df35ece38ba418c66ddaca3485fedab2d15c85488fa6e96b5dafec4de6857  ./prepare_local_bundle.py
+          FROZEN
+            /usr/bin/shasum -a 256 -c FROZEN-SHA256.txt
+            /bin/bash -n build-voxgleam-rack-capture-test.sh
+          )
+          /usr/bin/sw_vers
+          /usr/bin/xcrun --sdk macosx --show-sdk-version
+          /usr/sbin/spctl --status | grep -Fx 'assessments enabled'
+          home="$(mktemp -d "$RUNNER_TEMP/Vox Rack Capture private.XXXXXXXX")"
+          ordinary="$home/Applications/VoxGleam.app/Contents/MacOS/VoxGleam"
+          standalone="$home/VoxGleam-capture-local.prior/VoxGleam Capture Test.app/Contents/MacOS/VoxGleam Capture Test"
+          project="$home/Documents/Existing project.vgproject"
+          mkdir -p "$(dirname "$ordinary")" "$(dirname "$standalone")" "$(dirname "$project")"
+          printf '%s\n' 'previous ordinary app sentinel' > "$ordinary"
+          printf '%s\n' 'previous standalone capture sentinel' > "$standalone"
+          printf '%s\n' '{"sentinel":"previous local project"}' > "$project"
+          /usr/bin/shasum -a 256 "$ordinary" "$standalone" "$project" > "$home/before.sha256"
+          HOME="$home" /bin/bash "$handoff/build-voxgleam-rack-capture-test.sh" --build-only
+          work="$(find "$home" -mindepth 1 -maxdepth 1 -type d -name 'VoxGleam-rack-capture-local.*' -print)"
+          [[ -d "$work" && "$(dirname "$work")" == "$home" ]]
+          [[ "$(/usr/bin/git -C "$work/source" rev-parse HEAD)" == "$source_pin" ]]
+          [[ "$(/usr/bin/git -C "$work/source" rev-parse 'HEAD^{tree}')" == "$source_tree" ]]
+          [[ "$(/usr/bin/git -C "$work/JUCE" rev-parse HEAD)" == d6181bde38d858c283c3b7bf699ce6340c050b5d ]]
+          [[ "$(/usr/bin/git -C "$work/libebur128" rev-parse HEAD)" == 67b33abe1558160ed76ada1322329b0e9e058b02 ]]
+          app="$work/VoxGleam Rack Capture Test.app"
+          exe="$app/Contents/MacOS/VoxGleam Rack Capture Test"
+          dylib="$app/Contents/Frameworks/libebur128.1.dylib"
+          [[ -s "$app/Contents/_CodeSignature/CodeResources" ]]
+          [[ "$(/usr/bin/xcrun lipo -archs "$exe")" == arm64 ]]
+          [[ "$(/usr/bin/xcrun lipo -archs "$dylib")" == arm64 ]]
+          /usr/bin/codesign --verify --deep --strict "$app"
+          /usr/bin/codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx 'Identifier=app.voxgleam.desktop.rack-capture-test'
+          /usr/bin/codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx 'Signature=adhoc'
+          /usr/bin/xcrun otool -L "$exe" | grep -F '@loader_path/../Frameworks/libebur128.1.dylib'
+          python3 -I -B - "$work/desktop-build" "$app/Contents/Info.plist" "$work/sealed-audit.json" <<'PY_CAPTURE'
+          import json
+          from pathlib import Path
+          import plistlib
+          import shlex
+          import subprocess
+          import sys
+
+          build, plistpath, auditpath = map(Path, sys.argv[1:])
+          cache = set((build / "CMakeCache.txt").read_text().splitlines())
+          for flag in ("VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP", "VOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT"):
+              assert f"{flag}:BOOL=ON" in cache
+          for flag in ("VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP", "VOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE",
+                       "VOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER", "VOXGLEAM_BUILD_MAC_LIVE_LAB",
+                       "VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD", "VOXGLEAM_ENABLE_DESKTOP_SMOKE"):
+              assert f"{flag}:BOOL=OFF" in cache
+          assert any(f"VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE:{kind}=OFF" in cache
+                     for kind in ("BOOL", "UNINITIALIZED"))
+          commands = subprocess.check_output(
+              ["ninja", "-C", str(build), "-t", "commands", "VoxGleamDesktop"], text=True)
+          rows = []
+          for line in commands.splitlines():
+              if " -c " not in line:
+                  continue
+              args = shlex.split(line)
+              if "-c" in args:
+                  rows.append((args[args.index("-c") + 1], args))
+          body = [args for path, args in rows if path.endswith("/apps/desktop/main.cpp")]
+          assert len(body) == 1
+          for tag in ("BUILD_MAC_RACK_CAPTURE_APP", "BUILD_MAC_RAW_INPUT", "ENABLE_MAC_ANALYSIS_OUTPUT"):
+              assert f"-DVOXGLEAM_{tag}=1" in body[0]
+          assert "-DVOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP=1" not in body[0]
+          arc = [Path(path).name for path, args in rows if "-fobjc-arc" in args]
+          assert sorted(arc) == ["mac_capture_bridge.mm", "mac_raw_input.mm"], arc
+          with plistpath.open("rb") as file:
+              plist = plistlib.load(file)
+          identifier = "app.voxgleam.desktop.rack-capture-test"
+          assert plist["CFBundleIdentifier"] == identifier
+          assert {key for key in plist if key.endswith("UsageDescription")} == {"NSMicrophoneUsageDescription"}
+          audit = json.loads(auditpath.read_text())
+          assert audit["bundleId"] == identifier and audit["runtime"] == "not_started"
+          assert audit["distribution"] == "blocked"
+          print("PASS frozen scripts, three source pins, isolated Rack Capture+Analysis profile, verified bundle and no launch")
+          PY_CAPTURE
+          /usr/bin/shasum -a 256 -c "$home/before.sha256"
+          /usr/sbin/spctl --status | grep -Fx 'assessments enabled'
+          printf '%s\n' 'PASS original ordinary app, standalone capture app and project sentinels unchanged. No hardware, capture, playback, launch, or artifact upload.'
