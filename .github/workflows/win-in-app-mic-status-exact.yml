@@ -1,0 +1,38 @@
+name: Verify Windows same-executable microphone status build
+on:
+  push:
+    branches: ["ops-review/win-in-app-mic-status-exact-20261217"]
+permissions:
+  contents: read
+jobs:
+  same-executable:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile one opt-in Windows desktop but do not launch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q juce-pinned
+          git -C juce-pinned fetch -q --depth=1 https://github.com/juce-framework/JUCE.git d6181bde38d858c283c3b7bf699ce6340c050b5d
+          git -C juce-pinned checkout -q --detach FETCH_HEAD
+          test "$(git -C juce-pinned rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          juce="$(pwd -W)/juce-pinned"
+          cmake -S . -B build-default -A x64 -DBUILD_TESTING=OFF -DVOXGLEAM_BUILD_DESKTOP=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          ! grep -q 'windows_mic_privacy_diagnostic.cpp' build-default/apps/desktop/VoxGleamDesktop.vcxproj
+          cmake -S . -B build-pane -A x64 -DBUILD_TESTING=OFF -DVOXGLEAM_BUILD_DESKTOP=ON \
+            -DVOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER=ON \
+            -DVOXGLEAM_ENABLE_WINDOWS_MIC_PRIVACY_PRESENTER=ON \
+            -DVOXGLEAM_ENABLE_WINDOWS_MIC_PRIVACY_DIAGNOSTIC=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          grep -q 'windows_mic_privacy_diagnostic.cpp' build-pane/apps/desktop/VoxGleamDesktop.vcxproj
+          cmake --build build-pane --target VoxGleamDesktop --config Release --parallel 3
+          test -f build-pane/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.exe
+          echo "Linked the same VoxGleam executable with the explicitly enabled diagnostic, without launching it."
+      - name: Official SDK and fake state only
+        run: |
+          cmake -S tests/recording/windows_mic_privacy_diagnostic_msvc -B build-mapper -A x64
+          cmake --build build-mapper --config Release --parallel 2
+          ctest --test-dir build-mapper -C Release --output-on-failure
