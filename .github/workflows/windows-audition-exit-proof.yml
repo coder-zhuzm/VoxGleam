@@ -1,0 +1,29 @@
+name: Verify Windows audition exit without hardware
+on:
+  push:
+    branches: [verify-win-audition-exit]
+permissions:
+  contents: read
+jobs:
+  windows:
+    if: github.repository == 'coder-zhuzm/VoxGleam' && !github.event.forced
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build unchanged-default desktop and run in-memory quit policy
+        shell: pwsh
+        run: |
+          function Checked($name, [string[]]$argv) {
+            & $name @argv
+            if ($LASTEXITCODE -ne 0) { throw "$name failed ($LASTEXITCODE)" }
+          }
+          $d = Join-Path $env:RUNNER_TEMP 'vox-exit-build'
+          $juce = Join-Path $env:RUNNER_TEMP 'vox-exit-juce'
+          Checked git @('clone','--depth','1','--branch','8.0.8','https://github.com/juce-framework/JUCE.git',$juce)
+          if ((git -C $juce rev-parse HEAD) -cne 'd6181bde38d858c283c3b7bf699ce6340c050b5d') { throw 'JUCE version mismatch' }
+          Checked cmake @('-S','.','-B',$d,'-G','Visual Studio 17 2022','-A','x64','-DBUILD_TESTING=ON','-DVOXGLEAM_BUILD_DESKTOP=ON','-DVOXGLEAM_BUILD_VST3=OFF','-DVOXGLEAM_ENABLE_WINDOWS_ANALYSIS_QUIESCENCE_RECEIPT=OFF',"-DVOXGLEAM_JUCE_SOURCE_DIR=$juce")
+          Checked cmake @('--build',$d,'--config','Release','--parallel','2','--target','VoxGleamDesktop','vg_win_analysis_quiescence_fixture')
+          Checked ctest @('--test-dir',$d,'--build-config','Release','--output-on-failure','--no-tests=error','-R','^vg_win_analysis_quiescence_fixture$')
