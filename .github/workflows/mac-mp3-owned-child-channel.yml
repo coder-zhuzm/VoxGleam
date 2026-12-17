@@ -1,0 +1,22 @@
+name: Native Mac MP3 IPC composition and child retirement
+on:
+  push:
+    branches: ['verify/mac-mp3-owned-child-channel-20261218']
+permissions:
+  contents: read
+jobs:
+  native-ownership-and-channel:
+    runs-on: xcode-27
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          sw_vers
+          test "$(uname -m)" = arm64
+          xcrun clang++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I. tests/desktop/mac_mp3_owned_child_test.cpp -o /tmp/vg-mp3-owned
+          /tmp/vg-mp3-owned
+          xcrun clang++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread -I. tests/desktop/mac_mp3_channel_supervisor_test.cpp -o /tmp/vg-mp3-bridge
+          /tmp/vg-mp3-bridge
