@@ -1,0 +1,24 @@
+name: Verify Windows microphone permission SDK shape
+on:
+  push:
+    branches:
+      - verify/windows-mic-permission-sdk-20261217
+permissions:
+  contents: read
+jobs:
+  windows-permission-fixture:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile unevaluated SDK type checks and run synthetic coordinator
+        shell: pwsh
+        run: |
+          cmake -S tests/windows_mic_permission_fixture -B build/permission -A x64 -DVOXGLEAM_CHECK_WINRT_PERMISSION_TYPES=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/permission --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build/permission -C Release --output-on-failure
+          exit $LASTEXITCODE
