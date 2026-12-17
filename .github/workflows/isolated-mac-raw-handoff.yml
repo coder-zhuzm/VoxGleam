@@ -127,3 +127,38 @@ jobs:
           mkdir -m 700 "$d/fixture"
           c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I. tests/desktop/mac_snapshot_analysis_panel_fixture/reviewed_folder_test.cpp -o "$d/review"
           "$d/review" "$d/fixture"
+      - name: Observe complete opt-in app launch and normal quit without opening devices
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$(find combined -type d -name 'VoxGleam Rack Capture Test.app' -print -quit)"
+          test -n "$app"
+          /usr/bin/codesign --force --sign - "$app"
+          /usr/bin/codesign --verify --deep --strict "$app"
+          xcrun swiftc -swift-version 5 ops-review/mac-rack-capture-idle-proof.swift -o "$RUNNER_TEMP/observe-idle"
+          open -na "$(pwd)/$app"
+          "$RUNNER_TEMP/observe-idle" "$(pwd)/$app"
+  mac-provider-handoff:
+    runs-on: xcode-27
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: juce-framework/JUCE
+          ref: d6181bde38d858c283c3b7bf699ce6340c050b5d
+          path: juce-pinned
+          persist-credentials: false
+      - name: Pass actual saved synthetic audio through the production provider
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git -C juce-pinned rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cmake -S tests/desktop/mac_saved_capture_provider_fixture -B provider-fixture -DCMAKE_BUILD_TYPE=Release -DVOXGLEAM_JUCE_SOURCE="$PWD/juce-pinned"
+          cmake --build provider-fixture --config Release --target VGSavedCaptureProviderFixture --parallel 2
+          bin=$(find provider-fixture -type f -path '*.app/Contents/MacOS/*' -perm -100 -print -quit)
+          test -n "$bin"
+          "$bin"
