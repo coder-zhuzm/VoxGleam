@@ -123,4 +123,9 @@
 - 分轨：保存回执记录逐轨削波采样数和时长，失败、取消或掉线不显示旧成功结果；Linux 生产桥接和界面用合成 WAV 验过，未接真实声卡或 OBS。
 - 离线建议：越界参数显示合法范围并选中待修正值，重复或不允许的键可定位；修改要重新校验，仍须单独应用。Linux JUCE 实窗已验，不会联系模型服务。
 - 下载核验：新增四件套[只读核验](acceptance/D8-local-release-assets.md)，不解包、不启动。开发机发布相关单测 44/44；两平台合成附件搭配对应产品提交的实际源码归档通过，未读取已交付的 Mac 草稿包。
-- Windows x64 冻结候选 [bd1e3a7](https://github.com/coder-zhuzm/VoxGleam/commit/bd1e3a7418878bff782cc963106c553881c2505d) 在 [Windows Server 2022 原生 CI](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49944797152/job/153941711551) 通过 Release 构建、ZIP 解包、桌面启动退出和独立 CLI 四轨等响生成。该运行未上传 ZIP，未验证 Win10／11 目标机。此候选与本节最新源码不同，已发 Mac ZIP 不变。后续 Windows 盲听新增独立的路径复制入口，Linux 已复测共用逻辑，Windows 入口待原生核验。
+- Windows x64 冻结候选 [bd1e3a7](https://github.com/coder-zhuzm/VoxGleam/commit/bd1e3a7418878bff782cc963106c553881c2505d) 在 [Windows Server 2022 原生 CI](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49944797152/job/153941711551) 通过 Release 构建、ZIP 解包、桌面启动退出和独立 CLI 四轨等响生成。该运行未上传 ZIP，未验证 Win10／11 目标机。此候选与本节最新源码不同，已发 Mac ZIP 不变。后续 Windows 盲听新增独立的路径复制入口，Linux 已复测共用逻辑。
+
+### 首批源码集中验收
+
+- 干净检出首批 `fe13d0c` 在 Linux Release 过 **51/51**。Windows 原生编译查到匿名试听共用头缺失，`ff34690` 已修复。完整原生重跑 [Windows](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49946705975/job/153948118192)在 JUCE 消息循环通过五组真实剪贴板和目录隔离测试，未打开音频设备；[Apple Silicon](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49946705975/job/153948118667)原生编译及五项合成回归通过。验证工作流保留在独立分支。
+- 冻结 Windows 候选随后以未发布草稿交付，[Windows 原生构建及四件套核对](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49946319754/job/153946954542)完成。两平台已有草稿均用授权账户实际取回并独立复核 ZIP、二进制头、摘要和完整源提交。未启动下载后的应用或改包；该验证不替代签名、用户真机启动或设备、DAW、OBS 验收。
