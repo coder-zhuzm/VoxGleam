@@ -1,0 +1,35 @@
+name: Native-capture format and destination proof
+on:
+  push:
+    branches: ['verify/native-capture-format-destination-20261217']
+permissions:
+  contents: read
+jobs:
+  mac-format:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          git rev-parse HEAD
+          bash tests/mac_native_rate_input/check-native.sh
+  destination:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: xcode-27
+            config: Release
+          - runner: windows-2025
+            config: Release
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          git rev-parse HEAD
+          cmake -S tests/native_capture_destination -B build-native-dst
+          cmake --build build-native-dst --config Release
+          ctest --test-dir build-native-dst -C Release --output-on-failure
