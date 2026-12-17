@@ -1,0 +1,67 @@
+name: D7 Mac 27 native dialog proof
+on:
+  push:
+    branches:
+      - 'validate/d7-native-dialog-mac-20261217'
+    paths:
+      - '.github/workflows/d7-native-dialog-mac.yml'
+permissions:
+  contents: read
+concurrency:
+  group: d7-one-mac-native-dialog-proof
+  cancel-in-progress: false
+jobs:
+  native-dialogs:
+    runs-on: xcode-27
+    timeout-minutes: 12
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout exact validation head
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify macOS 27 arm64 and probe desktop before any build
+        id: preflight
+        run: |
+          test "$(uname -m)" = arm64 || { echo "FAIL: runner is not Apple Silicon"; exit 1; }
+          version=$(sw_vers -productVersion)
+          case "$version" in 27.*) ;; *) echo "FAIL: runner is not macOS 27"; exit 1 ;; esac
+          printf 'macOS %s arm64\n' "$version"
+          set +e
+          python3 -B tests/desktop/suggestion_native_smoke.py --disposable-gui --preflight-only
+          rc=$?
+          set -e
+          case "$rc" in
+            0) echo "ready=true" >> "$GITHUB_OUTPUT" ;;
+            77) echo "ready=false" >> "$GITHUB_OUTPUT"; echo "D7 native GUI SKIP: Quartz GUI session or online display unavailable; no compilation or fixture launch." >> "$GITHUB_STEP_SUMMARY" ;;
+            *) echo "FAIL: desktop preflight hit an unexpected error"; exit "$rc" ;;
+          esac
+      - name: Build single VGSuggestionSaveFixture target
+        if: steps.preflight.outputs.ready == 'true'
+        run: |
+          juce="$RUNNER_TEMP/vox-d7-juce"
+          build="$RUNNER_TEMP/vox-d7-fixture"
+          git init -q "$juce"
+          git -C "$juce" -c credential.helper= fetch --no-tags --depth 1 https://github.com/juce-framework/JUCE.git d6181bde38d858c283c3b7bf699ce6340c050b5d
+          git -C "$juce" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DBUILD_TESTING=ON -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_TEST_OFFLINE=OFF \
+            -DVOXGLEAM_BUILD_SUGGESTION_FIXTURE=ON -DVOXGLEAM_JUCE_SOURCE_DIR="$juce"
+          cmake --build "$build" --target VGSuggestionSaveFixture --parallel 2
+      - name: Run live native JUCE dialogs without clipboard or media
+        if: steps.preflight.outputs.ready == 'true'
+        run: |
+          exe="$RUNNER_TEMP/vox-d7-fixture/apps/desktop/VGSuggestionSaveFixture_artefacts/Release/VoxGleam suggestion save fixture.app/Contents/MacOS/VoxGleam suggestion save fixture"
+          test -x "$exe" || { echo "FAIL: fixture built but expected executable absent"; exit 1; }
+          test "$(lipo -archs "$exe")" = arm64 || { echo "FAIL: fixture is not arm64"; exit 1; }
+          if python3 -B tests/desktop/suggestion_native_smoke.py --disposable-gui "$exe"; then
+            echo "D7 native GUI PASS: real JUCE controls and in-app file dialogs on macOS 27 arm64; no clipboard, audio, model, or uploaded output." >> "$GITHUB_STEP_SUMMARY"
+          else
+            rc=$?; echo "D7 native GUI FAIL after successful preflight (exit $rc)." >> "$GITHUB_STEP_SUMMARY"; exit "$rc"
+          fi

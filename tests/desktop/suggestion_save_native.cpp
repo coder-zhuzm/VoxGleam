@@ -20,7 +20,8 @@ T* descend(Component& root,Match match) {
 
 class Fixture final : public Component,private Timer {
 public:
-    explicit Fixture(File root,bool clipboard) : root_(std::move(root)),testClipboard_(clipboard),panel_(target_) {
+    explicit Fixture(File root,bool clipboard,bool hosted)
+        : root_(std::move(root)),testClipboard_(clipboard),hosted_(hosted),panel_(target_) {
         addAndMakeVisible(panel_);
         if (testClipboard_) SystemClipboard::copyTextToClipboard("synthetic-unchanged");
         panel_.bindReviewGuards([this] { return owner_; },[this] { return source_; });
@@ -36,6 +37,14 @@ private:
     bool status(const char* value) const { return label() && label()->getText().contains(String::fromUTF8(value)); }
     void done(bool ok,const char* note) {
         stopTimer();
+        if (hosted_) {
+            const auto receipt=root_.getChildFile("result.txt");
+            const auto record=ok ? String("D7_NATIVE_DIALOGS_PASS") :
+                String("D7_NATIVE_DIALOGS_FAIL step=")+String(step_)+" "+note;
+            // Windows GUI-subsystem processes may not expose stderr in some
+            // harnesses. Emit an independent, local test result after all checks.
+            if (receipt.exists() || !receipt.replaceWithText(record+"\n",false,false,"\n")) ok=false;
+        }
         std::cerr<<(ok?"PASS ":"FAIL ")<<note<<std::endl;
         JUCEApplicationBase::getInstance()->setApplicationReturnValue(ok?0:1);
         JUCEApplicationBase::getInstance()->systemRequestedQuit();
@@ -56,6 +65,7 @@ private:
         return true;
     }
     void grabCapture(const char* name="save-panel-synthetic.png") {
+        if (hosted_) return; // No screenshots from disposable-runner mode.
         const auto picture=panel_.createComponentSnapshot(panel_.getLocalBounds());
         FileOutputStream out(root_.getChildFile(name));
         if (out.openedOk()) PNGImageFormat().writeImageToStream(picture,out);
@@ -272,7 +282,7 @@ private:
         }
     }
     File root_;
-    const bool testClipboard_;
+    const bool testClipboard_,hosted_;
     rv::Target target_{{},rv::Transport::stopped,rv::Transport::stopped,1};
     desktop::SuggestionPanel panel_;
     String approved_,oldText_,copied_;
@@ -283,9 +293,9 @@ private:
 
 class FixtureWindow final : public DocumentWindow {
 public:
-    explicit FixtureWindow(const File& root,bool clipboard) : DocumentWindow("D7 synthetic draft copy",Colours::black,closeButton) {
+    explicit FixtureWindow(const File& root,bool clipboard,bool hosted) : DocumentWindow("D7 synthetic draft copy",Colours::black,closeButton) {
         setUsingNativeTitleBar(false);
-        setContentOwned(new Fixture(root,clipboard),true);
+        setContentOwned(new Fixture(root,clipboard,hosted),true);
         centreWithSize(520,462);
         setVisible(true);
     }
@@ -299,10 +309,12 @@ public:
     void initialise(const String&) override {
         const auto args=getCommandLineParameterArray();
         const bool clipboard=args.size()==2 && args[1]=="--isolated-clipboard";
-        if ((!clipboard && args.size()!=1) || !File(args[0]).isDirectory()) {
+        const bool hosted=args.size()==2 && args[1]=="--hosted-gui";
+        if ((!clipboard && !hosted && args.size()!=1) || !File(args[0]).isDirectory() ||
+            (hosted && File(args[0]).getNumberOfChildFiles(File::findFilesAndDirectories)!=0)) {
             setApplicationReturnValue(2); quit(); return;
         }
-        window_=std::make_unique<FixtureWindow>(File(args[0]),clipboard);
+        window_=std::make_unique<FixtureWindow>(File(args[0]),clipboard,hosted);
     }
     void shutdown() override { window_.reset(); }
 private:
