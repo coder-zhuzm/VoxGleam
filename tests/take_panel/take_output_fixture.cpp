@@ -102,8 +102,33 @@ void receiptCheck(const fs::path& directory) {
     check(owner.postStart(id,root,all),"queued start");
     cleared(OutputNotice::queued);
     close(); cleared(OutputNotice::captureLost);
+
+    // Exercise the real bridge's queued one-take checkpoint intent separately
+    // from the integration fixture's mouse and exact RIFF/PCM checks.
+    const auto extra=root/"opt-in";
+    check(fs::create_directory(extra),"isolated checkpoint root");
+    ++id; connect();
+    check(!owner.postStart(id-1,extra,all,true) && fs::is_empty(extra),"old epoch did not authorize checkpoint");
+    const auto optedFirst=stamp;
+    check(owner.postStart(id,extra,all,true),"real bridge opt-in");
+    owner.service();
+    block();
+    port.stopRecording(); owner.service(); block();
+    const auto checkpointed=owner.publishedTake();
+    check(checkpointed && checkpointed->parent_path()==extra,"unexpected checkpointed destination");
+    std::ifstream contents(*checkpointed/rec::recovery::checkpointName,std::ios::binary);
+    const std::string sealed{std::istreambuf_iterator<char>(contents),{}};
+    check(sealed.find("\nfirst "+std::to_string(optedFirst)+"\nframes 128\n")!=std::string::npos,
+          "real bridge did not transfer source-clock origin");
+    contents.close();
+    check(owner.postStart(id,extra,{true,false,false,false}),"following default take");
+    owner.service(); block(); port.stopRecording(); owner.service(); block();
+    const auto defaultTake=owner.publishedTake();
+    check(defaultTake && *defaultTake!=*checkpointed &&
+          !fs::exists(*defaultTake/rec::recovery::checkpointName),"opt-in leaked to following take");
+    close();
     std::cout<<"PASS receipt: PCM24 clipping, stop and close duration, writer failure, "
-                "selected tracks only, cancellation, queued disconnect"<<std::endl;
+                "selected tracks only, cancellation, queued disconnect, bridge checkpoint intent"<<std::endl;
 }
 
 class Fixture final : public Component, private Timer, private TakeOutputPort {
@@ -167,13 +192,13 @@ private:
         }
         const bool route=ready_ && graph_.canSubmit(epoch_);
         return {true,route,false,{route,route},controls_,meter(local_),meter(stream_),note,
-                note==OutputNotice::saved?lastFrames_:elapsed_.load(),hz,"Fixture folder"};
+                note==OutputNotice::saved?lastFrames_:elapsed_.load(),hz,"Fixture folder",{},true,route?epoch_:0};
     }
     void selectFolder() override {} // Destination set by the explicit fixture argument only.
-    void record(rec::Tracks chosen) override {
-        if (!ready_ || !graph_.canSubmit(epoch_)) return;
+    void record(rec::Tracks chosen,rack::Id checkpointEpoch) override {
+        if (!ready_ || !graph_.canSubmit(epoch_) || (checkpointEpoch && checkpointEpoch!=epoch_)) return;
         const auto next=directory_/("take-"+std::to_string(++takeSequence_));
-        const auto reply=graph_.requestTake(epoch_,next,chosen);
+        const auto reply=graph_.requestTake(epoch_,next,chosen,checkpointEpoch!=0);
         if(reply.result==routing::TakeStart::requested) {
             notice_=OutputNotice::queued; lastFrames_=lastFirst_=lastEnd_=0;
             elapsed_.store(0);
@@ -281,12 +306,15 @@ private:
         const auto s=snapshot();
         const auto status=dynamic_cast<Label*>(panel_.findChildWithID("take.status"));
         const auto action=panel_.findChildWithID("take.record");
+        const auto checkpoint=dynamic_cast<TextButton*>(panel_.findChildWithID("take.checkpoint"));
         const auto* focus=Component::getCurrentlyFocusedComponent();
         const auto selected=[&](int i) {
             const auto* b=dynamic_cast<TextButton*>(panel_.findChildWithID("take.track."+String(i)));
             return b && b->getToggleState()?1:0;
         };
         String ln="ready="+String(s.canRecord?1:0)+" record="+String(action && action->isEnabled()?1:0)
+            +" checkpoint="+String(checkpoint && checkpoint->isEnabled()?1:0)
+            +":"+String(checkpoint && checkpoint->getToggleState()?1:0)
             +" tracks="+String(selected(0))+String(selected(1))+String(selected(2))+String(selected(3))
             +" phase="+String(int(graph_.phase()))+" writer="+String(lastWriter_)
             +" frames="+String(lastFrames_)+" range="+String(lastFirst_)+":"+String(lastEnd_)

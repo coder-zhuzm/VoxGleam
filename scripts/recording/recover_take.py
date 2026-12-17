@@ -1,4 +1,4 @@
-"""Inspect an explicitly selected VoxGleam PCM24 checkpoint or copy its reviewed prefix."""
+"""Inspect or recover a VoxGleam PCM24 checkpoint, or verify a partial copy offline."""
 import argparse
 from contextlib import contextmanager
 import hashlib
@@ -138,7 +138,7 @@ def header(rate, channels, size):
                        channels * 3, 24, b"data", size)
 
 
-def checked_prefix(path, state, rate, row, destination=None):
+def checked_prefix(path, state, rate, row, destination=None, *, finalized=False):
     channels, size, expected_hash = row
     require(state.st_size >= 44 + size, "short_complete_prefix")
     with open_checked(path, state) as src:
@@ -150,6 +150,7 @@ def checked_prefix(path, state, rate, row, destination=None):
                 require(src.read(1) == b"\0", "invalid_riff_padding")
                 src.seek(44)
         else:
+            require(not finalized, "expected_final_pcm24_header")
             require(stored == header(rate, channels, 0), "not_writer_pcm24_header")
         if destination is not None:
             destination.write(header(rate, channels, size))
@@ -232,6 +233,70 @@ def recovery_destination(stage, output):
     raise Refused("recovery_output_already_exists")
 
 
+def marker_bytes(completion):
+    return (json.dumps(completion, sort_keys=True) + "\n").encode("ascii")
+
+
+def parse_marker(data):
+    # Only the exact v1 writer format is accepted, including key uniqueness.
+    # Rebuild its sealed checkpoint, reusing the original name/width/order,
+    # frame interval and RIFF limits before interpreting any stem as a path.
+    bad = "invalid_recovery_marker"
+    try:
+        entry = json.loads(data.decode("ascii"))
+    except (ValueError, RecursionError):
+        raise Refused(bad) from None
+    fields = {"schema", "takeStage", "status", "completeTake", "sourceOverwritten",
+              "rate", "bits", "firstFrame", "checkpointFrames", "stems",
+              "checkpointSHA256", "reviewSHA256", "ignoredPendingCheckpoint"}
+    require(isinstance(entry, dict) and set(entry) == fields and marker_bytes(entry) == data, bad)
+    require(all(type(entry[k]) is int for k in ("schema", "rate", "bits", "firstFrame", "checkpointFrames"))
+            and entry["schema"] == 1 and entry["bits"] == 24
+            and entry["status"] == "recovered_partial_copy" and entry["completeTake"] is False
+            and entry["sourceOverwritten"] is False and type(entry["ignoredPendingCheckpoint"]) is bool
+            and isinstance(entry["takeStage"], str) and re.fullmatch(IDENTITY, entry["takeStage"])
+            and isinstance(entry["reviewSHA256"], str) and re.fullmatch(SHA, entry["reviewSHA256"])
+            and isinstance(entry["stems"], list) and 1 <= len(entry["stems"]) <= len(NAME_WIDTHS), bad)
+    body = (f"VOXGLEAM_PCM24_CHECKPOINT_1\nid {entry['takeStage']}\nrate {entry['rate']}\n"
+            f"first {entry['firstFrame']}\nframes {entry['checkpointFrames']}\n")
+    for row in entry["stems"]:
+        require(isinstance(row, dict) and set(row) == {"name", "channels", "checkpointBytes",
+                                                        "pcmSHA256", "bytesPastCheckpoint"}
+                and isinstance(row["name"], str) and row["name"] in NAME_WIDTHS
+                and type(row["channels"]) is int and type(row["checkpointBytes"]) is int
+                and isinstance(row["pcmSHA256"], str) and re.fullmatch(SHA, row["pcmSHA256"])
+                and type(row["bytesPastCheckpoint"]) is int and 0 <= row["bytesPastCheckpoint"] <= MAX_TOTAL, bad)
+        body += f"stem {row['name']} {row['channels']} {row['checkpointBytes']} {row['pcmSHA256']}\n"
+    encoded = body.encode("ascii")
+    record = encoded + f"seal {hashlib.sha256(encoded).hexdigest()}\n".encode("ascii")
+    require(hashlib.sha256(record).hexdigest() == entry["checkpointSHA256"], bad)
+    return parse(record, entry["takeStage"])
+
+
+def verify_copy(output, *, pending=None):
+    target = directory(output)
+    initial = stat_plain(target, directory=True)
+    marker = MARKER if pending is None else MARKER_PENDING
+    entries = inventory(target)
+    require(marker in entries, "missing_recovery_marker")
+    states = {marker: stat_plain(target / marker)}
+    data = read_record(target / marker, states[marker])
+    if pending is not None:
+        require(data == marker_bytes(pending), "written_marker_mismatch")
+    rate, first, frames, stems = parse_marker(data)
+    require(entries == {marker, *stems}, "unexpected_or_missing_copy_entries")
+    require(sum(row[1] for row in stems.values()) <= MAX_TOTAL, "recovery_budget_exceeded")
+    for name, row in stems.items():
+        states[name] = stat_plain(target / name)
+        checked_prefix(target / name, states[name], rate, row, finalized=True)
+    for name, state in states.items():
+        fingerprint(target / name, state)
+    require(entries == inventory(target) and key(initial) == key(stat_plain(directory(target), directory=True)),
+            "copy_inventory_changed")
+    return {"schema": 1, "status": "verified_partial_copy", "completeTake": False, "bits": 24,
+            "rate": rate, "firstFrame": first, "checkpointFrames": frames, "stems": list(stems)}
+
+
 def recover(args):
     require(args.writer_stopped, "explicit_writer_stopped_confirmation_required")
     stage, report, states, stems = inspect(args.stage)
@@ -261,11 +326,21 @@ def recover(args):
     same_destination()
     pending = destination / MARKER_PENDING
     with pending.open("xb") as stream:
-        stream.write((json.dumps(completion, sort_keys=True) + "\n").encode("ascii"))
+        stream.write(marker_bytes(completion))
         stream.flush()
         os.fsync(stream.fileno())
-    # Publish only the local completion marker, after the entire copy has
-    # been reviewed again. Hard-link creation cannot replace any existing file.
+    # Source verification alone cannot establish what was written. Read back
+    # all finalized stems against this exact pending marker before publication.
+    same_destination()
+    try:
+        verify_copy(destination, pending=completion)
+    except (Refused, OSError, ValueError, RuntimeError) as error:
+        raise Refused("recovered_copy_readback_failed") from error
+    # Read-back can be lengthy. Do not commit if the supposedly stopped
+    # writer resumed during it, even if it only added an unreviewed tail.
+    require(inventory(directory(stage)) == set(states)
+            and all(key(stat_plain(stage / name)) == key(s) for name, s in states.items()),
+            "source_changed_during_copy")
     same_destination()
     try:
         os.link(pending, destination / MARKER)
@@ -285,6 +360,7 @@ GUIDE_ERRORS = {
     "output_overlaps_source": "请选择中断目录之外的目标，不要写在源目录里。",
     "review_not_confirmed_or_source_changed": "源在预览后发生变化，已拒绝导出。停写并冻结后重新查看。",
     "source_changed_during_copy": "复制期间源发生变化，未完成恢复。",
+    "recovered_copy_readback_failed": "目标副本读回复核失败，未生成完成标记。保留原目录，另选新目标重试。",
     "linked_entry": "请选择实际本地路径；恢复不跟随链接或系统路径别名。",
     "unreadable_or_invalid_take": "无法读取或写入所选位置。检查目录和权限后重试。",
     "recovery_permission_denied": "所选位置没有所需的读写权限。请保留源目录，另选可写的新目标。",
@@ -353,6 +429,8 @@ def main():
     for item in (first, second):
         item.add_argument("--stage", required=True, type=Path)
     guide = sub.add_parser("guided", help="交互式查看与另存中断录音的部分副本")
+    verify = sub.add_parser("verify", help="只读核对部分副本的清单、WAV 格式和逐轨 PCM 摘要")
+    verify.add_argument("--output", required=True, help="包含 RECOVERED-PARTIAL.json 的副本目录")
     guide.add_argument("--stage", help="已停止的中断目录；不填则手动输入")
     guide.add_argument("--output", help="新目录，名称以 -recovered 结尾；不填则手动输入")
     second.add_argument("--output", required=True, type=Path)
@@ -363,7 +441,10 @@ def main():
     try:
         if args.mode == "guided":
             return guided(args)
-        result = inspect(args.stage)[1] if args.mode == "inspect" else recover(args)
+        if args.mode == "verify":
+            result = verify_copy(chosen_path(args.output, ""))
+        else:
+            result = inspect(args.stage)[1] if args.mode == "inspect" else recover(args)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     except (Refused, OSError, ValueError, RuntimeError) as error:

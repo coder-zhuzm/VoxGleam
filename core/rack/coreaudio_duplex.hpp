@@ -7,6 +7,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <optional>
 
 namespace voxgleam::rack::core_audio {
 
@@ -90,6 +91,11 @@ public:
     [[nodiscard]] StreamState state() const noexcept {
         return current_?current_->session.state():StreamState::idle;
     }
+    // Owner-observed lower bound, not a driver timestamp or latency sample.
+    // Valid only for this live receiver and only after new callback evidence.
+    [[nodiscard]] std::optional<Time> callbackEvidenceNotBefore() const noexcept {
+        return state()==StreamState::live?evidenceNotBefore_:std::nullopt;
+    }
     [[nodiscard]] static bool canUse(const DuplexCandidate& wanted,
             unsigned mic,const Snapshot& snapshot) noexcept {
         const auto& f=snapshot.device;
@@ -119,7 +125,7 @@ public:
         if (!candidate->prepare()) return 0;
         current_=std::move(candidate);
         const auto lease=++generation_;
-        lastTicks_=0; lastProgress_=now;
+        lastTicks_=0; lastProgress_=lastPoll_=now; evidenceNotBefore_.reset();
         const auto watched=hal_.watch(chosen.objectId,current_);
         if (watched!=Acquisition::ok) { abort(watched); return 0; }
         if (!unchanged() || state()!=StreamState::opening) { abort(Acquisition::rejected); return 0; }
@@ -135,18 +141,26 @@ public:
         if (!current_) return StreamState::idle;
         if (current_->session.needsClose()) return finish();
         if (!unchanged()) { current_->fault(RouteFault::changed); return finish(); }
+        const auto count=current_->ticks.load(std::memory_order_acquire);
+        const bool progressed=count!=lastTicks_;
+        const auto previousPoll=lastPoll_;
+        lastPoll_=now; lastTicks_=count;
         if (state()==StreamState::opening) {
             if (now-current_->opened>=proofTimeout) {
                 current_->fault(RouteFault::changed); return finish();
             }
-            if (current_->ticks.load(std::memory_order_acquire)>=2 &&
+            if (count>=2 &&
                 !current_->session.started(current_->ticket,current_->check())) {
                 current_->fault(RouteFault::changed); return finish();
             }
         }
         if (state()==StreamState::live) {
-            const auto count=current_->ticks.load(std::memory_order_acquire);
-            if (count!=lastTicks_) { lastTicks_=count; lastProgress_=now; }
+            if (progressed) {
+                lastProgress_=now;
+                // The new tick occurred sometime after the preceding sample.
+                // Polling does not refresh the label unless that tick advances.
+                evidenceNotBefore_=previousPoll;
+            }
             if (now-lastProgress_>=proofTimeout) { current_->fault(RouteFault::changed); return finish(); }
         }
         return state();
@@ -333,6 +347,7 @@ private:
     DuplexHal& hal_;
     std::shared_ptr<Receiver> current_;
     Id generation_{},lastTicks_{};
-    Time lastProgress_{};
+    Time lastProgress_{},lastPoll_{};
+    std::optional<Time> evidenceNotBefore_;
 };
 }

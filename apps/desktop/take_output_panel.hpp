@@ -3,6 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <functional>
+#include <utility>
 
 namespace desktop {
 namespace takeRouting=voxgleam::routing;
@@ -22,6 +23,8 @@ struct TakePanelSnapshot {
     unsigned rate{};
     juce::String folder;
     std::array<std::uint64_t,4> clippedSamples{}; // saved PCM24: raw, dry, wet, mix
+    bool checkpointAvailable{};
+    voxgleam::rack::Id checkpointEpoch{}; // exact lease supplying the opt-in
 };
 
 // Message-thread port. Implementations translate fresh explicit intents to
@@ -33,7 +36,7 @@ public:
     virtual ~TakeOutputPort() = default;
     [[nodiscard]] virtual TakePanelSnapshot snapshot() const = 0;
     virtual void selectFolder() = 0;
-    virtual void record(takeRecording::Tracks) = 0;
+    virtual void record(takeRecording::Tracks,voxgleam::rack::Id checkpointEpoch) = 0;
     virtual void stopRecording() = 0;
     virtual void updateBuses(takeRouting::DualControls) = 0;
 };
@@ -57,6 +60,13 @@ public:
         button(folder_,t("目录"),"take.folder",[this]{port_.selectFolder(); refresh();});
         button(record_,t("录音"),"take.record",[this]{act();});
         record_.setColour(TextButton::buttonColourId,juce::Colour::fromRGB(102,47,53));
+        button(checkpoint_,t("中断恢复 · 本次额外写盘"),"take.checkpoint",[this]{
+            const auto snap=port_.snapshot();
+            armedCheckpoint_=checkpoint_.getToggleState() && mayChooseCheckpoint(snap)?snap.checkpointEpoch:0;
+            refresh();
+        },true);
+        checkpoint_.setDescription(t("仅对下一次录音生效。写盘线程定期保存已完成片段的检查点，增加磁盘写入；不保证完整或断电恢复。"));
+        checkpoint_.setTooltip(checkpoint_.getDescription());
 
         for (unsigned i=0;i<tracks_.size();++i) {
             button(tracks_[i],trackNames_[i],"take.track."+String(int(i)),[this]{refresh();},true);
@@ -82,6 +92,10 @@ public:
         record_.setEnabled(canStop || (!inTake && canStart));
         folder_.setEnabled(!inTake && s.canChooseFolder);
         for(auto& selected:tracks_) selected.setEnabled(!inTake);
+        checkpoint_.setVisible(s.checkpointAvailable);
+        checkpoint_.setEnabled(mayChooseCheckpoint(s));
+        if(!checkpoint_.isEnabled() || armedCheckpoint_!=s.checkpointEpoch) armedCheckpoint_=0;
+        checkpoint_.setToggleState(armedCheckpoint_!=0,dontSendNotification);
         setBus(monitor_,s.pairs.monitor,s.controls.monitor,s.monitor);
         setBus(broadcast_,s.pairs.stream,s.controls.stream,s.broadcast);
         hear_.setEnabled(s.pairs.monitor && s.controls.monitor.enabled);
@@ -98,10 +112,17 @@ public:
         g.setColour(rail_);
         for(int y:{36,132,172,215}) g.drawHorizontalLine(y,12.f,float(getWidth()-12));
     }
+    void visibilityChanged() override {
+        if(!isShowing()) {
+            armedCheckpoint_=0;
+            checkpoint_.setToggleState(false,juce::dontSendNotification);
+        }
+    }
     void resized() override {
         auto r=getLocalBounds().reduced(12,0);
         auto heading=r.removeFromTop(36);
         mode_.setBounds(heading.removeFromRight(170));
+        checkpoint_.setBounds(heading.removeFromRight(171).reduced(4,5));
         title_.setBounds(heading);
         placeBus(monitor_,r.removeFromTop(48),true);
         placeBus(broadcast_,r.removeFromTop(48),false);
@@ -232,12 +253,20 @@ private:
     bool anyTrack() const noexcept {
         return std::ranges::any_of(tracks_,[](const auto& b){return pressed(b);});
     }
+    bool mayChooseCheckpoint(const TakePanelSnapshot& s) const noexcept {
+        return s.checkpointAvailable && s.checkpointEpoch && s.canRecord && anyTrack() && !isBusy(s.notice);
+    }
     void act() {
         const auto s=port_.snapshot();
         if (s.notice==OutputNotice::queued || s.notice==OutputNotice::recording)
             port_.stopRecording();
-        else if (s.canRecord && !isBusy(s.notice) && anyTrack())
-            port_.record({pressed(tracks_[0]),pressed(tracks_[1]),pressed(tracks_[2]),pressed(tracks_[3])});
+        else if (s.canRecord && !isBusy(s.notice) && anyTrack()) {
+            const auto epoch=std::exchange(armedCheckpoint_,0);
+            // Never downgrade an armed attempt into an unprotected recording
+            // if the exact lease became stale since the last visible refresh.
+            if(!epoch || (mayChooseCheckpoint(s) && epoch==s.checkpointEpoch))
+                port_.record({pressed(tracks_[0]),pressed(tracks_[1]),pressed(tracks_[2]),pressed(tracks_[3])},epoch);
+        }
         refresh();
     }
     void sendControls() {
@@ -318,9 +347,10 @@ private:
 
     TakeOutputPort& port_;
     juce::Label title_,mode_,route_,leaf_,clock_,status_,tapLabel_;
-    KeyButton folder_,record_,hear_;
+    KeyButton folder_,record_,hear_,checkpoint_;
     std::array<KeyButton,4> tracks_;
     BusRow monitor_,broadcast_;
     int focus_{};
+    voxgleam::rack::Id armedCheckpoint_{};
 };
 } // namespace desktop

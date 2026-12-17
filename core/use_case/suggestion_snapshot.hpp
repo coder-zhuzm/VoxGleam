@@ -73,6 +73,18 @@ public:
     }
     [[nodiscard]] std::string_view json() const noexcept { return json_; }
 
+    // Explicit local clipboard handoff only; no file or clipboard access
+    // here. The wrapper is intentionally not a valid applicable suggestion.
+    // Values are a tone-only snapshot, not proof of project/reply provenance.
+    [[nodiscard]] std::optional<std::string> forAgentContext(const review::Target& target,
+                    const review::Ticket& ticket,review::Consent decision) const {
+        if (decision!=review::Consent::confirmedLocally || !current(target,ticket)) return {};
+        std::string payload=R"({"schemaVersion":1,"kind":"offline-draft-context","applicable":false,"guidance":"Snapshot of the approved local draft. Use with the user's measured features; suggest only necessary changes in a separate v1 suggestion. This is not project state or authority to apply.","draft":)";
+        payload+=json_;
+        payload+='}';
+        return payload;
+    }
+
 private:
     AcceptedDraft(review::Ticket ticket,std::string json) noexcept :
         ticket_(std::move(ticket)),json_(std::move(json)) {}

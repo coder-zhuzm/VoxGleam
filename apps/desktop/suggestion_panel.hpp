@@ -138,6 +138,10 @@ public:
         configureButton(open_,"suggest.open",7,false);
         open_.setTitle(tx("打开一个本地 JSON 建议，仅预览参数差异"));
         open_.onClick=[this]{ chooseOpen(); };
+        configureButton(copy_,"suggest.copy-draft",8,false);
+        copy_.setTitle(tx("复制已应用草稿的白名单参数；不含音频、路径和总增益，不发送"));
+        copy_.setTooltip(copy_.getTitle());
+        copy_.onClick=[this]{ copyApprovedDraft(); };
         validate_.onClick=[this]{ validate(); };
         apply_.onClick=[this]{ apply(); };
         undo_.onClick=[this]{ undo(); };
@@ -155,6 +159,8 @@ public:
         updateButtons();
     }
     void refreshActions() { updateButtons(); }
+    // Presentation only. The render owner still enforces its own scope.
+    [[nodiscard]] bool hasUnappliedPreview() const noexcept { return bool(preview_); }
     void setFeatureCopyObserved(bool observed) {
         featureCopyObserved_=observed;
         updateMode();
@@ -246,6 +252,8 @@ public:
         auto diffCaption=r.removeFromTop(26);
         save_.setBounds(diffCaption.removeFromRight(94).reduced(0,1));
         diffCaption.removeFromRight(5);
+        copy_.setBounds(diffCaption.removeFromRight(94).reduced(0,1));
+        diffCaption.removeFromRight(5);
         resultLabel_.setBounds(diffCaption);
         table_.setBounds(r);
         const auto units=(std::clamp)(r.getWidth()/4,60,144);
@@ -296,6 +304,7 @@ private:
         showingProblem_=false;
         status_.setColour(juce::Label::textColourId,warning?amber:quiet);
         status_.setText(text,juce::dontSendNotification);
+        status_.setTooltip(text); // Full diagnostic remains visible when compact status text is clipped.
     }
     void clearPreview() {
         review_.cancel();
@@ -316,6 +325,20 @@ private:
             case Error::exhausted: return tx("请重开草稿");
             default: return tx("未修改任何参数");
         }
+    }
+    static String describeRange(std::string_view parameter,double low,double high) {
+        const auto number=[](double x) { return String(x,1).trimCharactersAtEnd("0").trimCharactersAtEnd("."); };
+        auto message=String::fromUTF8(parameter.data(),static_cast<int>(parameter.size()))+
+                     tx(" 范围 ")+number(low)+tx(" 至 ")+number(high);
+        if (parameter=="hpfHz") message+=tx(" 或 null");
+        return message;
+    }
+    static String describeFileProblem(const files::Result& found) {
+        const auto& issue=found.problem;
+        auto message=found.validation==Error::outOfRange && !issue.parameter.empty() ?
+            describeRange(issue.parameter,issue.low,issue.high) : describe(found.validation);
+        if (issue.line) message=tx("第 ")+String(static_cast<int>(issue.line))+tx(" 行 · ")+message;
+        return message+tx(" · 未打开");
     }
     bool inOwnerReview() const { return !ownerAllows_ || ownerAllows_(); }
     bool authorizeReviewAction(bool needsCurrentSource) {
@@ -351,6 +374,7 @@ private:
         apply_.setEnabled(canStage && bool(preview_) && input_.getText()==reviewedText_);
         undo_.setEnabled(can && !openPick_ && bool(applied_));
         save_.setEnabled(canSave() && !savePick_ && !openPick_);
+        copy_.setEnabled(canSave() && !savePick_ && !openPick_);
         open_.setEnabled(canOpen() && !openPick_);
     }
 
@@ -359,6 +383,19 @@ private:
         // visible diff must be the still-current, explicitly applied draft.
         return isShowing() && !preview_ && inOwnerReview() && !sourceLocked_ &&
                snapshots::isCurrent(target_,applied_);
+    }
+    void copyApprovedDraft() {
+        if (savePick_ || openPick_ || !canSave() || !authorizeReviewAction(true)) return;
+        try {
+            const auto snapshot=snapshots::AcceptedDraft::capture(target_,applied_);
+            const auto text=snapshot ? snapshot->forAgentContext(target_,applied_,
+                localSuggestion::Consent::confirmedLocally) : std::nullopt;
+            if (!text) { notice(tx("无法复制当前草稿"),true); return; }
+            juce::SystemClipboard::copyTextToClipboard(String::fromUTF8(text->c_str()));
+            notice(tx("已复制草稿数值 · 未发送"));
+        } catch (...) {
+            notice(tx("草稿未复制"),true);
+        }
     }
     void cancelSavePick() {
         savePick_.reset(); // Disarm before disposing of a live dialog/callback.
@@ -501,7 +538,7 @@ private:
                 }
                 switch (found.status) {
                     case files::Status::tooLarge: notice(tx("超过 4096 字节 · 未打开"),true); break;
-                    case files::Status::rejected: notice(describe(found.validation)+tx(" · 未打开"),true); break;
+                    case files::Status::rejected: notice(describeFileProblem(found),true); break;
                     case files::Status::stale: notice(tx("干声或草稿已变化 · 未打开"),true); break;
                     case files::Status::unsafe: notice(tx("请选择普通本地 JSON · 不支持链接"),true); break;
                     default: notice(tx("文件不可读取 · 未打开"),true); break;
@@ -536,12 +573,8 @@ private:
             const auto count=String::fromUTF8(raw+problem.offset,static_cast<int>(problem.length)).length();
             input_.grabKeyboardFocus();
             input_.setHighlightedRegion({start,start+count});
-            if (result.error==Error::outOfRange && !problem.parameter.empty()) {
-                const auto number=[](double x) { return String(x,1).trimCharactersAtEnd("0").trimCharactersAtEnd("."); };
-                message=String::fromUTF8(problem.parameter.data(),static_cast<int>(problem.parameter.size()))+
-                        tx(" 范围 ")+number(problem.low)+tx(" 至 ")+number(problem.high);
-                if (problem.parameter=="hpfHz") message+=tx(" 或 null");
-            }
+            if (result.error==Error::outOfRange && !problem.parameter.empty())
+                message=describeRange(problem.parameter,problem.low,problem.high);
         }
         notice(message,!preview_ && result.error!=Error::noChange);
         showingProblem_=locate;
@@ -652,7 +685,7 @@ private:
     PasteEditor input_;
     juce::Label title_,mode_,inputLabel_,count_,resultLabel_,status_;
     ActionButton validate_{tx("校验")},apply_{tx("应用")},undo_{tx("撤回")},save_{tx("另存参数")},
-                 open_{tx("打开参数文件")};
+                 open_{tx("打开参数文件")},copy_{tx("复制草稿")};
     std::shared_ptr<const snapshots::AcceptedDraft> savePick_;
     std::unique_ptr<juce::FileChooser> saveChooser_,openChooser_;
     std::shared_ptr<const OpenPick> openPick_;

@@ -370,7 +370,6 @@ private:
                     }
                 } else if (owner.view().mayStop) {
                     owner.service(now);
-                    report.callbackCheck=owner.view().actualFormatVerified?std::optional{now}:std::nullopt;
                 } else continue;
             } catch (...) {
                 media.cancel();
@@ -388,7 +387,8 @@ private:
                 report.monitorReview=0;
             }
             report.view=owner.view();
-            if (!report.view.actualFormatVerified) report.callbackCheck.reset();
+            report.callbackCheck=report.view.actualFormatVerified && native?
+                native->callbackEvidenceNotBefore():std::nullopt;
             media.service(report.view.phase==Phase::monitorRequested?port:nullptr);
             report.backing=media.view();
             juce::MessageManager::callAsync([safe,event=report] { if (safe) safe->receive(event); });

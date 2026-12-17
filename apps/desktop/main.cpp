@@ -274,7 +274,13 @@ public:
         g.drawHorizontalLine(getHeight()-30,0.f,static_cast<float>(getWidth()));
     }
 private:
+#if defined(VOXGLEAM_PROJECT_OPEN_FIXTURE)
+    friend struct DraftComparisonFixture;
+#endif
     bool context() const { return active_ && current_ && current_(); }
+    bool appliedComparisonContext() const {
+        return context() && !trialVisible_ && !panel_.hasUnappliedPreview();
+    }
     bool manualReviewContext() const { return context() && !trialVisible_ && !busy_ && !chooser_; }
     bool sourceStillCurrent() const noexcept {
         // Read only inspected file metadata on explicit Validate/Apply;
@@ -337,7 +343,9 @@ private:
         updateButtons();
     }
     void updateButtons() {
-        const auto allowed=context() && !trialVisible_;
+        const auto allowed=appliedComparisonContext();
+        const auto waiting=panel_.hasUnappliedPreview();
+        render_.setButtonText(waiting ? tr("先确认建议") : tr("对比已应用草稿"));
         const auto& editor=draft_.editor();
         const bool stopped=editor.recording==Transport::stopped && editor.streaming==Transport::stopped;
         render_.setEnabled(allowed && stopped && !busy_ && !chooser_ &&
@@ -347,7 +355,7 @@ private:
         panel_.refreshActions();
     }
     void chooseFolder() {
-        if (!render_.isEnabled() || busy_ || chooser_ || !context()) return;
+        if (!render_.isEnabled() || busy_ || chooser_ || !appliedComparisonContext()) return;
         const auto shownRevision=draft_.editor().revision;
         chooser_=std::make_unique<FileChooser>(tr("选择本地对比保存位置"), File(), String{});
         updateButtons();
@@ -358,7 +366,7 @@ private:
                 MessageManager::callAsync([safe,shownRevision,directory] {
                     if (!safe) return;
                     safe->chooser_.reset();
-                    if (directory != File() && safe->context() &&
+                    if (directory != File() && safe->appliedComparisonContext() &&
                         safe->draft_.editor().revision==shownRevision)
                         safe->render(directory);
                     else safe->updateButtons();
@@ -366,7 +374,7 @@ private:
             });
     }
     void render(const File& directory) {
-        if (busy_ || !context() || !directory.isDirectory()) { updateButtons(); return; }
+        if (busy_ || !appliedComparisonContext() || !directory.isDirectory()) { updateButtons(); return; }
         if (worker_.joinable()) worker_.join();
         const auto target=directory.getNonexistentChildFile("VoxGleam-Draft-A-B",{},false);
         auto job=draft_.authorize(nativePath(target),Draft::Consent::confirmedLocally);
@@ -401,6 +409,12 @@ private:
     void finish(const std::shared_ptr<Draft::Prepared>& prepared,std::stop_token stop) {
         busy_=false;
         if (!context()) { draft_.cancelAudition(); return; }
+        if (panel_.hasUnappliedPreview()) {
+            draft_.cancelAudition();
+            note_.setText(tr("未生成对比，请回到已应用草稿"),dontSendNotification);
+            updateButtons();
+            return;
+        }
         auto result=prepared ? draft_.publish(std::move(*prepared),stop) : Draft::Result{};
         receipt_=std::move(result.receipt);
         if (receipt_) {
@@ -417,7 +431,8 @@ private:
         updateButtons();
     }
     void revealFolder() {
-        if (!reveal_.isEnabled() || !context() || !receipt_ || !draft_.isCurrent(*receipt_)) {
+        if (!appliedComparisonContext()) { updateButtons(); return; }
+        if (!reveal_.isEnabled() || !receipt_ || !draft_.isCurrent(*receipt_)) {
             receipt_.reset();
             note_.setText(tr("选区或草稿已变化，请重新生成"),dontSendNotification);
             updateButtons();
@@ -456,7 +471,7 @@ private:
 #endif
     Label section_,note_;
     TextButton pasteTab_{tr("粘贴建议")},trialTab_{tr("试音特征")};
-    TextButton render_{tr("生成对比")};
+    TextButton render_{tr("对比已应用草稿")};
 #if JUCE_WINDOWS || JUCE_MAC
     TextButton reveal_{tr("打开位置")};
 #else

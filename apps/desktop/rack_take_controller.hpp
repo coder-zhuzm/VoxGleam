@@ -159,12 +159,13 @@ public:
         }
         return copy;
     }
-    [[nodiscard]] bool postStart(Id id,const std::filesystem::path& folder,takeRecording::Tracks tracks) {
+    [[nodiscard]] bool postStart(Id id,const std::filesystem::path& folder,takeRecording::Tracks tracks,
+                                 bool interruptedRecovery=false) {
         if (folder.empty() || !folder.is_absolute() || !(tracks.raw || tracks.dry || tracks.wet || tracks.mix))
             return false;
         std::scoped_lock guard(mail_);
         if (!id || id!=view_.epoch || !graph_.canSubmit(id) || view_.busy || start_ || stop_) return false;
-        start_=Start{id,folder,tracks};
+        start_=Start{id,folder,tracks,interruptedRecovery};
         // Also guards against a second UI request while the owner moves start_
         // and validates the exact path / prepares the files.
         view_.busy=true;
@@ -198,7 +199,12 @@ public:
     }
 
 private:
-    struct Start { Id epoch; std::filesystem::path folder; takeRecording::Tracks tracks; };
+    struct Start {
+        Id epoch;
+        std::filesystem::path folder;
+        takeRecording::Tracks tracks;
+        bool interruptedRecovery;
+    };
     static constexpr unsigned controlShift=24;
     static_assert(std::atomic<Id>::is_always_lock_free);
     static_assert(std::atomic<unsigned>::is_always_lock_free);
@@ -242,7 +248,7 @@ private:
             const auto stamp=std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
             auto dest=folder/("Take-"+std::to_string(stamp)+"-"+std::to_string(++takeCounter_));
-            const auto accepted=graph_.requestTake(s.epoch,dest,s.tracks);
+            const auto accepted=graph_.requestTake(s.epoch,dest,s.tracks,s.interruptedRecovery);
             if(accepted.result==takeRouting::TakeStart::requested) {
                 pendingPath_=std::move(dest);
                 notice_=OutputNotice::queued;
@@ -356,7 +362,8 @@ public:
         const auto v=owner_.view();
         return {false,v.ready&&!directory_.empty()&&!pickerOpen_,!v.busy&&!pickerOpen_,v.pairs,v.controls,
                 v.monitor,v.stream,v.note,v.frames,v.saved.rate?v.saved.rate:v.rate,
-                directory_.empty()?text("请选择保存目录"):label_,v.saved.clippedSamples};
+                directory_.empty()?text("请选择保存目录"):label_,v.saved.clippedSamples,
+                true,v.ready?v.epoch:0};
     }
     void selectFolder() override {
         if(pickerOpen_ || owner_.view().busy) return;
@@ -370,11 +377,11 @@ public:
                     state->controller->selected(epoch,chooser.getResult());
             });
     }
-    void record(takeRecording::Tracks tracks) override {
+    void record(takeRecording::Tracks tracks,RackTakeBridge::Id checkpointEpoch) override {
         if(pickerOpen_) return;
         const auto v=owner_.view();
-        if(v.ready && !directory_.empty())
-            (void)owner_.postStart(v.epoch,directory_,tracks);
+        if(v.ready && !directory_.empty() && (!checkpointEpoch || checkpointEpoch==v.epoch))
+            (void)owner_.postStart(v.epoch,directory_,tracks,checkpointEpoch!=0);
     }
     void stopRecording() override {
         const auto v=owner_.view();

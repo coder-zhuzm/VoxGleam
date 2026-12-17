@@ -1,0 +1,204 @@
+{
+  "notes": "All proposals here are synthetic test artifacts authored by maintainers, not model outputs, presets or audio-quality recommendations. The measured input is a 1050 Hz sine from vg_trial_features; pair it with NO_SUGGESTION, not the shape-only positive sample. The second-pass context contains numeric values from the independent JUCE fixture; its acceptance test compares the output to neutral-v1, not to the context.",
+  "measuredSineFeatures": {
+    "schemaVersion": 1,
+    "task": "suggestVocalTone",
+    "goal": "clarity",
+    "features": {
+      "durationSec": 5,
+      "sampleRateHz": 48000,
+      "rmsDbfs": -13,
+      "samplePeakDbfs": -10,
+      "activityWindowMs": 10,
+      "activeThresholdDbfs": -58,
+      "activePct": 100,
+      "integratedLufs": -13,
+      "truePeakDbtp": -10,
+      "bandRelativeDb": [
+        [
+          20,
+          80,
+          -60
+        ],
+        [
+          80,
+          250,
+          -60
+        ],
+        [
+          250,
+          500,
+          -60
+        ],
+        [
+          500,
+          2000,
+          0
+        ],
+        [
+          2000,
+          4000,
+          -60
+        ],
+        [
+          4000,
+          8000,
+          -60
+        ],
+        [
+          8000,
+          16000,
+          -60
+        ]
+      ]
+    },
+    "reply": {
+      "schemaVersion": 1,
+      "shape": "JSON object with schemaVersion and params only",
+      "numeric": "Plain decimal numbers with at most 6 fractional digits; use null for HPF off",
+      "fields": {
+        "hpfHz": [
+          45,
+          110
+        ],
+        "eq[0].hz": [
+          40,
+          16000
+        ],
+        "eq[0].q": [
+          0.5,
+          3
+        ],
+        "eq[0].db": [
+          -3,
+          3
+        ],
+        "eq[1].hz": [
+          40,
+          16000
+        ],
+        "eq[1].q": [
+          0.5,
+          3
+        ],
+        "eq[1].db": [
+          -3,
+          3
+        ],
+        "comp.thresholdDbfs": [
+          -60,
+          0
+        ],
+        "comp.ratio": [
+          1,
+          3
+        ],
+        "comp.attackMs": [
+          0.1,
+          200
+        ],
+        "comp.releaseMs": [
+          5,
+          2000
+        ],
+        "deEss.hz": [
+          3500,
+          11000
+        ],
+        "deEss.maxReductionDb": [
+          0,
+          4
+        ]
+      },
+      "guidance": "Only propose necessary changes from coarse measurements. Band dB is relative to the 20-16000 Hz total and floored to -60 dB. Not a pitch, noise, intelligibility or voice identity measurement. Omit unsupported changes and abstain if no change is warranted. No master or output gain, device, file, action or extra fields."
+    }
+  },
+  "secondPassDraftContext": {
+    "schemaVersion": 1,
+    "kind": "offline-draft-context",
+    "applicable": false,
+    "guidance": "Snapshot of the approved local draft. Use with the user's measured features; suggest only necessary changes in a separate v1 suggestion. This is not project state or authority to apply.",
+    "draft": {
+      "schemaVersion": 1,
+      "params": {
+        "hpfHz": 75.0,
+        "eq[0].hz": 1000.0,
+        "eq[0].q": 1.0,
+        "eq[0].db": -1.25,
+        "eq[1].hz": 1000.0,
+        "eq[1].q": 1.0,
+        "eq[1].db": 0.0,
+        "comp.thresholdDbfs": -18.0,
+        "comp.ratio": 1.0,
+        "comp.attackMs": 15.0,
+        "comp.releaseMs": 100.0,
+        "deEss.hz": 6800.0,
+        "deEss.maxReductionDb": 0.0
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "first-pass raw reply format",
+      "reply": "{\"schemaVersion\":1,\"params\":{\"eq[0].hz\":900,\"eq[0].q\":1,\"eq[0].db\":-1}}",
+      "expectedChanges": [
+        {
+          "parameter": "eq[0].hz",
+          "before": 1000,
+          "after": 900
+        },
+        {
+          "parameter": "eq[0].db",
+          "before": 0,
+          "after": -1
+        }
+      ]
+    },
+    {
+      "name": "second-pass small edit; prior values omitted",
+      "reply": "{\"schemaVersion\":1,\"params\":{\"eq[0].db\":-0.75}}",
+      "expectedChanges": [
+        {
+          "parameter": "eq[0].db",
+          "before": 0,
+          "after": -0.75
+        }
+      ]
+    },
+    {
+      "name": "measured sine abstention is not pasteable",
+      "reply": "NO_SUGGESTION",
+      "refused": "invalid_syntax"
+    },
+    {
+      "name": "empty params not an abstention",
+      "reply": "{\"schemaVersion\":1,\"params\":{}}",
+      "refused": "invalid_syntax"
+    },
+    {
+      "name": "wrapped current snapshot cannot be imported",
+      "reply": "{\"schemaVersion\":1,\"kind\":\"offline-draft-context\",\"applicable\":false,\"guidance\":\"Snapshot of the approved local draft. Use with the user's measured features; suggest only necessary changes in a separate v1 suggestion. This is not project state or authority to apply.\",\"draft\":{\"schemaVersion\":1,\"params\":{\"hpfHz\":75.0,\"eq[0].hz\":1000.0,\"eq[0].q\":1.0,\"eq[0].db\":-1.25,\"eq[1].hz\":1000.0,\"eq[1].q\":1.0,\"eq[1].db\":0.0,\"comp.thresholdDbfs\":-18.0,\"comp.ratio\":1.0,\"comp.attackMs\":15.0,\"comp.releaseMs\":100.0,\"deEss.hz\":6800.0,\"deEss.maxReductionDb\":0.0}}}",
+      "refused": "forbidden_field"
+    },
+    {
+      "name": "untrusted output gain",
+      "reply": "{\"schemaVersion\":1,\"params\":{\"outputDb\":6}}",
+      "refused": "forbidden_field"
+    },
+    {
+      "name": "outside allowed EQ range",
+      "reply": "{\"schemaVersion\":1,\"params\":{\"eq[0].db\":-4}}",
+      "refused": "out_of_range"
+    },
+    {
+      "name": "duplicate key",
+      "reply": "{\"schemaVersion\":1,\"params\":{\"hpfHz\":75,\"hpfHz\":80}}",
+      "refused": "duplicate_field"
+    },
+    {
+      "name": "prose is not a proposal",
+      "reply": "Proposed suggestion: {\"schemaVersion\":1,\"params\":{\"hpfHz\":75}}",
+      "refused": "invalid_syntax"
+    }
+  ]
+}

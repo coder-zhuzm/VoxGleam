@@ -1,4 +1,5 @@
 #pragma once
+#include "apps/desktop/scene_plugin_labels.hpp"
 #include "core/rack/scene.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
@@ -34,6 +35,7 @@ public:
             listen(r.tag,{},muted_,11);
             r.tag.setJustificationType(Justification::centredRight);
             const auto id="rackscene."+String(static_cast<int>(i+1));
+            r.name.setComponentID(id+".name");
             const auto slot=t("槽 ")+String(static_cast<int>(i+1))+": ";
             button(r.add,t("添加"),slot+t("从已批准的精确身份添加配置"),id+".add",[this,i]{ pick(i); });
             button(r.bypass,t("旁通"),slot+t("切换旁通配置"),id+".bypass",[this,i]{ bypass(i); });
@@ -85,6 +87,19 @@ public:
         known_=std::move(approved);
         inventory_.clear();
         for (const auto& item:known_) inventory_.push_back(item.candidate);
+        std::vector<plugin_labels::Row> approvedNames;
+        std::vector<std::size_t> positions;
+        for (std::size_t i=0;i<known_.size();++i) {
+            auto& item=known_[i];
+            item.displayName=item.displayName.trim();
+            const auto [code,name]=lookup(item.candidate.key);
+            if (code!=Error::ok) continue;
+            positions.push_back(i);
+            approvedNames.push_back({item.candidate.key,name});
+        }
+        auto labels=plugin_labels::disambiguate(approvedNames);
+        for (std::size_t i=0;i<labels.size();++i)
+            known_[positions[i]].displayName=std::move(labels[i]);
         refresh();
     }
     void invalidateInteraction() noexcept { ++inventoryEpoch_; }
@@ -252,11 +267,15 @@ private:
             if (selected) {
                 const auto [code,name]=lookup(now.slots[i]->key);
                 row.name.setText(name,juce::dontSendNotification);
+                row.name.setTooltip(name); // full name remains available when the slot is narrow
+                row.name.setTitle(name);
                 row.tag.setText(code==Error::ok ? (now.slots[i]->bypass?t("旁通配置"):t("未加载")):t("不可用"),
                                 juce::dontSendNotification);
                 row.tag.setColour(juce::Label::textColourId,code==Error::ok?muted_:warn_);
             } else {
                 row.name.setText(t("空槽"),juce::dontSendNotification);
+                row.name.setTooltip({});
+                row.name.setTitle(t("空槽"));
                 row.tag.setText({},juce::dontSendNotification);
             }
         }
@@ -374,13 +393,7 @@ private:
             const auto [state,name]=lookup(item.candidate.key);
             if (state!=Error::ok) continue;
             keys.push_back(item.candidate.key);
-            // UID/fingerprint distinguishes two legitimately same-name rows.
-            const auto& key=item.candidate.key;
-            juce::String suffix;
-            for (int j=0;j<3;++j) suffix+=juce::String::toHexString(static_cast<int>(key.uid[j])).paddedLeft('0',2);
-            suffix+="/";
-            for (int j=0;j<3;++j) suffix+=juce::String::toHexString(static_cast<int>(key.sha256[j])).paddedLeft('0',2);
-            menu.addItem(static_cast<int>(keys.size()),name+"  ·  "+suffix);
+            menu.addItem(static_cast<int>(keys.size()),name);
         }
         menu.showMenuAsync(juce::PopupMenu::Options{}.withTargetComponent(rows_[i].add),
             [safe=juce::Component::SafePointer<SceneRackPanel>(this),i,keys=std::move(keys),epoch=inventoryEpoch_](int choice) {

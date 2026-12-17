@@ -3,6 +3,7 @@ explicitly authenticated, and dedicated to this test. Only write to OUTPUT.
 Usage: take_panel_xvfb_smoke.py FIXTURE OUTPUT [--disk-limit]
 """
 import ctypes as c
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -26,7 +27,10 @@ def verify_receipts():
     root = Path(tempfile.mkdtemp(dir=output, prefix="receipts-"))
     subprocess.run([str(exe), str(root), "--receipts"], check=True, timeout=20)
     # Neither the invalid second take nor either abandoned start may publish.
-    folders = sorted(root.iterdir(), key=lambda p: int(p.name.rsplit("-", 1)[1]))
+    extra = root / "opt-in"
+    assert extra.is_dir()
+    folders = sorted((p for p in root.iterdir() if p != extra),
+                     key=lambda p: int(p.name.rsplit("-", 1)[1]))
     assert len(folders) == 3 and all(p.name.startswith("Take-") for p in folders)
     assert [int(p.name.rsplit("-", 1)[1]) for p in folders] == [1, 3, 4]
     hi, lo = 8388607, -8388608
@@ -146,12 +150,14 @@ with log_path.open("w", encoding="utf-8") as log:
         x.XSetInputFocus(dpy, int(wid, 16), 1, 0)
         sync()
         state("ready=0", "record=0", "tracks=1000")
+        state("checkpoint=0:0")
+        click(491, 83)  # missing lease cannot opt in
         click(50, 250)  # disabled record button
         assert not list(takes.iterdir())
         pic("00-disabled" if not disk_limit else "disk-disabled")
 
         click(248, 42)
-        state("ready=1", "record=1", "monitor=0.000", "stream=0.000")
+        state("ready=1", "record=1", "checkpoint=1:0", "monitor=0.000", "stream=0.000")
         click(123, 120)
         click(705, 120)
         click(123, 168)
@@ -181,27 +187,53 @@ with log_path.open("w", encoding="utf-8") as log:
             click(50, 250)
             row = state("phase=0", "分轨已保存", "monitor=0.250", "stream=0.625")
             verify(row, takes / "take-1")
+            assert not (takes / "take-1/take.checkpoint").exists()
             pic("02-saved")
 
+            click(491, 83)
+            state("checkpoint=1:1")
             click(50, 250)
-            state("phase=2", "录音中")
+            state("phase=2", "录音中", "checkpoint=0:0")
+            time.sleep(1.10)
+            click(50, 250)
+            row = state("phase=0", "分轨已保存", "checkpoint=1:0")
+            opted = takes / "take-2"
+            verify(row, opted)
+            first, end = map(int, re.search(r"range=(\d+):(\d+)", row).groups())
+            record = (opted / "take.checkpoint").read_text(encoding="ascii").splitlines()
+            assert record[2:5] == ["rate 48000", f"first {first}", f"frames {end-first}"]
+            assert first >= 1 << 35 and end-first >= 48000
+            for line in record[5:-1]:
+                _, name, channels, extent, digest = line.split()
+                pcm = (opted / name).read_bytes()[44:44 + int(extent)]
+                assert len(pcm) == (end-first)*int(channels)*3 and hashlib.sha256(pcm).hexdigest() == digest
+            assert record[-1] == "seal " + hashlib.sha256(
+                ("\n".join(record[:-1]) + "\n").encode("ascii")).hexdigest()
+            assert not (opted / "take.checkpoint.pending").exists()
+
+            click(491, 83)
+            state("checkpoint=1:1")
+            click(50, 250)
+            state("phase=2", "录音中", "checkpoint=0:0")
             click(351, 42)
             state("ready=0", "record=0", "phase=0", "录音掉帧 · 未保存",
-                  "monitor=0.000", "stream=0.000")
-            assert sorted(p.name for p in takes.iterdir()) == ["take-1"]
+                  "checkpoint=0:0", "monitor=0.000", "stream=0.000")
+            assert sorted(p.name for p in takes.iterdir()) == ["take-1", "take-2"]
             pic("03-drop")
 
             click(248, 42)
-            state("ready=1", "record=1", "monitor=0.000", "stream=0.000")
+            state("ready=1", "record=1", "checkpoint=1:0", "monitor=0.000", "stream=0.000")
             click(123, 168)
             state("stream=0.625")
             click(460, 42)
             click(50, 250)
             state("写入队列满 · 未保存", "phase=0", "frames=0", "stream=0.625")
-            assert sorted(p.name for p in takes.iterdir()) == ["take-1"]
+            assert sorted(p.name for p in takes.iterdir()) == ["take-1", "take-2"]
             pic("04-queue-full")
             print("PASS JUCE native: mouse/keyboard track selection, start/stop, ear isolation, "
                   "exact PCM24, frame-drop gate, queue failure and explicit re-arm")
+            print("PASS JUCE native: explicit one-take checkpoint opt-in, sealed source stamp and PCM SHA-256, "
+                  "default off after start and after disconnect")
     finally:
         if dpy:
             x.XCloseDisplay(dpy)

@@ -13,13 +13,14 @@ namespace desktop {
 
 // Message-thread owner of one session bank. SceneRackPanel never does disk
 // I/O or receives writable transport state. No plug-in scan/load or audio
-// path is wired here. Explicit directory selection is the only file entry.
+// path is wired here. The catalog entry requires a separate trusted scanner
+// owner. This panel stages and approves scene configuration only.
 class SceneWorkspace final : public juce::Component {
 public:
     explicit SceneWorkspace(rackScene::TransportBinding binding)
         :assembly_(binding),panel_(assembly_.forOwnedPanel()) {
         addAndMakeVisible(panel_);
-        for (auto* c:{&backup_,&open_,&restore_,&cancel_}) {
+        for (auto* c:{&backup_,&open_,&restore_,&cancel_,&reviewPlugin_}) {
             addAndMakeVisible(*c);
             c->setColour(juce::TextButton::buttonColourId,well_);
             c->setColour(juce::TextButton::textColourOffId,paper_);
@@ -32,6 +33,9 @@ public:
         open_.setTooltip(t("选择 VoxGleam 备份目录；不会立即恢复"));
         restore_.setTooltip(t("替换工作配置和本会话场景库，不启动声音"));
         cancel_.setTooltip(t("取消本次操作"));
+        reviewPlugin_.setComponentID("rackscene.review-plugin");
+        reviewPlugin_.setTooltip(t("仅审批已核验身份的场景配置，不会加载插件"));
+        reviewPlugin_.onClick=[this]{ reviewPlugin(); };
         backup_.onClick=[this]{ choose(Operation::backup); };
         open_.onClick=[this]{ choose(Operation::read); };
         restore_.onClick=[this]{ commit(); };
@@ -47,6 +51,7 @@ public:
         front_=false;
         ++generation_;
         chooser_.reset();
+        closePluginReview();
         worker_.request_stop();
         // The file worker is not a device callback and never waits for UI.
         // Final teardown joins it so no JUCE delivery survives app shutdown.
@@ -119,6 +124,10 @@ public:
             restore_.setBounds(bar.removeFromRight(83));
             bar.removeFromRight(4);
         }
+        if (reviewPlugin_.isVisible()) {
+            reviewPlugin_.setBounds(bar.removeFromRight(96));
+            bar.removeFromRight(4);
+        }
         if (cancel_.isVisible()) {
             cancel_.setBounds(bar.removeFromRight(48));
             bar.removeFromRight(4);
@@ -140,16 +149,23 @@ private:
     static juce::String t(const char* src) { return juce::String::fromUTF8(src); }
 
     void refresh() {
-        const auto allow=front_ && !assembly_.locked() && !chooser_ && !inFlight_;
+        const auto allow=front_ && !assembly_.locked() && !chooser_ && !inFlight_ && !reviewingPlugin_;
+        const auto catalog=assembly_.catalog();
+        const auto canReview=front_ && std::any_of(catalog.begin(),catalog.end(),[&](const auto& row) {
+            return assembly_.reviewableForConfiguration(row.candidate.key);
+        });
         panel_.setEnabled(allow && !staged_);
+        reviewPlugin_.setEnabled(allow && !staged_);
         backup_.setEnabled(allow && !staged_);
         open_.setEnabled(allow && !staged_);
         const auto canShowRestore=front_ && staged_.has_value();
         const auto canShowCancel=front_ && (staged_ || chooser_ || (inFlight_ && *inFlight_==generation_));
         restore_.setEnabled(canShowRestore && allow);
-        if (restore_.isVisible()!=canShowRestore || cancel_.isVisible()!=canShowCancel) {
+        if (restore_.isVisible()!=canShowRestore || cancel_.isVisible()!=canShowCancel ||
+            reviewPlugin_.isVisible()!=canReview) {
             restore_.setVisible(canShowRestore);
             cancel_.setVisible(canShowCancel);
+            reviewPlugin_.setVisible(canReview);
             resized();
         }
         note_.setText(assembly_.locked()?t("录音／推流未确认停止，已锁定"):status_,juce::dontSendNotification);
@@ -160,12 +176,13 @@ private:
         panel_.invalidateInteraction();
         chooser_.reset();
         staged_.reset();
+        closePluginReview();
         worker_.request_stop();
         fullNote_.clear();
         status_=std::move(reason);
     }
     void invalidateStaged(const juce::String& reason) {
-        if (chooser_ || staged_ || (inFlight_ && *inFlight_==generation_)) abandon(reason);
+        if (reviewingPlugin_ || chooser_ || staged_ || (inFlight_ && *inFlight_==generation_)) abandon(reason);
     }
     void reactTransport() {
         if (assembly_.locked()) invalidateStaged(t("运输状态变动 · 已完成的备份保留"));
@@ -175,13 +192,81 @@ private:
     void updateCatalog() {
         std::vector<SceneRackPanel::Known> rows;
         for (const auto& row:assembly_.catalog())
-            rows.push_back({row.candidate,t(row.label.c_str())});
+            rows.push_back({row.forConfiguration(),t(row.label.c_str())});
         panel_.setInventory(std::move(rows));
         refresh();
     }
 
+    template<std::size_t N>
+    static juce::String hex(const std::array<std::uint8_t,N>& bytes) {
+        juce::String out;
+        for (auto byte:bytes) out+=juce::String::toHexString(static_cast<int>(byte)).paddedLeft('0',2);
+        return out;
+    }
+    void closePluginReview() {
+        reviewingPlugin_=false;
+        assembly_.cancelConfigurationReview();
+        if (auto* dialog=reviewDialog_.getComponent()) {
+            reviewDialog_=nullptr;
+            dialog->exitModalState(0);
+        }
+    }
+    void reviewPlugin() {
+        if (!front_ || assembly_.locked() || chooser_ || inFlight_ || staged_ || reviewingPlugin_) return;
+        std::vector<rackScene::PluginKey> keys;
+        juce::PopupMenu menu;
+        for (const auto& row:assembly_.catalog()) {
+            const auto& key=row.candidate.key;
+            if (!assembly_.reviewableForConfiguration(key)) continue;
+            keys.push_back(key);
+            menu.addItem(static_cast<int>(keys.size()),t(row.label.c_str())+"  #"+juce::String(int(keys.size()))+
+                         "  "+hex(key.uid).substring(0,8)+"/"+hex(key.sha256).substring(0,8));
+        }
+        if (keys.empty()) return;
+        const auto view=++generation_;
+        reviewingPlugin_=true;
+        panel_.invalidateInteraction();
+        refresh();
+        menu.showMenuAsync(juce::PopupMenu::Options{}.withTargetComponent(reviewPlugin_),
+            [weak=SafePointer<SceneWorkspace>(this),view,keys=std::move(keys)](int choice) {
+                if (!weak || !weak->reviewingPlugin_ || weak->generation_!=view) return;
+                if (choice<=0 || static_cast<std::size_t>(choice)>keys.size()) {
+                    weak->closePluginReview();
+                    weak->refresh();
+                    return;
+                }
+                weak->confirmPlugin(view,keys[static_cast<std::size_t>(choice-1)]);
+            });
+    }
+    void confirmPlugin(std::uint64_t view,const rackScene::PluginKey& key) {
+        const auto reviewed=front_?assembly_.beginConfigurationReview(key):std::nullopt;
+        if (!reviewed) {
+            closePluginReview();
+            refresh();
+            return;
+        }
+        const auto details=t("仅本会话允许把此精确版本放入场景。不启动声音或授予加载权限。")+
+            "\n\nUID: "+hex(key.uid)+"\nSHA-256: "+hex(key.sha256);
+        auto dialog=std::make_unique<juce::AlertWindow>(t("允许此版本用于场景配置？"),details,
+            juce::MessageBoxIconType::QuestionIcon,this);
+        dialog->setDescription(details);
+        dialog->addButton(t("取消"),0,juce::KeyPress(juce::KeyPress::escapeKey),
+                          juce::KeyPress(juce::KeyPress::returnKey));
+        dialog->addButton(t("允许配置"),1);
+        reviewDialog_=dialog.get();
+        dialog.release()->enterModalState(true,juce::ModalCallbackFunction::create(
+            [weak=SafePointer<SceneWorkspace>(this),view,review=*reviewed](int answer) {
+                if (!weak || !weak->reviewingPlugin_ || weak->generation_!=view) return;
+                weak->reviewDialog_=nullptr;
+                weak->reviewingPlugin_=false;
+                const bool applied=weak->assembly_.finishConfigurationReview(review,answer==1 && weak->front_);
+                weak->fullNote_.clear();
+                weak->status_=applied?t("已允许场景配置 · 未加载插件"):t("未批准配置");
+                weak->updateCatalog();
+            }),true);
+    }
     void choose(Operation operation) {
-        if (!front_ || assembly_.locked() || chooser_ || inFlight_ || staged_) return;
+        if (!front_ || assembly_.locked() || chooser_ || inFlight_ || staged_ || reviewingPlugin_) return;
         const auto ticket=++generation_;
         panel_.invalidateInteraction();
         fullNote_.clear();
@@ -306,7 +391,8 @@ private:
 
     rackScene::Assembly assembly_;
     SceneRackPanel panel_;
-    juce::TextButton backup_{t("备份到…")},open_{t("打开备份…")},restore_{t("确认恢复")},cancel_{t("取消")};
+    juce::TextButton backup_{t("备份到…")},open_{t("打开备份…")},restore_{t("确认恢复")},cancel_{t("取消")},
+        reviewPlugin_{t("批准插件…")};
     juce::Label note_;
     juce::String status_,fullNote_;
     std::unique_ptr<juce::FileChooser> chooser_;
@@ -314,7 +400,8 @@ private:
     std::optional<std::uint64_t> inFlight_;
     Operation operation_{Operation::read};
     std::uint64_t generation_{};
-    bool front_{};
+    bool front_{},reviewingPlugin_{};
+    SafePointer<juce::AlertWindow> reviewDialog_;
     std::jthread worker_;
     inline static const auto dark_=juce::Colour::fromRGB(15,25,28),well_=juce::Colour::fromRGB(11,22,25),
         paper_=juce::Colour::fromRGB(225,236,231),muted_=juce::Colour::fromRGB(156,175,174);

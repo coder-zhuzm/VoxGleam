@@ -123,7 +123,9 @@ private:
                 v.seen.local.folderChosen?(v.synthetic?text("合成目录"):text("目录已选择")):juce::String{}};
     }
     void selectFolder() override { if(controller_.folder(shown_)) sync(); }
-    void record(takeRecording::Tracks tracks) override {if(controller_.record(shown_,tracks)) sync();}
+    void record(takeRecording::Tracks tracks,voxgleam::rack::Id checkpointEpoch) override {
+        if(!checkpointEpoch && controller_.record(shown_,tracks)) sync();
+    }
     void stopRecording() override {if(controller_.stop(shown_)) sync();}
     void updateBuses(takeRouting::DualControls c) override {if(controller_.mix(shown_,c)) sync();}
 

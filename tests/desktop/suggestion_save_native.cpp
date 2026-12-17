@@ -1,5 +1,6 @@
 // Synthetic native JUCE panel + in-app file chooser. No devices, microphone,
-// model, subprocess launch from the app, real source audio or clipboard.
+// model, subprocess launch from the app or real source audio. Clipboard
+// tests must run only in a disposable isolated display/session.
 #include "apps/desktop/suggestion_panel.hpp"
 
 #include <iostream>
@@ -19,8 +20,9 @@ T* descend(Component& root,Match match) {
 
 class Fixture final : public Component,private Timer {
 public:
-    explicit Fixture(File root) : root_(std::move(root)),panel_(target_) {
+    explicit Fixture(File root,bool clipboard) : root_(std::move(root)),testClipboard_(clipboard),panel_(target_) {
         addAndMakeVisible(panel_);
+        if (testClipboard_) SystemClipboard::copyTextToClipboard("synthetic-unchanged");
         panel_.bindReviewGuards([this] { return owner_; },[this] { return source_; });
         setSize(520,440);
         startTimer(70);
@@ -65,14 +67,15 @@ private:
         auto* save=action("suggest.save");
         auto* undo=action("suggest.undo");
         auto* open=action("suggest.open");
+        auto* copy=action("suggest.copy-draft");
         auto* input=dynamic_cast<TextEditor*>(panel_.findChildWithID("suggest.input"));
-        if (!validate || !apply || !save || !undo || !open || !input)
+        if (!validate || !apply || !save || !undo || !open || !copy || !input)
             return done(false,"missing panel controls");
         switch (step_) {
             case 0:
                 if (!panel_.isShowing()) return;
                 panel_.refreshActions();
-                if (save->isEnabled()) return done(false,"blank state must not save");
+                if (save->isEnabled() || copy->isEnabled()) return done(false,"blank state must not save or copy");
                 input->setText(R"({"schemaVersion":1,"params":{"hpfHz":75,"eq[0].db":-1.25}})");
                 step_=100; break;
             case 100:
@@ -114,11 +117,38 @@ private:
                 validate->triggerClick(); ++step_; break;
             case 2:
                 if (!apply->isEnabled()) return;
-                if (save->isEnabled()) return done(false,"unaccepted preview cannot be saved");
+                if (save->isEnabled() || copy->isEnabled() || (testClipboard_ &&
+                    SystemClipboard::getTextFromClipboard()!="synthetic-unchanged"))
+                    return done(false,"unaccepted preview must not save or copy");
                 apply->triggerClick(); ++step_; break;
             case 3:
                 if (!save->isEnabled()) return;
-                static_cast<Component*>(save)->keyPressed(KeyPress(KeyPress::spaceKey)); ++step_; break;
+                if (!copy->isEnabled()) return done(false,"accepted draft must permit copy");
+                if (!testClipboard_) {
+                    static_cast<Component*>(save)->keyPressed(KeyPress(KeyPress::spaceKey)); ++step_; break;
+                }
+                if (SystemClipboard::getTextFromClipboard()!="synthetic-unchanged")
+                    return done(false,"apply must not copy automatically");
+                static_cast<Component*>(copy)->keyPressed(KeyPress(KeyPress::spaceKey)); step_=108; break;
+            case 108: {
+                if (!status("已复制草稿数值 · 未发送")) return;
+                const auto copied=SystemClipboard::getTextFromClipboard();
+                if (!copied.contains(R"("kind":"offline-draft-context")") ||
+                    !copied.contains(R"("hpfHz": 75.000000)") || copied.contains("outputDb") ||
+                    target_.revision!=2 || target_.params.hpfHz!=75 || root_.getNumberOfChildFiles(File::findFiles)!=0)
+                    return done(false,"copy did not produce a read-only context");
+                copied_=copied;
+                input->setText(copied); step_=109; break;
+            }
+            case 109:
+                if (!validate->isEnabled()) return;
+                validate->triggerClick(); step_=110; break;
+            case 110:
+                if (!status("不允许")) return;
+                if (apply->isEnabled() || target_.revision!=2 || target_.params.hpfHz!=75)
+                    return done(false,"clipboard context accepted as an applicable suggestion");
+                input->setText(R"({"schemaVersion":1,"params":{"hpfHz":75,"eq[0].db":-1.25}})");
+                static_cast<Component*>(save)->keyPressed(KeyPress(KeyPress::spaceKey)); step_=4; break;
             case 4:
                 if (modalButton(false)) ++step_;
                 break;
@@ -138,6 +168,11 @@ private:
                 grabCapture();
                 if (!root_.getChildFile("old.json").replaceWithText(
                         R"({"schemaVersion":0,"params":{"hpfHz":88}})")) return done(false,"no synthetic old file");
+                if (!root_.getChildFile("range.json").replaceWithText(
+                        "{\n\"schemaVersion\":1,\n\"params\":{\n\"eq[0].db\":-4.5}}") ||
+                    !root_.getChildFile("forbidden.json").replaceWithText(
+                        "{\n\"schemaVersion\":1,\n\"params\":{\n\"private-name\":6}}"))
+                    return done(false,"no synthetic file rejection fixtures");
                 undo->triggerClick(); ++step_; break;
             }
             case 8:
@@ -159,7 +194,8 @@ private:
             case 12:
                 if (!status("已打开")) return;
                 if (target_.params.hpfHz!=0 || target_.revision!=beforeOpen_ || input->getText()!=approved_ ||
-                    !apply->isEnabled()) return done(false,"file open must only stage exact draft bytes");
+                    !apply->isEnabled() || !panel_.hasUnappliedPreview())
+                    return done(false,"file open must only stage exact draft bytes");
                 grabCapture("open-review-synthetic.png");
                 open->triggerClick(); ++step_; break;
             case 13:
@@ -169,7 +205,28 @@ private:
                 if (!status("未打开")) return;
                 if (apply->isEnabled() || target_.revision!=beforeOpen_ || input->getText()!=approved_)
                     return done(false,"old file must disarm earlier review without changing the draft/text");
+                open->triggerClick(); step_=114; break;
+            case 114:
+                if (modalButton(true,"range.json")) ++step_;
+                break;
+            case 115: {
+                if (!status("行 · eq[0].db")) return;
+                if (!status("第 4 行") || !status("-3 至 3") || !status("未打开") || status("-4.5") ||
+                    status("range.json") || apply->isEnabled() || panel_.hasUnappliedPreview() ||
+                    input->getText()!=approved_ ||
+                    target_.revision!=beforeOpen_)
+                    return done(false,"file range hint leaked raw input or changed the draft");
                 open->triggerClick(); ++step_; break;
+            }
+            case 116:
+                if (modalButton(true,"forbidden.json")) ++step_;
+                break;
+            case 117:
+                if (!status("不允许")) return;
+                if (!status("第 4 行") || !status("未打开") || status("private-name") || status("forbidden.json") ||
+                    apply->isEnabled() || input->getText()!=approved_ || target_.revision!=beforeOpen_)
+                    return done(false,"forbidden file key leaked or left an Apply armed");
+                open->triggerClick(); step_=15; break;
             case 15:
                 if (!Component::getCurrentlyModalComponent()) return;
                 if (!advanced_) {
@@ -201,20 +258,24 @@ private:
                 break;
             case 21:
                 if (!status("未保存")) return;
-                if (root_.getChildFile("stale.json").exists() || save->isEnabled() || target_.params.hpfHz!=75)
-                    return done(false,"late source revision should prevent write, not change draft");
+                if (root_.getChildFile("stale.json").exists() || save->isEnabled() || copy->isEnabled() ||
+                    target_.params.hpfHz!=75 || (testClipboard_ && SystemClipboard::getTextFromClipboard()!=copied_))
+                    return done(false,"late source revision should prevent write/copy, not change draft");
                 undo->triggerClick(); ++step_; break;
             case 22:
                 if (target_.params.hpfHz!=0) return;
-                if (save->isEnabled() || root_.getChildFile("approved.json").loadFileAsString()!=approved_)
-                    return done(false,"undo rewrote previous explicitly saved file");
-                return done(true,"real JUCE save-open round trip; cancel, old/stale refusal, explicit Apply and undo");
+                if (save->isEnabled() || copy->isEnabled() || root_.getChildFile("approved.json").loadFileAsString()!=approved_)
+                    return done(false,"undo rewrote previous explicitly saved file or allowed stale copy");
+                return done(true,testClipboard_ ?
+                    "real JUCE clipboard handoff, validation guidance/save-open; cancel, stale refusal, Apply/undo" :
+                    "real JUCE validation guidance/save-open; cancel, stale refusal, Apply/undo (clipboard skipped)");
         }
     }
     File root_;
+    const bool testClipboard_;
     rv::Target target_{{},rv::Transport::stopped,rv::Transport::stopped,1};
     desktop::SuggestionPanel panel_;
-    String approved_,oldText_;
+    String approved_,oldText_,copied_;
     std::uint64_t beforeOpen_{};
     bool source_{true},owner_{true},advanced_{};
     int step_{},ticks_{};
@@ -222,9 +283,9 @@ private:
 
 class FixtureWindow final : public DocumentWindow {
 public:
-    explicit FixtureWindow(const File& root) : DocumentWindow("D7 synthetic draft copy",Colours::black,closeButton) {
+    explicit FixtureWindow(const File& root,bool clipboard) : DocumentWindow("D7 synthetic draft copy",Colours::black,closeButton) {
         setUsingNativeTitleBar(false);
-        setContentOwned(new Fixture(root),true);
+        setContentOwned(new Fixture(root,clipboard),true);
         centreWithSize(520,462);
         setVisible(true);
     }
@@ -237,8 +298,11 @@ public:
     const String getApplicationVersion() override { return "1"; }
     void initialise(const String&) override {
         const auto args=getCommandLineParameterArray();
-        if (args.size()!=1 || !File(args[0]).isDirectory()) { setApplicationReturnValue(2); quit(); return; }
-        window_=std::make_unique<FixtureWindow>(File(args[0]));
+        const bool clipboard=args.size()==2 && args[1]=="--isolated-clipboard";
+        if ((!clipboard && args.size()!=1) || !File(args[0]).isDirectory()) {
+            setApplicationReturnValue(2); quit(); return;
+        }
+        window_=std::make_unique<FixtureWindow>(File(args[0]),clipboard);
     }
     void shutdown() override { window_.reset(); }
 private:

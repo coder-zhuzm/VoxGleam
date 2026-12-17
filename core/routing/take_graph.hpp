@@ -4,6 +4,7 @@
 #include "core/routing/dual_bus.hpp"
 #include <atomic>
 #include <memory>
+#include <optional>
 
 namespace voxgleam::routing {
 
@@ -106,13 +107,13 @@ public:
         return phase_.load(std::memory_order_acquire);
     }
     [[nodiscard]] StartAck requestTake(rack::Id id,const std::filesystem::path& dest,
-                                      recording::Tracks tracks) noexcept {
+                                      recording::Tracks tracks,bool interruptedRecovery=false) noexcept {
         using recording::TakeStatus;
         if (!canSubmit(id)) return {TakeStart::notReady,TakeStatus::badConfig};
         if (phase() != TakePhase::idle) return {TakeStart::busy,TakeStatus::capturing};
         try {
             auto take = std::make_unique<recording::StemTake>(dest,
-                        recording::TakeConfig{rate_,0,tracks});
+                        recording::TakeConfig{rate_,std::nullopt,tracks,interruptedRecovery});
             if (take->status() != TakeStatus::capturing)
                 return {TakeStart::writerRejected,take->status()};
             if (!canSubmit(id)) return {TakeStart::notReady,TakeStatus::cancelled};
@@ -145,7 +146,7 @@ public:
             writer_->drain();
             return {};
         }
-        CompletedTake done{p, p == TakePhase::ended ? writer_->finish(end_-first_)
+        CompletedTake done{p, p == TakePhase::ended ? writer_->finish(end_)
                                                      : writer_->cancel()};
         if (done.writer.status == recording::TakeStatus::published) {
             done.firstFrame = first_;
@@ -240,7 +241,7 @@ private:
             first_ = b.firstFrame;
             recorded_ = true;
         }
-        if (!writer_->push({b.firstFrame-first_,b.frames,b.taps.raw,b.alignedDry,
+        if (!writer_->push({b.firstFrame,b.frames,b.taps.raw,b.alignedDry,
                             {b.taps.wetLeft,b.taps.wetRight},b.preMonitorMix}))
             setPhase(TakePhase::writerFault); // worker closes and deletes partial output
     }

@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import errno
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,8 @@ from time import monotonic
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "scripts/recording/recover_take.py"
@@ -61,7 +64,8 @@ class Recovery(unittest.TestCase):
         (self.stage / FILE).write_bytes(value + f"seal {sha(value)}\n".encode("ascii"))
 
     def invoke(self, mode="inspect", *args, error=None):
-        command = [sys.executable, "-B", str(CLI), mode, "--stage", str(self.stage), *args]
+        target = ["--output", str(self.output)] if mode == "verify" else ["--stage", str(self.stage)]
+        command = [sys.executable, "-B", str(CLI), mode, *target, *args]
         p = subprocess.run(command, cwd=self.root, capture_output=True, encoding="utf-8", timeout=20)
         self.assertEqual(p.returncode, 1 if error else 0, p.stderr or p.stdout)
         self.assertFalse(p.stdout if error else p.stderr)
@@ -89,6 +93,110 @@ class Recovery(unittest.TestCase):
         self.assertEqual(saved["status"], "recovered_partial_copy")
         self.assertIs(saved["completeTake"], False)
         self.assertEqual({p.name for p in self.output.iterdir()}, set(self.records) | {"RECOVERED-PARTIAL.json"})
+        checked = self.invoke("verify")
+        self.assertEqual(checked, {"schema": 1, "status": "verified_partial_copy", "completeTake": False,
+                                   "rate": self.rate, "firstFrame": self.first, "bits": 24,
+                                   "checkpointFrames": self.frames, "stems": list(self.records)})
+
+    @staticmethod
+    def recovery_module():
+        spec = importlib.util.spec_from_file_location("recover_take", CLI)
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        return tool
+
+    def test_readback_catches_damage_after_writing_and_withholds_marker(self):
+        tool = self.recovery_module()
+        original = self.contents()
+        review = self.invoke()["reviewSHA256"]
+        inspect = tool.inspect
+
+        def damage_written_pcm(stage):
+            result = inspect(stage)
+            if self.output.exists():  # second source check; the WAVs are closed
+                raw = self.output / "raw.wav"
+                data = bytearray(raw.read_bytes())
+                data[44] ^= 1
+                raw.write_bytes(data)
+            return result
+
+        args = SimpleNamespace(stage=self.stage, output=self.output, writer_stopped=True,
+                               confirm_review_sha256=review)
+        with patch.object(tool, "inspect", side_effect=damage_written_pcm):
+            with self.assertRaisesRegex(tool.Refused, "recovered_copy_readback_failed"):
+                tool.recover(args)
+        self.assertEqual(self.contents(), original)
+        self.assertFalse((self.output / "RECOVERED-PARTIAL.json").exists())
+        self.invoke("verify", error="missing_recovery_marker")
+
+    def test_source_resuming_during_readback_withholds_marker(self):
+        tool = self.recovery_module()
+        verify = tool.verify_copy
+
+        def append_tail(*args, **kwargs):
+            result = verify(*args, **kwargs)
+            with (self.stage / "dry.wav").open("ab") as out:
+                out.write(b"late tail")
+            return result
+
+        args = SimpleNamespace(stage=self.stage, output=self.output, writer_stopped=True,
+                               confirm_review_sha256=self.invoke()["reviewSHA256"])
+        with patch.object(tool, "verify_copy", side_effect=append_tail):
+            with self.assertRaisesRegex(tool.Refused, "source_changed_during_copy"):
+                tool.recover(args)
+        self.assertFalse((self.output / "RECOVERED-PARTIAL.json").exists())
+
+    def test_verify_moved_subset_without_stage_and_reject_corruption(self):
+        self.rate = 48000
+        self.records = {"raw.wav": self.records["raw.wav"]}
+        for name in ("dry.wav", "wet.wav", "mix.wav"):
+            (self.stage / name).unlink()
+        self.official()
+        (self.stage / "raw.wav").write_bytes(header(self.rate, 1, 0) + self.payload["raw.wav"])
+        self.recover(self.invoke()["reviewSHA256"])
+        self.stage.rename(self.root / "offline")
+        self.output = self.output.rename(self.root / "复核 moved")
+        self.check_output()
+        path = self.output / "raw.wav"
+        good = path.read_bytes()
+        for broken, reason in (
+                (header(self.rate, 1, 0) + good[44:], "expected_final_pcm24_header"),
+                (good[:-1] + b"x", "invalid_riff_padding"),
+                (good + b"x", "finalized_extent_mismatch"),
+                (good[:44] + b"x" + good[45:], "prefix_digest_mismatch")):
+            path.write_bytes(broken)
+            self.invoke("verify", error=reason)
+            self.assertEqual(path.read_bytes(), broken)
+        path.write_bytes(good)
+        (self.output / "extra.txt").write_bytes(b"unchanged")
+        self.invoke("verify", error="unexpected_or_missing_copy_entries")
+
+    def test_verify_requires_original_marker_shape_and_exact_stems(self):
+        self.recover(self.invoke()["reviewSHA256"])
+        marker = self.output / "RECOVERED-PARTIAL.json"
+        good = marker.read_bytes()
+        for broken in (b"{", good.replace(b'"schema": 1', b'"schema": 1, "schema": 1'),
+                       good.replace(b'"completeTake": false', b'"completeTake": true'),
+                       good.replace(b'"channels": 1', b'"channels": true'),
+                       good.replace(b'"firstFrame": 739', b'"firstFrame": 738'),
+                       good.replace(b'"raw.wav"', b'"../unlisted.wav"')):
+            marker.write_bytes(broken)
+            self.invoke("verify", error="invalid_recovery_marker")
+            self.assertEqual(marker.read_bytes(), broken)
+        marker.write_bytes(good)
+        (self.output / "mix.wav").unlink()
+        self.invoke("verify", error="unexpected_or_missing_copy_entries")
+
+    @unittest.skipUnless(os.name == "posix", "requires symlink permission")
+    def test_verify_refuses_linked_outputs(self):
+        self.recover(self.invoke()["reviewSHA256"])
+        path = self.output / "raw.wav"
+        saved = path.rename(self.root / "elsewhere")
+        path.symlink_to(saved)
+        self.invoke("verify", error="linked_entry")
+        path.unlink()
+        os.link(saved, path)
+        self.invoke("verify", error="unexpected_entry_type")
 
     def test_explicit_copy_ignores_unverified_tails_and_pending_record(self):
         (self.stage / "take.checkpoint.pending").write_bytes(b"unsealed-torn-write")

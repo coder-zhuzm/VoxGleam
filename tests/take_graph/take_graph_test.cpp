@@ -1,5 +1,6 @@
 #include "core/routing/take_graph.hpp"
 #include <cstdio>
+#include <iterator>
 #include <random>
 #include <stdexcept>
 #include <thread>
@@ -106,8 +107,43 @@ void interleavedWorkflow(const fs::path& folder) {
     verifyFile(folder/"raw.wav",0,f.raw,3); verifyFile(folder/"dry.wav",0,f.dry,3);
     verifyFile(folder/"wet.wav",0,f.wetL,3); verifyFile(folder/"wet.wav",1,f.wetR,3);
     verifyFile(folder/"mix.wav",0,f.mixL,3); verifyFile(folder/"mix.wav",1,f.mixR,3);
+    require(!fs::exists(folder/rec::recovery::checkpointName),"default unexpectedly opted into checkpoints");
     require(run(5,both).usable() && g.phase()==TakePhase::idle && !g.service(),
             "stop/publish cannot open another take implicitly");
+}
+
+void checkpointWorkflow(const fs::path& folder) {
+    TakeGraph g;
+    Fixture f;
+    fs::create_directory(folder);
+    const auto dest=folder/"take";
+    require(g.connectQuiescent(live),"arm checkpoint workflow");
+    require(g.requestTake(live.epoch,dest,every,true).result==TakeStart::requested,"explicit recovery");
+    auto it=fs::directory_iterator(folder);
+    require(it!=fs::directory_iterator{} &&
+            it->path().filename().string().starts_with(".voxgleam-take-"),"isolated checkpoint stage");
+    const auto stage=it->path();
+    ++it;
+    require(it==fs::directory_iterator{} && !fs::exists(stage/rec::recovery::checkpointName),
+            "fresh stage is not eligible before a checkpoint");
+    unsigned blocks=0;
+    auto run=[&] {
+        require(g.render(live.epoch,f.at(base+blocks*256),f.out(),both).usable(),"stamp checkpoint");
+        ++blocks;
+    };
+    while(blocks<187) {run(); require(!g.service(),"no terminal receipt while recording");}
+    const auto path=stage/rec::recovery::checkpointName;
+    require(!fs::exists(path),"early checkpoint");
+    run(); require(!g.service(),"checkpoint is not completion");
+    std::ifstream manifest(path,std::ios::binary);
+    const std::string data{std::istreambuf_iterator<char>(manifest),{}};
+    manifest.close();
+    require(data.find("\nfirst "+std::to_string(base)+"\nframes 48128\n")!=std::string::npos &&
+            !fs::exists(dest),"verified high device frame origin, unpublished stage");
+    require(g.revoke(live.epoch) && g.closedAndDrained(live.epoch),"opted-in disconnection");
+    const auto ended=g.service();
+    require(ended && ended->writer.status==rec::TakeStatus::cancelled && fs::is_empty(folder),
+            "an orderly fault does not make incomplete output recoverable");
 }
 void routeFaults(const fs::path& folder) {
     Fixture f;
@@ -221,6 +257,7 @@ int main() try {
     workerFailure(root.path/"worker-error");
     require(fs::is_empty(root.path),"any failed take left pending or published files");
     interleavedWorkflow(root.path/"graph");
+    checkpointWorkflow(root.path/"checkpoint");
     twoThreads(root.path/"threaded");
     std::puts("PASS common-clock callback -> two buses + four PCM24 taps: explicit start/stop, "
               "precise epoch/frame bounds, silent drop, queue/writer/close failure, live routes isolated");

@@ -195,3 +195,21 @@ if(WIN32 AND VOXGLEAM_VALIDATE_DEVICE_CANDIDATES)
     target_compile_options(vg_win_backing_pane_compile PRIVATE /utf-8)
   endif()
 endif()
+
+# Linux-only synthetic message-loop regression; not a shipping app target.
+option(VOXGLEAM_BUILD_DRAFT_COMPARISON_FIXTURE "Build offline draft guard fixture (Linux only)" OFF)
+if(VOXGLEAM_BUILD_DRAFT_COMPARISON_FIXTURE)
+  if(NOT BUILD_TESTING OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "The draft comparison fixture requires Linux and BUILD_TESTING")
+  endif()
+  add_executable(vg_draft_comparison_guard "${PROJECT_SOURCE_DIR}/tests/desktop/draft_comparison_guard_fixture.cpp")
+  target_include_directories(vg_draft_comparison_guard PRIVATE
+    "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+  target_compile_features(vg_draft_comparison_guard PRIVATE cxx_std_20)
+  target_compile_definitions(vg_draft_comparison_guard PRIVATE
+    JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_JACK=0
+    JUCE_ASIO=0 JUCE_DIRECTSOUND=0 JUCE_USE_MP3AUDIOFORMAT=0 JUCE_USE_OGGVORBIS=0
+    JUCE_USE_FLAC=0 VOXGLEAM_DESKTOP_SMOKE=0)
+  target_link_libraries(vg_draft_comparison_guard PRIVATE
+    juce::juce_gui_basics juce::juce_audio_formats ${CMAKE_DL_LIBS})
+endif()

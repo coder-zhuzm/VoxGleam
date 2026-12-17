@@ -9,7 +9,8 @@ import subprocess
 import sys
 import time
 
-exe, output = (Path(x).resolve() for x in sys.argv[1:])
+exe, output = (Path(x).resolve() for x in sys.argv[1:3])
+labels = sys.argv[3:] == ["--labels"]
 assert re.fullmatch(r"127\.0\.0\.1:\d{2,4}", os.environ.get("DISPLAY", ""))
 assert Path(os.environ["XAUTHORITY"]).is_file()
 output.mkdir(parents=True, exist_ok=True)
@@ -31,7 +32,7 @@ for lib, name, args, out in (
     fn.argtypes, fn.restype = args, out
 
 with log_path.open("w", encoding="utf-8") as log:
-    proc = subprocess.Popen([exe], stdout=log, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen([exe] + (["--labels"] if labels else []), stdout=log, stderr=subprocess.STDOUT)
     dpy = x.XOpenDisplay(None)
     assert dpy
 
@@ -84,6 +85,32 @@ with log_path.open("w", encoding="utf-8") as log:
         wid = wait(window, "native fixture window")[1]
         x.XSetInputFocus(dpy, int(wid, 16), 1, 0)
         sync()
+        if labels:
+            state("slots=-,-,-,-,", "lock=0", "editor=0")
+            assert "default=add-disabled/editor-disabled" in log_path.read_text()
+            click(630, 131)  # Explicitly open the first empty slot's menu.
+
+            def draw_all():
+                lines = [s.removeprefix("menu=") for s in log_path.read_text().splitlines()
+                         if s.startswith("menu=")]
+                return lines if len(lines) >= 3 else []
+
+            names = wait(draw_all, "menu is drawn with distinct selectable labels")
+            assert len(names) == 3 and "Clean Synth" in names, names
+            a, b = re.findall(r"^menu=(Synthetic EQ · [0-9a-f]{8})$", log_path.read_text(), re.M)
+            assert a != b and a.startswith("Synthetic EQ · 7565de") and b.startswith("Synthetic EQ · 7565de")
+            key("Down")
+            key("Down")
+            key("Return")
+            state("chosen=b", "label=" + b, "tooltip=" + b)
+            click(436, 41)  # Reorder exact entries; selected slot must show the same label/digest.
+            state("wrong=1", "chosen=b", "label=" + b, "tooltip=" + b)
+            click(740, 41)
+            state("width=552", "chosen=b", "label=" + b, "tooltip=" + b, "editor=0")
+            screenshot("same-name-compact")
+            print("PASS native same-name menu: default disabled, duplicate code extended, exact build chosen, stable reorder")
+            sys.exit(0)
+
         state("slots=1a,2a,-,-,", "lock=0", "editor=0")
         click(705, 131)  # Swap the first two configured slots.
         state("slots=2a,1a,-,-,", "focus=rackscene.2.bypass")

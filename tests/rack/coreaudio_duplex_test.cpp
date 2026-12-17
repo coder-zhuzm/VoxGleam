@@ -1,6 +1,7 @@
 #include "core/rack/coreaudio_duplex.hpp"
 #include "core/rack/mac_device_owner.hpp"
 #include "apps/desktop/mac_rack_refresh_selection.hpp"
+#include "apps/desktop/device_timing.hpp"
 #include <array>
 #include <cstdio>
 #include <stdexcept>
@@ -289,6 +290,63 @@ void refreshVisibleChoice() {
     }
 }
 
+void realCallbackEvidence() {
+    using namespace std::chrono_literals;
+    namespace timing=desktop::device_timing;
+    FakeHal hal;
+    DuplexMonitor owner(hal);
+    const auto d=hal.spec.device.binding;
+    const Time t{};
+    const auto estimateAt=[&](Time now) {
+        return timing::estimate({timing::Source::coreAudioVerifiedBlock,d.rate,d.frames,1,
+            owner.callbackEvidenceNotBefore()},1,now);
+    };
+    const auto lease=owner.connect(d,1,true,reviewed,t);
+    check(lease && !owner.callbackEvidenceNotBefore() && owner.service(t+50ms)==StreamState::opening,
+          "connecting and property polling do not report a callback");
+    auto old=hal.receiver;
+    Block b(d,Layout::planarFloat32);
+    b.silent(*old);
+    check(owner.service(t+100ms)==StreamState::opening && !owner.callbackEvidenceNotBefore(),
+          "one callback cannot prove format");
+    b.silent(*old);
+    check(owner.service(t+200ms)==StreamState::live && owner.callbackEvidenceNotBefore()==t+100ms &&
+          estimateAt(t+200ms).has_value(),"new proof uses conservative preceding sample, not UI poll time");
+    for (const auto poll : {400ms,700ms,995ms,1099ms})
+        check(owner.service(t+poll)==StreamState::live && owner.callbackEvidenceNotBefore()==t+100ms &&
+              estimateAt(t+poll).has_value(),"plain owner polls cannot advance evidence");
+    check(owner.service(t+1100ms)==StreamState::live && !estimateAt(t+1100ms),
+          "verified format label expires before the two-second teardown watchdog");
+    b.silent(*old);
+    check(owner.service(t+1200ms)==StreamState::live && owner.callbackEvidenceNotBefore()==t+1100ms &&
+          estimateAt(t+1200ms).has_value(),"real callback progress can refresh the estimate");
+    old->fault(RouteFault::disconnected);
+    hal.closeResult=CloseReceipt::unknown;
+    check(!owner.callbackEvidenceNotBefore() && owner.service(t+1201ms)==StreamState::disconnected &&
+          !estimateAt(t+1201ms),"invalidated callback suppresses estimate even while close is uncertain");
+    hal.closeResult=CloseReceipt::closedAndDrained;
+    check(owner.service(t+1202ms)==StreamState::disconnected && !owner.callbackEvidenceNotBefore(),
+          "positive release has no inherited proof");
+
+    const auto replacement=owner.connect(d,1,true,reviewed,t+2s);
+    check(replacement && replacement!=lease && !owner.callbackEvidenceNotBefore(),"new lease starts with no evidence");
+    b.silent(*old); b.silent(*old);
+    check(owner.service(t+2100ms)==StreamState::opening && !owner.callbackEvidenceNotBefore(),
+          "old callbacks cannot prove replacement format");
+
+    // If the owner has not sampled for >1 s, the first observation can
+    // confirm format but must not imply the old ticks happened recently.
+    Block fresh(d,Layout::planarFloat32);
+    fresh.silent(*hal.receiver); fresh.silent(*hal.receiver);
+    check(owner.service(t+3200ms)==StreamState::live && owner.callbackEvidenceNotBefore()==t+2100ms &&
+          !estimateAt(t+3200ms),"delayed polling must not date an unobserved callback as current");
+    fresh.silent(*hal.receiver);
+    check(owner.service(t+3300ms)==StreamState::live && estimateAt(t+3300ms).has_value(),
+          "a new bounded observation restores the estimate");
+    (void)owner.stop();
+    check(!owner.callbackEvidenceNotBefore(),"Stop clears the published evidence");
+}
+
 void concurrentRevocation() {
     FakeHal hal;
     DuplexMonitor owner(hal);
@@ -344,9 +402,10 @@ int main() try {
         for (Layout shape:{Layout::planarFloat32,Layout::interleavedFloat32}) matrix(hz,n,shape);
     faults();
     refreshVisibleChoice();
+    realCallbackEvidence();
     concurrentRevocation();
     destructionWhileUndrained();
-    std::puts("PASS injected duplex HAL: eight matrices, exact consent/format/refresh, callback proof/timing, quarantine + 64 late blocks; no Core Audio streams");
+    std::puts("PASS injected duplex HAL: eight matrices, exact consent/format/refresh, callback proof/timing/freshness, quarantine + 64 late blocks; no Core Audio streams");
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr,"%s\n",e.what());

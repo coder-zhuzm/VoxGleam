@@ -16,6 +16,7 @@ public:
     [[nodiscard]] virtual bool publish(Id,CallbackControls) noexcept=0;
     [[nodiscard]] virtual StreamState stop() noexcept=0;
     [[nodiscard]] virtual StreamState state() const noexcept=0;
+    [[nodiscard]] virtual std::optional<DuplexMonitor::Time> callbackEvidenceNotBefore() const noexcept=0;
     [[nodiscard]] virtual CoreAudioBackingPort& backingPort() noexcept=0;
 };
 [[nodiscard]] std::unique_ptr<MacDuplexMonitor> makeMacDuplexMonitor() noexcept;

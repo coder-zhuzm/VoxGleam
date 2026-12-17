@@ -60,6 +60,7 @@ int main() try {
     put(source,bytes);
     put(oldLevel,"existing comparison fixture");
     constexpr auto stopped=review::Transport::stopped;
+    constexpr auto yes=review::Consent::confirmedLocally;
     review::Target target{{},stopped,stopped,5};
     target.params.outputDb=-3; // Must not travel in a D7 suggestion.
     review::Review editor(target);
@@ -72,6 +73,32 @@ int main() try {
     expect(saved->json().find("outputDb")==std::string_view::npos &&
            saved->json().find("synthetic")==std::string_view::npos &&
            saved->json().find("path")==std::string_view::npos,"no output gain, identifiers, path or source data");
+    const auto exportedContext=saved->forAgentContext(target,unseen,yes);
+    expect(exportedContext && exportedContext->size()<4096 &&
+           exportedContext->starts_with(R"({"schemaVersion":1,"kind":"offline-draft-context","applicable":false)") &&
+           exportedContext->find(saved->json())!=std::string::npos &&
+           exportedContext->find("outputDb")==std::string::npos &&
+           exportedContext->find("revision")==std::string::npos &&
+           exportedContext->find("synthetic")==std::string::npos,
+           "agent context only wraps the approved allowlisted values; no identifiers or output gain");
+    auto trialTarget=target;
+    review::Review trialInbox(trialTarget);
+    expect(exportedContext && trialInbox.stage(*exportedContext).error==review::Error::forbidden &&
+           trialTarget.params==target.params && trialTarget.revision==target.revision,
+           "agent context must be explicitly different from an applicable suggestion");
+    expect(!saved->forAgentContext(target,unseen,review::Consent::none) &&
+           !saved->forAgentContext(target,{},yes),"no consent or applied ticket cannot copy");
+    ++trialTarget.revision;
+    expect(!saved->forAgentContext(trialTarget,unseen,yes),"stale revision cannot copy");
+    trialTarget=target;
+    trialTarget.params.hpfHz=84;
+    expect(!saved->forAgentContext(trialTarget,unseen,yes),"changed draft cannot copy");
+    trialTarget=target;
+    trialTarget.streaming=review::Transport::active;
+    expect(!saved->forAgentContext(trialTarget,unseen,yes),"active streaming cannot copy");
+    trialTarget=target;
+    trialTarget.recording=review::Transport::unknown;
+    expect(!saved->forAgentContext(trialTarget,unseen,yes),"unknown recording state cannot copy");
     const auto out=root/fs::path(u8"独立建议.json");
     const auto allowed=[] {return true;};
     expect(sv::saveNew({},*saved,allowed)==sv::Result::cancelled,"explicit no-save");
@@ -149,6 +176,26 @@ int main() try {
         expect(refused.status==S::rejected && refused.validation==error && refused.text.empty(),
                "reject old, duplicate, out-of-range, forbidden or malformed proposal, keep content private");
     }
+    put(invalid,"{\r\n \"schemaVersion\":1,\r\n \"params\":{\r\n  \"eq[0].db\":-4.5\r\n }}");
+    auto addressed=incoming::readChosen(invalid,fresh,allowed);
+    expect(addressed.status==S::rejected && addressed.validation==review::Error::outOfRange &&
+           addressed.text.empty() && addressed.problem.line==4 && addressed.problem.parameter=="eq[0].db" &&
+           addressed.problem.low==-3 && addressed.problem.high==3,"rejected file safely exposes range and CRLF line");
+    put(invalid,"{\r\"schemaVersion\":1,\r\"params\":{\r\"private-name\":3}}");
+    addressed=incoming::readChosen(invalid,fresh,allowed);
+    expect(addressed.status==S::rejected && addressed.validation==review::Error::forbidden &&
+           addressed.problem.line==4 && addressed.problem.parameter.empty() && addressed.text.empty(),
+           "bare CR line is reported without leaking keys");
+    put(invalid,"{\n\"schemaVersion\":1,\n\"params\":{\"hpfHz\":65,\n\"hpfHz\":80}}");
+    addressed=incoming::readChosen(invalid,fresh,allowed);
+    expect(addressed.status==S::rejected && addressed.validation==review::Error::duplicate &&
+           addressed.problem.line==4 && addressed.problem.parameter.empty() && addressed.text.empty(),
+           "locate duplicate file key on its second line without exposing key");
+    put(invalid,"{\n \"schemaVersion\":1,\n \"params\":");
+    addressed=incoming::readChosen(invalid,fresh,allowed);
+    expect(addressed.status==S::rejected && addressed.validation==review::Error::syntax &&
+           !addressed.problem.line && addressed.problem.parameter.empty() && addressed.text.empty(),
+           "do not invent locations for generic syntax errors");
     put(invalid,"not a valid suggestion");
     expect(incoming::readChosen(invalid,fresh,allowed).status==S::rejected,"not a bare JSON document");
     std::string nul(saved->json());

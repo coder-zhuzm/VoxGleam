@@ -28,10 +28,18 @@ namespace suggestion=voxgleam::recommend::suggestion;
 
 inline constexpr std::size_t maxBytes=4096;
 enum class Status { loaded, cancelled, stale, unsafe, tooLarge, rejected, unreadable };
+// Rejection hint, not a buffer or pathname. "parameter" only references
+// a constant from the reader's whitelist. Lines are 1-based when known.
+struct FileProblem {
+    std::size_t line{};
+    std::string_view parameter{};
+    double low{},high{};
+};
 struct Result {
     Status status{Status::unreadable};
     suggestion::Error validation{suggestion::Error::syntax};
     std::string text; // Only returned after the schema has passed; never returned on errors.
+    FileProblem problem{};
 };
 
 namespace detail {
@@ -310,8 +318,20 @@ template <typename Current>
         if (first==std::string_view::npos || text[first]!='{')
             return {Status::rejected,suggestion::Error::syntax,{}};
         auto candidate=unchanged;
-        const auto validated=suggestion::detail::Reader(text).read(candidate);
-        if (validated!=suggestion::Error::ok) return {Status::rejected,validated,{}};
+        suggestion::detail::Reader reader(text);
+        const auto validated=reader.read(candidate);
+        if (validated!=suggestion::Error::ok) {
+            const auto hint=reader.problem(validated);
+            FileProblem issue;
+            // Count LF, CRLF, or bare CR as one physical new line. No raw
+            // text, rejected value, unknown key, offset or path is returned.
+            if (hint.length && hint.offset<text.size() && hint.length<=text.size()-hint.offset) {
+                issue={1,hint.parameter,hint.low,hint.high};
+                for (std::size_t i=0;i<hint.offset;++i)
+                    if (text[i]=='\n' || (text[i]=='\r' && text[i+1]!='\n')) ++issue.line;
+            }
+            return {Status::rejected,validated,{},issue};
+        }
         return {Status::loaded,suggestion::Error::ok,std::string(text)};
     } catch (...) { return {}; }
 }

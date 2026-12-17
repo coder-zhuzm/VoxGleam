@@ -4,9 +4,38 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
+#include <new>
 #include <stdexcept>
 #include <thread>
+
+namespace {
+struct HeapTouches { unsigned news{},deletes{}; };
+thread_local HeapTouches* observedHeap{};
+struct ObserveHeap {
+    explicit ObserveHeap(HeapTouches& touches) noexcept { observedHeap=&touches; }
+    ~ObserveHeap() { observedHeap=nullptr; }
+};
+void* heapNew(std::size_t n) {
+    if (observedHeap) ++observedHeap->news;
+    if (auto* p=std::malloc(n?n:1)) return p;
+    throw std::bad_alloc();
+}
+void heapDelete(void* p) noexcept {
+    if (p && observedHeap) ++observedHeap->deletes;
+    std::free(p);
+}
+}
+// Test-local interception for ordinary/sized C++ new/delete variants. Not
+// aligned new, direct malloc/free, Objective-C, drivers or kernel allocations.
+// Only the calling test thread's actual callback window is counted.
+void* operator new(std::size_t n) { return heapNew(n); }
+void* operator new[](std::size_t n) { return heapNew(n); }
+void operator delete(void* p) noexcept { heapDelete(p); }
+void operator delete[](void* p) noexcept { heapDelete(p); }
+void operator delete(void* p,std::size_t) noexcept { heapDelete(p); }
+void operator delete[](void* p,std::size_t) noexcept { heapDelete(p); }
 
 namespace {
 using namespace voxgleam::rack;
@@ -79,28 +108,45 @@ struct Blocks {
     const std::array<float,128> mic{};
     std::array<float,128> left{},right{};
     double tick{};
-    void cycle(CycleReceiver& target) {
+    std::size_t checked{};
+    void cycle(CycleReceiver& target,const char* phase) {
         left.fill(8.f); right.fill(8.f);
         const std::array<InputBuffer,1> input{{{mic}}};
         const std::array<OutputBuffer,2> output{{{left},{right}}};
         tick+=128;
-        require(target.cycle({31,input,output,tick,tick+256,true})!=Disposition::discard,
-            "valid planar callback unexpectedly discarded");
+        HeapTouches heap;
+        Disposition result{};
+        {
+            ObserveHeap observe(heap);
+            result=target.cycle({31,input,output,tick,tick+256,true});
+        }
+        ++checked;
+        if (heap.news || heap.deletes)
+            std::fprintf(stderr,"%s: ordinary C++ new=%u, delete=%u on callback\n",phase,heap.news,heap.deletes);
+        require(!heap.news && !heap.deletes,"callback touched ordinary C++ heap");
+        require(result!=Disposition::discard,"valid planar callback unexpectedly discarded");
     }
-    void silent(CycleReceiver& target) {
-        cycle(target);
+    void silent(CycleReceiver& target,const char* phase) {
+        cycle(target,phase);
         require(std::all_of(left.begin(),left.end(),[](auto x){return x==0.f;}) &&
                 std::all_of(right.begin(),right.end(),[](auto x){return x==0.f;}),"expected silent output");
     }
-    void stereo(CycleReceiver& target) {
-        cycle(target);
-        require(std::abs(left.back()-.25f)<.03f && std::abs(right.back()+.125f)<.02f,
+    void stereo(CycleReceiver& target,const char* phase,float l=.25f,float r=-.125f) {
+        cycle(target,phase);
+        require(std::abs(left.back()-l)<.03f && std::abs(right.back()-r)<.02f,
                 "expected left/right WAV, not mono or a route substitution");
     }
 };
 }
 
 int main() try {
+    HeapTouches guardWitness;
+    {
+        ObserveHeap observe(guardWitness);
+        ::operator delete(::operator new(1));
+    }
+    require(guardWitness.news==1 && guardWitness.deletes==1,"heap guard must catch both directions");
+
     WaveFixture file; file.write();
     auto source=std::make_shared<const BackingPreview>(readBackingPreview(file.wav));
     FakeHal hal;
@@ -112,7 +158,7 @@ int main() try {
     require(ticket && hal.starts==1,"synthetic exact route open");
     auto callback=hal.receiver;
     Blocks render;
-    render.silent(*callback); render.silent(*callback);
+    render.silent(*callback,"open/proof cycle 1"); render.silent(*callback,"open/proof cycle 2");
     require(device.service(zero)==StreamState::live && !device.backingState().key,
             "callback proof does not approve monitoring or backing");
     require(!media.prepare(device,source),"no independent output approval: no staging");
@@ -123,41 +169,64 @@ int main() try {
     const auto quit=std::chrono::steady_clock::now()+3s;
     while (std::chrono::steady_clock::now()<quit && !media.view().state.totalFrames && !media.view().failed) {
         media.service(&device);
-        render.silent(*callback); // selecting/reading/mounting must never play
+        render.silent(*callback,"prepare first source"); // selecting/reading/mounting must never play
         std::this_thread::sleep_for(1ms);
     }
     const auto staged=media.view().state.totalFrames;
     require(staged>4096 && staged<4500,"44.1 to 48 kHz data path and complete staging");
     require(!device.controlBacking({key.generation+1,key.rate},{BackingAction::play}),"stale route key cannot play");
     require(device.controlBacking(key,{BackingAction::play}),"explicit play");
-    render.stereo(*callback);
+    render.stereo(*callback,"explicit first play");
     require(device.controlBacking(key,{BackingAction::seek,64}),"seek accepted");
-    render.silent(*callback); // explicit play must follow a seek
+    render.silent(*callback,"stopped after seek"); // explicit play must follow a seek
     require(device.controlBacking(key,{BackingAction::loop,0,true}),"loop whole WAV");
     require(device.controlBacking(key,{BackingAction::seek,staged-1}),"seek to final frame");
     require(device.controlBacking(key,{BackingAction::play}),"explicit restart");
-    render.stereo(*callback);
+    render.stereo(*callback,"first source loop");
     require(device.backingState().transport.frame<128,"loop wraps without changing endpoints");
     unsigned filled=0;
     for (;filled<32 && device.controlBacking(key,{BackingAction::play});++filled) {}
     require(filled>0 && filled<32,"stale queue saturation");
     require(device.controlBacking(key,{BackingAction::stop}),"Stop cannot be refused by a full queue");
-    render.silent(*callback);
+    render.silent(*callback,"stop through saturated mailbox");
     require(!device.backingState().transport.callbackPlaying &&
             !device.backingState().transport.stopPending,"transport cutoff receipt");
-    require(device.controlBacking(key,{BackingAction::play}),"play before synthetic unplug");
-    render.stereo(*callback);
+    require(device.controlBacking(key,{BackingAction::play}),"play before retire");
+    render.stereo(*callback,"first asset still audible");
+    require(device.controlBacking(key,{BackingAction::play}),"old generation command races retirement");
+
+    // Different stereo signature and length, on the same authorized output
+    // lease. Stage outside the callback; ownership changes only after receipt.
+    constexpr float replacementL=-.375f,replacementR=.1875f;
+    constexpr unsigned replacementFrames=512;
+    PreparedRackBacking replacement{{},{48000,std::vector<float>(replacementFrames,replacementL),
+        std::vector<float>(replacementFrames,replacementR)}};
+    require(device.controlBacking(key,{BackingAction::remove}) &&
+            device.backingState().transport.retiring,"first asset stays owned while retiring");
+    require(!device.mountBacking(key,replacement) &&
+            replacement.audio.left.size()==replacementFrames,"no early replacement/consumption");
+    render.silent(*callback,"retirement block and acknowledgement");
+    const auto retired=device.backingState(); // collection/deallocation is owner-only
+    require(retired.key==key && !retired.transport.retiring && !retired.totalFrames,"retire acknowledged on same lease");
+    require(device.mountBacking(key,replacement) && device.backingState().totalFrames==replacementFrames,
+            "mount distinct replacement only after retirement");
+    render.silent(*callback,"replacement mount rejects queued old play");
+    require(!device.backingState().transport.callbackPlaying &&
+            device.controlBacking(key,{BackingAction::play}),"replacement still requires an explicit Play");
+    render.stereo(*callback,"distinct replacement PCM",replacementL,replacementR);
+    std::puts("Two backing assets: first heard, retirement acknowledged, stale Play dropped, replacement heard only after Play");
+
     callback->fault(RouteFault::disconnected);
     hal.closing=CloseReceipt::failed;
-    render.silent(*callback);
+    render.silent(*callback,"revoked output during unknown drain");
     require(!device.backingState().key && !device.controlBacking(key,{BackingAction::play}) &&
             device.service(zero)==StreamState::disconnected,"failed native close stays quarantined");
     require(!device.connect(hal.chosen,0,true,Monitoring::reviewedSoftwareOnly,zero),"no reacquire before drain");
     hal.closing=CloseReceipt::closedAndDrained;
     require(device.service(zero)==StreamState::disconnected && device.state()==StreamState::idle,"positive drain");
-    render.silent(*callback); // retained fixture pointer must never resurrect old PCM
+    render.silent(*callback,"retained stale callback after positive drain");
     require(hal.starts==1,"only the selected path was opened");
-    std::puts("synthetic WAV -> existing CoreAudio callback port: PASS; no OS I/O");
+    std::printf("Synthetic Core Audio callback port: %zu observed blocks, zero ordinary C++ new/delete; no device I/O\n",render.checked);
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr,"%s\n",e.what());

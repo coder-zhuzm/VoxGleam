@@ -21,7 +21,9 @@ namespace voxgleam::recording {
 struct Tracks { bool raw{}, dry{}, wet{}, mix{}; };
 struct TakeConfig {
     unsigned sampleRate{};
-    std::uint64_t firstFrame{};
+    // Known producers can pin their first frame. A device graph stamps it
+    // with the first accepted callback instead of predicting from the UI.
+    std::optional<std::uint64_t> firstFrame{std::uint64_t{0}};
     Tracks tracks;
     bool interruptedRecovery{}; // Opt-in disk checkpoints; never used by the audio producer.
 };
@@ -60,7 +62,7 @@ public:
     static constexpr unsigned queueBlocks = 32;
 
     StemTake(const std::filesystem::path& destination, TakeConfig config)
-        : config_(config), next_(config.firstFrame) {
+        : config_(config), first_(config.firstFrame), next_(first_.value_or(0)) {
         const auto t = config.tracks;
         enabled_ = {t.raw, t.dry, t.wet, t.mix};
         if ((config.sampleRate != 44100 && config.sampleRate != 48000) ||
@@ -95,11 +97,12 @@ public:
 
     [[nodiscard]] bool push(const Taps& b) noexcept {
         if (status() != TakeStatus::capturing) return false;
-        if (b.firstFrame != next_ ||
-            b.frames > std::numeric_limits<std::uint64_t>::max() - next_)
+        if ((first_ && b.firstFrame != next_) ||
+            b.frames > std::numeric_limits<std::uint64_t>::max() - b.firstFrame)
             return fail(TakeStatus::frameGap);
         if (!b.frames || b.frames > maxFrames) return fail(TakeStatus::invalidBlock);
-        const auto count = next_ - config_.firstFrame + b.frames;
+        const auto first = first_.value_or(b.firstFrame);
+        const auto count = b.firstFrame - first + b.frames;
         const auto stride = (enabled_[2] || enabled_[3]) ? 6u : 3u;
         // RIFF size excludes the first eight bytes, includes odd padding.
         if (count > (std::numeric_limits<std::uint32_t>::max() - 37u) / stride)
@@ -120,7 +123,9 @@ public:
             }
         }
         slot.frames = b.frames;
-        next_ += b.frames;
+        slot.firstFrame = b.firstFrame;
+        first_ = first;
+        next_ = b.firstFrame + b.frames;
         head_.store(head + 1, std::memory_order_release);
         return true; // Enqueued, not yet committed. Always inspect finish().
     }
@@ -136,6 +141,7 @@ public:
                     if (!enabled_[i]) continue;
                     if (!writeSamples(i, b)) return status();
                 }
+                if (!written_) writtenFirst_ = b.firstFrame;
                 written_ += b.frames;
                 tail_.store(++tail, std::memory_order_release);
             }
@@ -151,8 +157,9 @@ public:
     // a dropped final callback cannot quietly turn into a shorter recording.
     [[nodiscard]] TakeReport finish(std::uint64_t endFrame) noexcept {
         if (status() == TakeStatus::capturing) {
-            if (endFrame != next_) fail(TakeStatus::frameGap);
-            else if (endFrame == config_.firstFrame) fail(TakeStatus::noFrames);
+            if (!first_) fail(TakeStatus::noFrames);
+            else if (endFrame != next_) fail(TakeStatus::frameGap);
+            else if (endFrame == *first_) fail(TakeStatus::noFrames);
             else if (drain() == TakeStatus::capturing) publish();
         }
         if (status() != TakeStatus::published) discard();
@@ -172,6 +179,7 @@ private:
     static_assert(std::atomic<unsigned>::is_always_lock_free);
     struct Slot {
         std::size_t frames{};
+        std::uint64_t firstFrame{};
         std::array<std::array<float,maxFrames>,6> audio{};
     };
     static constexpr std::array<unsigned,4> offset_{0,1,2,4};
@@ -229,7 +237,7 @@ private:
     void checkpoint() {
         if (written_==checkpointed_) return;
         std::string body="VOXGLEAM_PCM24_CHECKPOINT_1\nid "+batch_->stage.filename().string()
-            +"\nrate "+std::to_string(config_.sampleRate)+"\nfirst "+std::to_string(config_.firstFrame)
+            +"\nrate "+std::to_string(config_.sampleRate)+"\nfirst "+std::to_string(writtenFirst_)
             +"\nframes "+std::to_string(written_)+"\n";
         for (unsigned i=0;i<enabled_.size();++i) {
             if (!enabled_[i]) continue;
@@ -243,7 +251,7 @@ private:
     }
 
     void publish() noexcept {
-        if (written_ != next_ - config_.firstFrame) {
+        if (!first_ || writtenFirst_ != *first_ || written_ != next_ - *first_) {
             fail(TakeStatus::frameGap);
             return;
         }
@@ -280,8 +288,9 @@ private:
     std::atomic<TakeStatus> state_{TakeStatus::capturing};
     std::unique_ptr<Slot[]> slots_;
     std::atomic<unsigned> head_{}, tail_{};
+    std::optional<std::uint64_t> first_; // initialized by producer; finish only after detach/handshake
     std::uint64_t next_{}; // producer
-    std::uint64_t written_{}; // consumer
+    std::uint64_t writtenFirst_{},written_{}; // consumer, frame stamps are copied through the queue
     std::array<std::uint64_t,4> clipped_{};
     // Streams must be destroyed before Batch, which cleans up an incomplete take.
     std::optional<app::detail::Batch> batch_;
