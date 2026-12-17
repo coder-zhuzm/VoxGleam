@@ -1,0 +1,33 @@
+name: Retained native input and destination
+on:
+  push:
+    branches: ['verify/retained-input-and-destination-20261217']
+permissions:
+  contents: read
+jobs:
+  mac-destination:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          git rev-parse HEAD
+          cmake -S tests/native_capture_destination -B build-native-dst
+          cmake --build build-native-dst --config Release
+          ctest --test-dir build-native-dst -C Release --output-on-failure
+  windows-worker:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          git rev-parse HEAD
+          cmake -S tests/native_capture_destination -B build-native-dst -A x64
+          cmake --build build-native-dst --config Release
+          ctest --test-dir build-native-dst -C Release --output-on-failure
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake -S tests/windows_capture_review_worker -B build-review -A x64
+          cmake --build build-review --config Release
+          ctest --test-dir build-review -C Release --output-on-failure
