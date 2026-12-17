@@ -9,6 +9,7 @@
 - **Windows x64：**可选设备页可显式检查同一应用的系统麦克风状态，只读、不请求权限、不猜默认设备。[MSVC 构建及合成状态](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49978087443)。单通道 PCM24 WAV 在 [原生 Windows 模拟录音](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49978335649) 写盘验证。另有 [同一已授权客户端的只读录前格式检查](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49978859856) 和 [预审、录音分开的新旧交接测试](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49979690319)。Windows 真实系统授权、设备格式以及应用录音路径仍未验，不可凭状态文字放行。
 - **离线选择与试听：**最多选择 180 秒干声；选框变动及播放位置按样本验证。Mac 合成播放链确认 A/B/C/D 切换确实切到不同 PCM，浏览器快速切换保留位置与暂停状态。Linux 以源码 `89062ca` 运行核心 **57/57**、匿名试听页 **11/11**；合成样本不代表真实设备与听感。
 - **录音边界，源码 `2364daa`：**原采样率 WAV 保留 8/16/24/32 kHz，与普通 `raw.wav` 分开；[双端合成 writer 各 4/4](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49981258030)。Mac [SDK 链接及模式／时钟模拟](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49983754462/job/154070796533)与[私有本机目录不覆盖保存 4/4](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49983961641/job/154071491485)是独立候选，尚未挂载到试装版、真实耳麦或文件选择器。Windows [同一输入复核 MSVC 纯模拟 1/1](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49983961641/job/154071490934)拒绝过期授权、同名替代或不同请求；[真实系统授权](acceptance/D6-windows-recording-permission-gate.zh-CN.md)未取得，仍不启用正式录音。
+- **Mac 合体试装源码：**最新成功保存的录音旁可手动点「复制录音路径」。新录音、保存失败或离开后清除旧回执，不会自动导入或播放。[macOS 27 Apple Silicon 构建](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49988939634/job/154087629634)通过；Linux 的隔离 JUCE 窗口实测中文与空格路径、无点击不改剪贴板及旧回执清除，独立录音版亦回归。已交本机构建仍固定到原提交，不为此单独更新。
 
 下方保留此前各批证据，较早的“未接入”指该批状态。
 
