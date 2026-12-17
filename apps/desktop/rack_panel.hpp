@@ -11,14 +11,45 @@
 #endif
 #include <thread>
 #include <functional>
+#include <chrono>
+#include <future>
+#include <limits>
+#include <optional>
+#include <utility>
 
 namespace desktop {
-class RackPanel final : public juce::Component {
+class RackPanel final : public juce::Component, private juce::Timer {
     using PanelState = voxgleam::rack::PanelState;
     using Rect = juce::Rectangle<int>;
     enum class Processor { eq, gate, sends };
 public:
-    RackPanel() {
+    using Inventory=voxgleam::rack::Inventory;
+    using Preview=voxgleam::rack::BackingPreview;
+    struct Readers {
+        std::function<Inventory(std::stop_token)> inventory;
+        std::function<Preview(const std::filesystem::path&,std::stop_token)> backing;
+    };
+
+    // Binds a drain to this instance and this exact leave generation. An
+    // earlier leave cannot release a new inventory, preview, or chooser.
+    class ReadDrainTicket {
+    public:
+        ReadDrainTicket()=default;
+    private:
+        ReadDrainTicket(const std::shared_ptr<const int>& owner,std::uint64_t inventory,std::uint64_t backing)
+            : owner_(owner),inventory_(inventory),backing_(backing) {}
+        std::weak_ptr<const int> owner_;
+        std::uint64_t inventory_{},backing_{};
+        friend class RackPanel;
+    };
+
+    RackPanel() : RackPanel(Readers{
+        [](std::stop_token stop) {return voxgleam::rack::readEndpointInventory(stop);},
+        [](const std::filesystem::path& path,std::stop_token stop) {
+            return voxgleam::desktop::readDesktopBackingPreview(path,stop);
+        }
+    }) {}
+    explicit RackPanel(Readers readers) : readers_(std::move(readers)) {
         using namespace juce;
         addAndMakeVisible(check_);
         addAndMakeVisible(notArmed_);
@@ -50,13 +81,14 @@ public:
         backingPick_.setButtonText(t("导入伴奏"));
         backingPick_.setTitle(t("导入本地伴奏预览，不开启播放"));
         backingPick_.onClick=[this] {
-            if (backingInFlight_) {
+            if (backingWorker_.active()) {
                 backingWorker_.request_stop();
                 backingNote_=t("正在取消…");
                 refreshBacking();
             } else chooseBacking();
         };
         check_.setButtonText(t("刷新设备"));
+        check_.setComponentID("rack.inventory");
         check_.setTitle(t("只读取系统音频端点，不打开设备"));
         check_.onClick = [this] { scan(); };
         notArmed_.setButtonText(t("开始监听"));
@@ -68,23 +100,36 @@ public:
         update();
     }
     ~RackPanel() override {
+        stopTimer();
         worker_.request_stop();
         backingWorker_.request_stop();
         backingChooser_.reset();
     }
 
-    void leave() {
-        ++generation_;
+    ReadDrainTicket leave() {
+        const bool exactInventory=advance(generation_);
+        const bool exactBacking=advance(backingEpoch_);
+        const auto ticket=exactInventory && exactBacking?
+            ReadDrainTicket{readerIdentity_,generation_,backingEpoch_}:ReadDrainTicket{};
         worker_.request_stop();
-        ++backingEpoch_;
-        if (backingInFlight_) {
+        if(backingWorker_.active()) {
             backingWorker_.request_stop();
             backingNote_=t("已取消导入");
         }
         backingChooser_.reset();
         refreshBacking();
-        guard_.reset();
+        guard_.reset(); // visual only; no reader has been confirmed by this reset
         update();
+        return ticket;
+    }
+    // Message thread. True only after the owner consumed thread-exit
+    // receipts and joined both exact readers. This is not proof of closing
+    // any native capture/playback handle or a file chooser's OS window.
+    [[nodiscard]] bool readersDrained(const ReadDrainTicket& ticket) const noexcept {
+        return ticket.owner_.lock()==readerIdentity_ && ticket.inventory_==generation_ &&
+               ticket.backing_==backingEpoch_ && generation_!=std::numeric_limits<std::uint64_t>::max() &&
+               backingEpoch_!=std::numeric_limits<std::uint64_t>::max() &&
+               !worker_.active() && !backingWorker_.active();
     }
     // A trusted, already-explicitly opened native route adapter will own this
     // transition in a later slice. Endpoint inventory never calls it.
@@ -93,7 +138,7 @@ public:
     [[nodiscard]] bool armEnabled() const { return notArmed_.isEnabled(); }
     // Read-only handoff of the exact accepted import, never a playback command.
     [[nodiscard]] auto selectedBackingPreview() const noexcept { return backing_; }
-    [[nodiscard]] bool selectingBackingPreview() const noexcept { return backingInFlight_ || bool(backingChooser_); }
+    [[nodiscard]] bool selectingBackingPreview() const noexcept { return backingWorker_.active() || bool(backingChooser_); }
 
     [[nodiscard]] RackGatePanel& gateDraft() noexcept { return gate_; }
     [[nodiscard]] RackSendsPanel& sendsDraft() noexcept { return sendsDraft_; }
@@ -226,14 +271,15 @@ private:
         label(g,channel,r.removeFromTop(15).reduced(2,0),paper,10.f);
     }
     void refreshBacking() {
-        backingPick_.setButtonText(backingInFlight_?t("取消导入"):t("导入伴奏"));
-        backingPick_.setEnabled(!backingChooser_ && (!backingInFlight_ || !backingWorker_.get_stop_token().stop_requested()));
+        const auto reading=backingWorker_.active();
+        backingPick_.setButtonText(reading?t("取消导入"):t("导入伴奏"));
+        backingPick_.setEnabled(!backingChooser_ && (!reading || !backingWorker_.stopping()));
         repaint();
     }
     void chooseBacking() {
-        if(backingChooser_ || backingInFlight_) return;
+        if(backingChooser_ || backingWorker_.active() || !advance(backingEpoch_)) return;
         const auto initial=backing_?asFile(backing_->source).getParentDirectory():juce::File{};
-        const auto epoch=++backingEpoch_;
+        const auto epoch=backingEpoch_;
         backingChooser_=std::make_unique<juce::FileChooser>(t("选择伴奏文件"),initial,voxgleam::desktop::backingPickerPattern());
         backingChooser_->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,
            [safe=juce::Component::SafePointer<RackPanel>(this),epoch](const juce::FileChooser& chooser) {
@@ -255,40 +301,29 @@ private:
            });
         refreshBacking();
     }
+    struct BackingResult {
+        std::shared_ptr<const Preview> preview;
+        juce::String note;
+        bool cancelled{};
+    };
+
     void beginBacking(const juce::File& picked) {
-        if(backingInFlight_) return;
-        if(backingWorker_.joinable()) backingWorker_.join();
-        const auto epoch=++backingEpoch_;
-        backingInFlight_=true;
-        backingNote_=t("正在读取伴奏…");
-        backingWorker_=std::jthread([safe=juce::Component::SafePointer<RackPanel>(this),epoch,picked](std::stop_token stop) {
-            std::shared_ptr<voxgleam::rack::BackingPreview> preview;
-            juce::String note;
+        if(backingWorker_.active() || !advance(backingEpoch_)) return;
+        const bool started=backingWorker_.start(backingEpoch_,[read=readers_.backing,picked](std::stop_token stop) {
+            BackingResult result;
             try {
-                auto value=voxgleam::desktop::readDesktopBackingPreview(nativePath(picked),stop);
-                preview=std::make_shared<voxgleam::rack::BackingPreview>(std::move(value));
+                auto value=read(nativePath(picked),stop);
+                result.preview=std::make_shared<Preview>(std::move(value));
             } catch(const voxgleam::app::detail::Cancelled&) {
-                note=t("已取消导入");
-            } catch(const std::exception&) {
-                note=t("未导入。请检查文件格式、声道和采样率（最长 5 分钟）。");
+                result.cancelled=true;
+            } catch(...) {
+                result.note=t("未导入。请检查文件格式、声道和采样率（最长 5 分钟）。");
             }
-            const bool stopped=stop.stop_requested();
-            juce::MessageManager::callAsync([safe,epoch,preview,note,stopped] {
-                if(!safe) return;
-                const bool cancelled=stopped || safe->backingWorker_.get_stop_token().stop_requested();
-                safe->backingInFlight_=false;
-                if(safe->backingEpoch_==epoch) {
-                    if(preview && !cancelled) {
-                        safe->backing_=preview;
-                        safe->backingNote_=t("伴奏已导入 · 仅预览");
-                    } else safe->backingNote_=cancelled?t("已取消导入"):note;
-#if VOXGLEAM_DESKTOP_SMOKE
-                    safe->backingReceipt(cancelled?"CANCELLED":preview?"IMPORTED":"REJECTED");
-#endif
-                }
-                safe->refreshBacking();
-            });
+            result.cancelled=result.cancelled || stop.stop_requested();
+            return result;
         });
+        backingNote_=started?t("正在读取伴奏…"):t("无法开始读取伴奏");
+        if(started) startTimerHz(30);
         refreshBacking();
     }
 #if VOXGLEAM_DESKTOP_SMOKE
@@ -361,22 +396,86 @@ private:
         label(g,status,r.removeFromTop(19),subdued,11.f,juce::Justification::centred);
         meter(g,r.reduced(juce::jmax(1,r.getWidth()/7),1));
     }
-    void scan() {
-        if (inFlight_) return;
-        if (worker_.joinable()) worker_.join();
-        const auto epoch=++generation_;
-        guard_.checking();
-        inFlight_=true;
-        update();
-        worker_=std::jthread([safe=juce::Component::SafePointer<RackPanel>(this),epoch](std::stop_token stop) {
-            const auto answer=voxgleam::rack::readEndpointInventory(stop);
-            juce::MessageManager::callAsync([safe,epoch,answer] {
-                if (!safe) return;
-                safe->inFlight_=false;
-                if (safe->generation_==epoch) safe->guard_.observed(answer);
-                safe->update();
+    static bool advance(std::uint64_t& revision) noexcept {
+        if(revision==std::numeric_limits<std::uint64_t>::max()) return false;
+        ++revision;
+        return true;
+    }
+
+    // The only positive completion comes from the exact reader's thread
+    // exit, including native cleanup/TLS destructors. Don't join on a timer
+    // tick, a GUI callback being queued, or a stop token being set.
+    template<class T>
+    class ReadJob {
+    public:
+        struct Receipt {std::uint64_t generation; T value; bool stopped;};
+
+        template<class Read>
+        bool start(std::uint64_t generation,Read read) noexcept try {
+            if(active()) return false;
+            std::promise<Receipt> complete;
+            finished_=complete.get_future();
+            worker_=std::jthread([done=std::move(complete),read=std::move(read),generation](std::stop_token stop) mutable {
+                try {
+                    auto value=read(stop);
+                    done.set_value_at_thread_exit({generation,std::move(value),stop.stop_requested()});
+                } catch(...) {
+                    // A broken promise is not positive retirement. The host
+                    // stays fail-closed if a successful exit receipt is missing.
+                }
             });
-        });
+            return true;
+        } catch(...) {finished_={};return false;}
+
+        [[nodiscard]] bool active() const noexcept {return worker_.joinable();}
+        [[nodiscard]] bool stopping() const noexcept {return worker_.get_stop_token().stop_requested();}
+        [[nodiscard]] bool polling() const noexcept {return finished_.valid();}
+        void request_stop() noexcept {(void)worker_.request_stop();}
+        [[nodiscard]] std::optional<Receipt> retire() noexcept try {
+            if(!finished_.valid() || finished_.wait_for(std::chrono::seconds(0))!=std::future_status::ready)
+                return {};
+            auto done=finished_.get();
+            done.stopped=done.stopped || stopping();
+            worker_.join();
+            return done;
+        } catch(...) {return {};}
+
+    private:
+        std::future<Receipt> finished_;
+        std::jthread worker_; // joins before the receipt storage is destroyed
+    };
+
+    void scan() {
+        if(worker_.active() || !advance(generation_)) return;
+        guard_.checking();
+        if(worker_.start(generation_,[read=readers_.inventory](std::stop_token stop) {
+            try {return read(stop);}
+            catch(...) {return Inventory{voxgleam::rack::InventoryStatus::failed};}
+        })) startTimerHz(30);
+        else guard_.observed({voxgleam::rack::InventoryStatus::failed});
+        update();
+    }
+    void timerCallback() override {
+        if(auto backing=backingWorker_.retire()) {
+            if(backing->generation==backingEpoch_) {
+                const bool cancelled=backing->stopped || backing->value.cancelled;
+                const bool accepted=!cancelled && bool(backing->value.preview);
+                if(accepted) {
+                    backing_=std::move(backing->value.preview);
+                    backingNote_=t("伴奏已导入 · 仅预览");
+                } else backingNote_=cancelled?t("已取消导入"):backing->value.note;
+#if VOXGLEAM_DESKTOP_SMOKE
+                backingReceipt(cancelled?"CANCELLED":accepted?"IMPORTED":"REJECTED");
+#endif
+            }
+            refreshBacking();
+        }
+        const auto inventory=worker_.retire();
+        if(!worker_.polling() && !backingWorker_.polling()) stopTimer();
+        if(inventory) {
+            if(inventory->generation==generation_) guard_.observed(inventory->value);
+            update(); // onStateChanged can synchronously remove this panel
+        }
     }
     void update() {
         const auto state=guard_.state();
@@ -410,7 +509,7 @@ private:
         state_.setText(title,juce::dontSendNotification);
         detail_.setColour(juce::Label::textColourId,subdued);
         detail_.setText(detail,juce::dontSendNotification);
-        check_.setEnabled(!inFlight_ && state!=PanelState::occupied);
+        check_.setEnabled(!worker_.active() && state!=PanelState::occupied);
         notArmed_.setEnabled(guard_.mayActivate());
         if (onStateChanged) onStateChanged(state);
     }
@@ -421,15 +520,15 @@ private:
     RackSendsPanel sendsDraft_;
     juce::TextButton gateView_,eqView_,sendsView_;
     juce::Label state_,detail_;
-    uint64_t generation_{};
-    bool inFlight_{};
-    std::jthread worker_;
+    Readers readers_;
+    const std::shared_ptr<const int> readerIdentity_=std::make_shared<const int>(0);
+    std::uint64_t generation_{};
+    ReadJob<Inventory> worker_;
     std::shared_ptr<const voxgleam::rack::BackingPreview> backing_;
     std::unique_ptr<juce::FileChooser> backingChooser_;
     juce::String backingNote_;
-    uint64_t backingEpoch_{};
-    bool backingInFlight_{};
-    std::jthread backingWorker_;
+    std::uint64_t backingEpoch_{};
+    ReadJob<BackingResult> backingWorker_;
 public:
     std::function<void(PanelState)> onStateChanged;
 };

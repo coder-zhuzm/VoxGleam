@@ -608,8 +608,10 @@ class RackWithScenes final : public juce::Component, private juce::Timer {
     enum class View { rack, scenes, take };
 public:
     using State=voxgleam::rack::PanelState;
-    explicit RackWithScenes(rackScene::TransportBinding binding=rackScene::TransportBinding::requireOwners)
-        :scene_(binding) {
+    using ReaderDrain=RackPanel::ReadDrainTicket;
+    explicit RackWithScenes(rackScene::TransportBinding binding=rackScene::TransportBinding::requireOwners,
+                            std::optional<RackPanel::Readers> readers={})
+        :rack_(readers?RackPanel(std::move(*readers)):RackPanel{}),scene_(binding) {
         addAndMakeVisible(rack_);
         addChildComponent(scene_);
         addChildComponent(takePanel_);
@@ -643,6 +645,17 @@ public:
     void leave() {
         show(View::rack);
         rack_.leave();
+    }
+    // For a host that first prevents new reader actions. Do not switch the
+    // active rack/scene/recording tab or discard a draft while only waiting.
+    [[nodiscard]] ReaderDrain requestReaderDrain() {return rack_.leave();}
+    [[nodiscard]] bool readersDrained(const ReaderDrain& ticket) const noexcept {
+        return rack_.readersDrained(ticket);
+    }
+    [[nodiscard]] bool finishLeaveAfterReaderDrain(const ReaderDrain& ticket) {
+        if(!readersDrained(ticket)) return false;
+        show(View::rack); // same final UI reset as the legacy leave()
+        return true;
     }
     void showOccupied() { rack_.showOccupied(); }
     [[nodiscard]] State state() const { return rack_.state(); }

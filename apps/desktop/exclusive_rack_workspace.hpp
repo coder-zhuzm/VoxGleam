@@ -2,6 +2,7 @@
 #include "apps/desktop/scene_workspace.hpp"
 #include <chrono>
 #include <functional>
+#include <optional>
 #include <utility>
 
 namespace desktop {
@@ -15,7 +16,8 @@ class ExclusiveRackWorkspace final : public juce::Component, private juce::Timer
 public:
     using State=voxgleam::rack::PanelState;
     using Completion=std::function<void()>;
-    ExclusiveRackWorkspace() {
+    explicit ExclusiveRackWorkspace(std::optional<RackPanel::Readers> classicReaders={})
+        :classic_(rackScene::TransportBinding::noInAppTransportsInThisBuild,std::move(classicReaders)) {
         addAndMakeVisible(classic_);
         addChildComponent(device_);
         addAndMakeVisible(classicTab_);
@@ -40,17 +42,16 @@ public:
             nativeFront_=true;
             updateFront();
         };
+        stay_.setComponentID("rack.workspace.stay");
         stay_.setButtonText(t("留在此页"));
-        if constexpr (requires { Traits::selectionOnly; })
-            stay_.setTitle(t("取消离页或退出，但不恢复已经结束的设备读取"));
-        else
-            stay_.setTitle(t("取消离页或退出，但保留停流请求"));
+        stay_.setTitle(t("取消离页或退出；不重新启动读盘或音频"));
         wait_.setComponentID("rack.workspace.wait");
         stay_.onClick=[this] {
-            if (pending_==Departure::none || !nativeFront_) return;
+            if(pending_==Departure::none || pending_==Departure::stay) return;
             pending_=Departure::stay;
             finished_={};
-            updateFront();
+            if(canFinish()) finish();
+            else updateFront();
         };
         classic_.onStateChanged=[this](State s){ if (onStateChanged) onStateChanged(s); };
         updateFront();
@@ -95,50 +96,71 @@ public:
 private:
     enum class Departure { none, stay, classic, analysis, quit };
     static juce::String t(const char* s) { return juce::String::fromUTF8(s); }
+    static bool exitsWorkspace(Departure d) noexcept {return d==Departure::analysis || d==Departure::quit;}
+    [[nodiscard]] bool waitsForReaders() const noexcept {
+        return exitsWorkspace(pending_) && (!readerDrain_ || !classic_.readersDrained(*readerDrain_));
+    }
+    [[nodiscard]] bool canFinish() const noexcept {
+        return pending_!=Departure::none && !askingReaderDrain_ && !waitsForReaders() &&
+               (!nativeFront_ || device_.mayLeave());
+    }
     void begin(Departure why,Completion continuity) {
-        // A quit can supersede a pending tab change. A duplicate/lower
-        // priority request cannot enqueue another completion or activate.
-        if (pending_!=Departure::none && why<=pending_) return;
-        if (!nativeFront_ && why==Departure::classic) return;
+        // Quit may supersede an already pending Analysis tab change without
+        // releasing the drain or retaining that earlier continuation.
+        if(pending_!=Departure::none && why<=pending_) return;
+        if(!nativeFront_ && why==Departure::classic) return;
+        const auto self=juce::Component::SafePointer<ExclusiveRackWorkspace>(this);
         const bool first=pending_==Departure::none;
         pending_=why;
         finished_=std::move(continuity);
-        if (!nativeFront_) { finish(); return; }
-        if (first) {
+        if(first) {
             since_=std::chrono::steady_clock::now();
-            Traits::stop(device_);
-            startTimerHz(8);
+            if(nativeFront_) Traits::stop(device_);
         }
+        if(!self) return;
+        if(exitsWorkspace(pending_) && !readerDrain_ && !askingReaderDrain_) {
+            askingReaderDrain_=true;
+            classic_.setEnabled(false); // no new reads while waiting; contents are unchanged
+            const auto observed=classic_.requestReaderDrain();
+            if(!self) return;
+            readerDrain_=observed;
+            askingReaderDrain_=false;
+        }
+        if(canFinish()) { finish(); return; }
+        if(pending_!=Departure::none) startTimerHz(8);
         updateFront();
     }
     void timerCallback() override {
-        if (pending_==Departure::none) { stopTimer(); return; }
-        if (device_.mayLeave()) { finish(); return; }
+        if(pending_==Departure::none) { stopTimer(); return; }
+        if(canFinish()) { finish(); return; }
         updateWaitLabel();
     }
     void finish() {
-        // A stop acknowledgement is the only authority for leaving a native
-        // page. Keep it mounted through failure/timeout with Stop accessible.
-        if (nativeFront_ && !device_.mayLeave()) return;
+        // Two independent facts: the classic reader ticket acknowledges no
+        // hardware, and the native page proves release for its own lease.
+        if(!canFinish()) return;
+        if(exitsWorkspace(pending_) && !classic_.finishLeaveAfterReaderDrain(*readerDrain_)) return;
         stopTimer();
         const auto outcome=std::exchange(pending_,Departure::none);
         auto continuation=std::exchange(finished_,{});
-        if (outcome==Departure::stay) {
-            device_.entered(); // can only run after positive stop receipt
+        readerDrain_.reset();
+        if(outcome==Departure::stay) {
+            if(nativeFront_) device_.entered(); // preserve classic's active sub-page/drafts
         } else {
             nativeFront_=false;
-            if (outcome==Departure::analysis || outcome==Departure::quit) {
-                analysisReleased_=false;
-                classic_.leave();
-            }
+            if(exitsWorkspace(outcome)) analysisReleased_=false;
         }
         updateFront();
         // Callback may synchronously hide/destroy the parent. Last action.
-        if (continuation) continuation();
+        if(continuation) continuation();
     }
     void updateWaitLabel() {
         using namespace std::chrono_literals;
         const bool slow=std::chrono::steady_clock::now()-since_>=3s;
+        if(waitsForReaders()) {
+            wait_.setText(slow?t("仍在等待机架读线程退出。"):t("正在结束机架读取…"),juce::dontSendNotification);
+            return;
+        }
         if constexpr (requires { Traits::selectionOnly; }) {
             wait_.setText(slow?t("仍在等待设备列表读取结束，未启动音频。"):
                                t("正在结束设备列表读取…"),juce::dontSendNotification);
@@ -148,24 +170,26 @@ private:
         }
     }
     void updateFront() {
+        classic_.setEnabled(!exitsWorkspace(pending_));
         classic_.setVisible(!nativeFront_);
         device_.setVisible(nativeFront_);
         classicTab_.setToggleState(!nativeFront_,juce::dontSendNotification);
         deviceTab_.setToggleState(nativeFront_,juce::dontSendNotification);
         classicTab_.setEnabled(pending_==Departure::none);
         deviceTab_.setEnabled(analysisReleased_ && pending_==Departure::none);
-        const bool waiting=nativeFront_ && pending_!=Departure::none;
+        const bool waiting=pending_!=Departure::none && (nativeFront_ || waitsForReaders());
         wait_.setVisible(waiting);
         stay_.setVisible(waiting && pending_!=Departure::stay);
         if (waiting) updateWaitLabel();
     }
-    RackWithScenes classic_{rackScene::TransportBinding::noInAppTransportsInThisBuild};
+    RackWithScenes classic_;
     typename Traits::Page device_{Traits::access()};
     juce::TextButton classicTab_,deviceTab_,stay_;
     juce::Label wait_;
     Departure pending_{Departure::none};
     Completion finished_;
+    std::optional<RackWithScenes::ReaderDrain> readerDrain_;
     std::chrono::steady_clock::time_point since_{};
-    bool nativeFront_{},analysisReleased_{};
+    bool nativeFront_{},analysisReleased_{},askingReaderDrain_{};
 };
 }
