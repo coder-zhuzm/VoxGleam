@@ -44,7 +44,7 @@ public:
         if(!receipt || !receipt->identity) { done(ticket,{}); return; }
         if(worker_.joinable()) worker_.join();
         abort_=std::stop_source{};
-        const auto stop=abort_;
+        auto stop=abort_;
         const auto weak=weak_from_this();
         claimed_=busy_=true;
         try {
