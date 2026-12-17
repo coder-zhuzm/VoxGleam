@@ -18,10 +18,34 @@ In a Windows cmd session use the same syntax with the executable's .exe suffix. 
 
 Do not import the diff report into the Workbench or make it a reusable preset. Its shape is deliberately incompatible with the Workbench's suggestion format. The intended handoff is for the person to view the diff and then paste the **original suggestion** into the Workbench, where Review stages it again against the real current offline draft and shows a fresh review for explicit Apply/Undo. A report never supplies a revision, a capability or any write authorization.
 
-If user-approved current-project baseline export is added later, do not accept arbitrary path fields, arbitrary project files, or a caller's hand-written file as a *trusted current revision*. A reviewed baseline export should be created explicitly by the authoritative Workbench/renderer, using a versioned bounded tone-only format with no audio, input path, source key or identity, again passed via a selected regular descriptor. A standalone validator without its current owner session must label any persisted baseline as a snapshot, never live state. Re-evaluate scope and bounds on the authoritative revision in the Workbench before any apply. No such snapshot baseline is implemented here; unsupported baselines are rejected.
+## Compare against an explicitly selected tone snapshot
+
+For a follow-up proposal, choose an earlier JSON written by **另存参数** in the offline suggestions pane. That action exports all 13 v1 tone values, not audio, output gain, paths, a project, or proof of what is currently open. The CLI accepts one already-opened regular file containing two documents in this order: a complete saved tone JSON, then the new proposal JSON. There is no path argument, second descriptor, fetch, shell execution or app connection in the tool itself.
+
+Create the pair at a **new** local filename. For example, macOS / Linux:
+
+    (set -C; cat approved-local-suggestion.json next-proposal.json > paired-input.txt)
+    voxgleam-suggestion-review --review-paired-stdin --baseline saved-tone-v1 < paired-input.txt
+
+Windows cmd: create the new pair with COPY /B, then use the same review command with the .exe suffix:
+
+    copy /b approved-local-suggestion.json+next-proposal.json paired-input.txt
+    voxgleam-suggestion-review.exe --review-paired-stdin --baseline saved-tone-v1 < paired-input.txt
+
+Do not use a pipe: the tool rejects non-regular stdin. Use only the two tone JSON files you want to inspect.
+
+The regular pair is limited to 8192 bytes, each document to 4096 bytes. The boundary is the first complete bare JSON object with a single optional LF/CRLF record newline after it. The full baseline requires all 13 recognized keys and the same finite decimals, version and DSP bounds; a partial suggestion, clipboard context, unknown fields, or a third document cannot substitute for it. The original proposal is still checked by Review and may be a narrow v1 patch or its standard fenced form. For example an approved 75 Hz high-pass and a 97 Hz proposal show **75 → 97**, not **off → 97**. A no-op emits an empty changes array.
+
+The report labels this saved-tone-v1 with projectBound:false and applied:false. Any saved or hand-written numerical baseline is unverified and detached from an app revision. The report is not accepted as input by the Workbench. To use the suggestion, return to the Workbench with the original proposal, revalidate against the current draft, and explicitly Apply. The portable review source has no write path or permission to alter a rack, project, recording or clipboard.
+
+Linux supplemental evidence: compile the existing CLI target with C++20 (or directly using repository and core/dsp/include paths), then run:
+
+    python3 tests/recommend/suggestion_review_saved_smoke.py /path/to/voxgleam-suggestion-review
+
+The smoke checks actual redirected files, framing, prior neutral output, exact snapshot diffs, no-op, refusals, unchanged fixture files, and a non-importable result. An additional first-party JUCE acceptance file was passed unchanged as CLI baseline for the synthetic 75 → 97 case. macOS/Windows native execution remains separate.
 
 ## Concentrated verification after testing resumes
-Not wired into shared CMake; no build or tests were run during the user's pause. When authorized, create one optional target voxgleam-suggestion-review from apps/cli/suggestion_review.cpp with C++20 and root/core/dsp/include paths. It needs no JUCE/DSP/audio device dependency beyond the existing header-only parameter validator. Combine with the next Windows/macOS batch; no standalone CI run needed.
+Use the existing optional CMake target voxgleam-suggestion-review (enable VOXGLEAM_BUILD_LOCAL_REVIEW_TOOLS). It needs no JUCE/audio device beyond the header-only parameter validator. Combine native checks with the next Windows/macOS batch.
 
 1. Use locally written synthetic text fixtures only. Confirm a valid saved file redirected as stdin produces deterministic numeric diff; a valid no-op returns an empty list. Pipe the identical bytes, point to a terminal or device, omit the request flag, add an unexpected argument, or use --help while stdin is a delayed pipe: pipe/terminal/device/extra/missing cases fail or return static help without mistaking terminal input for a saved file.
 2. Fixtures: 4096 bytes allowed if valid, 4097 rejected; empty, whitespace-only, duplicate, forbidden output gain/path/command field, additional root property, unsupported schema, out-of-bounds, nonfinite/ambiguous numeric spellings, embedded NUL and early EOF fail closed. Include plain text and one isolated JSON fence with CRLF, especially Windows byte handling. Inspect stable file race/mtime behavior where deterministic.

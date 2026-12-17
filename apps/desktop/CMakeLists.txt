@@ -34,6 +34,19 @@ if(WIN32)
   endif()
 endif()
 
+option(VOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT "Explicit output-only AUHAL audition for Apple Silicon" OFF)
+if(VOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT)
+  if(NOT APPLE OR NOT CMAKE_HOST_APPLE OR NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR
+     NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
+     VOXGLEAM_BUILD_MAC_LIVE_LAB OR VOXGLEAM_ENABLE_DESKTOP_SMOKE)
+    message(FATAL_ERROR "Mac audition requires a native arm64 desktop with Live Lab and smoke OFF")
+  endif()
+  find_library(VOX_AUDITION_AUDIO_UNIT AudioUnit REQUIRED)
+  find_library(VOX_AUDITION_AUDIO_TOOLBOX AudioToolbox REQUIRED)
+  target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT=1)
+  target_link_libraries(VoxGleamDesktop PRIVATE ${VOX_AUDITION_AUDIO_UNIT} ${VOX_AUDITION_AUDIO_TOOLBOX})
+endif()
+
 if(APPLE)
   if(NOT VOXGLEAM_BUILD_MAC_LIVE_LAB)
     target_sources(VoxGleamDesktop PRIVATE "${PROJECT_SOURCE_DIR}/core/rack/endpoint_inventory_macos.cpp")

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <iomanip>
 #include <locale>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -21,14 +22,19 @@ namespace review=voxgleam::recommend::suggestion;
 namespace dsp=voxgleam::dsp;
 constexpr std::size_t limit=4096; // Same upper bound as suggestion::Review.
 constexpr std::string_view inputFlag="--review-saved-stdin";
+constexpr std::string_view pairFlag="--review-paired-stdin";
 constexpr std::string_view baseFlag="--baseline";
 constexpr std::string_view neutral="neutral-v1";
+constexpr std::string_view snapshot="saved-tone-v1";
 enum Exit { success=0, usageError=2, badInput=3, rejected=4, writeFailed=5 };
 
 void usage(std::FILE* file) {
     std::fputs("Usage: voxgleam-suggestion-review --review-saved-stdin --baseline neutral-v1"
                " < approved-local-suggestion.json\n"
-               "Read-only parameter diff against fixed neutral-v1; no project or Apply authority.\n",file);
+               "       voxgleam-suggestion-review --review-paired-stdin --baseline saved-tone-v1"
+               " < paired-input.txt\n"
+               "Pair: a complete saved v1 tone JSON followed by one v1 proposal.\n"
+               "Read-only, offline parameter diff; no project or Apply authority.\n",file);
 }
 struct Stamp {
     std::uintmax_t size{},device{},inode{};
@@ -86,11 +92,38 @@ const char* category(review::Error e) noexcept {
     }
 }
 
-std::string changes(const dsp::Params& before,const dsp::Params& after) {
+// Separate only the two inputs in the user's already-open regular file.
+// This scanner grants nothing: the closed reader checks both objects and
+// the first is required to contain every known tone field.
+std::optional<std::size_t> baselineEnd(std::string_view pair) noexcept {
+    constexpr std::string_view whitespace=" \r\n\t";
+    const auto first=pair.find_first_not_of(whitespace);
+    if (first==std::string_view::npos || pair[first]!='{') return {};
+    bool quoted=false;
+    unsigned depth=0;
+    for (auto i=first;i<pair.size() && i<limit;++i) {
+        const auto c=pair[i];
+        if (c=='\\') return {}; // Complete v1 baseline has no escaped keys/values.
+        if (c=='"') { quoted=!quoted; continue; }
+        if (quoted) continue;
+        if (c=='{' && ++depth>2) return {};
+        if (c=='}' && --depth==0) return i+1;
+    }
+    return {};
+}
+
+std::optional<dsp::Params> readBaseline(std::string_view bytes) noexcept {
+    dsp::Params tone;
+    if (review::detail::Reader(bytes,review::detail::Reader::Coverage::completeTone).read(tone)
+        !=review::Error::ok) return {};
+    return tone;
+}
+
+std::string changes(const dsp::Params& before,const dsp::Params& after,std::string_view baseline) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
     out<<"{\"schemaVersion\":1,\"kind\":\"offline-suggestion-dry-run\","
-         "\"baseline\":\"neutral-v1\",\"projectBound\":false,\"applied\":false,\"changes\":[";
+         "\"baseline\":\""<<baseline<<"\",\"projectBound\":false,\"applied\":false,\"changes\":[";
     bool first=true;
     const auto number=[&](double x,bool nullWhenOff) {
         if (x==0 && nullWhenOff) out<<"null";
@@ -131,18 +164,25 @@ bool emit(const std::string& data) {
 
 int main(int argc,char** argv) try {
     if (argc==2 && std::string_view(argv[1])=="--help") { usage(stdout); return success; }
-    if (argc!=4 || std::string_view(argv[1])!=inputFlag || std::string_view(argv[2])!=baseFlag ||
-        std::string_view(argv[3])!=neutral) {
+    const auto has=[&](std::string_view operation,std::string_view mode) noexcept {
+        return argc==4 && std::string_view(argv[1])==operation &&
+            std::string_view(argv[2])==baseFlag && std::string_view(argv[3])==mode;
+    };
+    const bool pair=has(pairFlag,snapshot);
+    if (!pair && !has(inputFlag,neutral)) {
         usage(stderr);  // No input inspection/read before the exact local-user operation.
         return usageError;
     }
 
+    const auto byteLimit=pair ? limit*2 : limit;
     Stamp start{};
-    if (!inspectStdin(start) || start.size==0 || start.size>limit || !allowExactBytes()) {
-        std::fputs("Refused: stdin must be the complete, already-opened regular suggestion file (1-4096 bytes).\n",stderr);
+    if (!inspectStdin(start) || start.size==0 || start.size>byteLimit || !allowExactBytes()) {
+        std::fputs(pair ? "Refused: stdin must be the complete, already-opened regular review pair (1-8192 bytes).\n"
+                        : "Refused: stdin must be the complete, already-opened regular suggestion file (1-4096 bytes).\n",
+                   stderr);
         return badInput;
     }
-    std::array<char,limit+1> input{};
+    std::array<char,limit*2+1> input{};
     // Read one extra byte to notice common concurrent changes. No path
     // reopen, other descriptor, text conversion, or reading after the limit.
     const auto n=std::fread(input.data(),1,static_cast<std::size_t>(start.size)+1,stdin);
@@ -152,19 +192,39 @@ int main(int argc,char** argv) try {
         return badInput;
     }
 
-    // Fixed synthetic/offline state. Not a check of any running app or
-    // the user's transport status. This executable never invokes Apply.
-    constexpr dsp::Params baseline{};
+    std::string_view proposal(input.data(),n);
+    dsp::Params baseline{};
+    if (pair) {
+        const auto split=baselineEnd(proposal);
+        const auto saved=split ? readBaseline(proposal.substr(0,*split)) : std::nullopt;
+        if (!saved) {
+            std::fputs("Review refused: invalid_saved_tone_baseline.\n",stderr);
+            return rejected;
+        }
+        baseline=*saved;
+        proposal.remove_prefix(*split);
+        // Account for the saved file's one optional record newline. Any
+        // additional padding still counts against the existing proposal cap.
+        if (proposal.starts_with("\r\n")) proposal.remove_prefix(2);
+        else if (proposal.starts_with("\n")) proposal.remove_prefix(1);
+        if (proposal.find_first_not_of(" \r\n\t")==std::string_view::npos) {
+            std::fputs("Review refused: missing_proposal.\n",stderr);
+            return rejected;
+        }
+    }
+    const auto baselineName=pair ? snapshot : neutral;
+    // Detached tone values only. The snapshot is not proof of an App, its
+    // current revision, or provenance. No Apply capability is created.
     review::Target isolated{baseline,review::Transport::stopped,review::Transport::stopped,1};
     review::Review reader(isolated);
-    const auto staged=reader.stage(std::string_view(input.data(),n));
+    const auto staged=reader.stage(proposal);
     if (staged.error==review::Error::noChange)
-        return emit(changes(baseline,baseline))?success:writeFailed;
+        return emit(changes(baseline,baseline,baselineName))?success:writeFailed;
     if (staged.error!=review::Error::ok || !staged.preview) {
         std::fprintf(stderr,"Suggestion refused: %s.\n",category(staged.error));
         return rejected;
     }
-    return emit(changes(staged.preview->before,staged.preview->after))?success:writeFailed;
+    return emit(changes(staged.preview->before,staged.preview->after,baselineName))?success:writeFailed;
 } catch(...) {
     std::fputs("Review failed; nothing applied.\n",stderr);
     return writeFailed;

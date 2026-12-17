@@ -21,6 +21,14 @@
 #include "core/use_case/suggestion_draft.hpp"
 #include "core/use_case/export_choice.hpp"
 #include "core/use_case/publish.hpp"
+#if defined(VOXGLEAM_PROJECT_OPEN_FIXTURE) && defined(VOXGLEAM_SYNTHETIC_MAC_ANALYSIS)
+#define VG_MAC_ANALYSIS 1 // test TU supplies a synthetic output, never a native unit
+#elif JUCE_MAC && defined(VOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT) && VOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT
+#include "mac_analysis_output.hpp"
+#define VG_MAC_ANALYSIS 1
+#else
+#define VG_MAC_ANALYSIS 0
+#endif
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -748,20 +756,29 @@ public:
         pickOutput.onClick = [this] { pick(false, true); };
         analyze.onClick = [this] { startRun(); };
         cancel.onClick = [this] { worker.request_stop(); cancel.setEnabled(false); statusText(tr("正在取消…")); };
-#if JUCE_WINDOWS
+#if JUCE_WINDOWS || VG_MAC_ANALYSIS
         refresh.onClick = [this] { enumerate(); };
         addAndMakeVisible(copyListen);
         copyListen.setName(copyListen.getButtonText());
+#if VG_MAC_ANALYSIS
+        copyListen.setTooltip(tr("在访达中定位试听 WAV，不启动播放"));
+        devices.setTitle(tr("选择试听输出，不打开麦克风"));
+#else
         copyListen.setTooltip(tr("复制仅含字母 WAV 的目录路径，不启动播放"));
+#endif
         copyListen.onClick = [this] { locateAudition(); };
         addAndMakeVisible(disconnectListen);
         disconnectListen.setName(disconnectListen.getButtonText());
         disconnectListen.setTooltip(tr("关闭应用的试听输出。不会刷新或切换设备。"));
         disconnectListen.onClick = [this] {
+#if VG_MAC_ANALYSIS
+            if (rackVisible || !output.opened() || !releaseMacOutput()) return;
+#else
             if (interactionsLocked() || !isolatedAnalysisOwner() || !output.opened()) return;
             const auto position=output.player.position();
             pendingSeek=clipsReady && position<static_cast<size_t>(clipsReady->length) ? position : 0;
             output.close(); // Existing app-side close path; no hardware drain claim.
+#endif
             devices.setSelectedId(0,dontSendNotification);
             statusText(tr("试听输出已断开，再播放需重新选设备。"));
             update();
@@ -779,9 +796,22 @@ public:
         refresh.setName(refresh.getButtonText());
         refresh.onClick = [this] { locateAudition(); };
 #endif
+#if VG_MAC_ANALYSIS
+        devices.onChange = [this] {
+            if (!releaseMacOutput()) return;
+            update(); // a choice is not a play command
+        };
+        play.onClick = [this] { playPause(); };
+        stop.onClick = [this] {
+            if (!releaseMacOutput()) return;
+            pendingSeek=0;
+            update();
+        };
+#else
         devices.onChange = [this] { stopOutput(); update(); };
         play.onClick = [this] { playPause(); };
         stop.onClick = [this] { output.player.setPlaying(false); output.player.seek(0); pendingSeek = 0; };
+#endif
         loop.setClickingTogglesState(true);
         loop.onClick = [this] { output.player.setLooping(loop.getToggleState()); };
         reveal.onClick = [this] { revealSession(false); };
@@ -877,7 +907,7 @@ public:
         openProject.setBounds(projectRow.removeFromLeft(projectRow.getWidth() / 2).reduced(0, 2));
         saveProject.setBounds(projectRow.reduced(4, 2));
         refresh.setBounds(left.removeFromBottom(26).reduced(0, 1));
-#if JUCE_WINDOWS
+#if JUCE_WINDOWS || VG_MAC_ANALYSIS
         devices.setBounds(left.removeFromBottom(33).reduced(0, 2));
         copyListen.setBounds(left.removeFromBottom(28).reduced(0, 2));
         disconnectListen.setBounds(left.removeFromBottom(28).reduced(0, 2));
@@ -965,7 +995,12 @@ private:
     bool owns(const Switch& op, ProjectPhase phase) const {
         return op && projectSwitch==op && op->phase==phase && !rackVisible;
     }
-    bool interactionsLocked() const { return busy || chooser || projectSwitch || quitAttempt; }
+    bool interactionsLocked() const {
+#if VG_MAC_ANALYSIS
+        if (macReleaseBlocked) return true;
+#endif
+        return busy || chooser || projectSwitch || quitAttempt;
+    }
     bool demoEmpty() const {
         return !rackVisible && !source && dry==File() && room==File() &&
                activeProject.empty() && session==File();
@@ -1048,6 +1083,10 @@ private:
         applyRackVisibility(next);
     }
     void applyRackVisibility(bool next) {
+#if VG_MAC_ANALYSIS
+        // Stay on Analysis until its exact registration has been retired.
+        if (next && !releaseMacOutput()) return;
+#endif
         closeDraft();
         rackVisible = next;
         if (next && (demoPending || demoLoading)) worker.request_stop();
@@ -1060,8 +1099,7 @@ private:
             pendingSeek = cursor;
             devices.setSelectedId(0,dontSendNotification);
 #if VOXGLEAM_HAS_DEVICE_WORKSPACE
-            // The current Mac Analysis port cannot open output. Replace this
-            // with a positive close receipt before enabling a native Analysis port.
+            // A paused player or EOF does not prove that an output was released.
             rackPanel.enteredRack(!output.opened());
 #endif
 #if VOXGLEAM_DESKTOP_SMOKE
@@ -1091,6 +1129,15 @@ private:
     }
     void timerCallback() override {
         if (rackVisible) return;
+#if VG_MAC_ANALYSIS
+        if (!macReleaseBlocked && ((output.deviceListStale() && devices.getNumItems()>0) ||
+                                   (output.opened() && output.failed()))) {
+            devices.clear(dontSendNotification);
+            if (!releaseMacOutput()) return;
+            statusText(tr("输出已变化。请刷新并手动选择。"));
+            update();
+        }
+#else
         if (output.deviceListStale() && devices.getNumItems() > 0) {
             stopOutput(); devices.clear(dontSendNotification);
             statusText(tr("输出列表已变化。请刷新并手动选择。"));
@@ -1100,6 +1147,7 @@ private:
             statusText(tr("输出已断开。请刷新并手动选择设备。"));
             update();
         }
+#endif
         auto pos = pendingSeek;
         if (output.opened()) pos = output.player.position();
         if (source) {
@@ -1221,15 +1269,44 @@ private:
             update();
         }
     }
+#if VG_MAC_ANALYSIS
+    bool releaseMacOutput() {
+        if (!output.opened()) return true;
+        const auto position=output.player.position();
+        if (clipsReady && position<static_cast<size_t>(clipsReady->length)) pendingSeek=position;
+        macReleaseBlocked=!output.close();
+        if (!macReleaseBlocked) return true;
+        devices.clear(dontSendNotification);
+        statusText(tr("未确认断开，请重试断开。"));
+        update();
+        return false;
+    }
+#endif
     void enumerate() {
+#if VG_MAC_ANALYSIS
+        if (interactionsLocked() || !isolatedAnalysisOwner() || !releaseMacOutput()) return;
+#endif
         output.rescan();
         devices.clear(dontSendNotification);
         auto names = output.devices();
+#if VG_MAC_ANALYSIS
+        for (int i=0;i<names.size();++i) devices.addItem(names[i],output.itemId(i));
+        devices.setSelectedId(0,dontSendNotification);
+#else
         for (int i = 0; i < names.size(); ++i) devices.addItem(names[i], i + 1);
+#endif
         statusText(names.isEmpty() ? tr("未找到输出设备；仍可分析和导出。") : output.backend() + tr("：请选择输出。"));
         update();
     }
+#if VG_MAC_ANALYSIS
+    void stopOutput() {
+        macReleaseBlocked=!output.close();
+        if (macReleaseBlocked) devices.clear(dontSendNotification);
+        pendingSeek=0;
+    }
+#else
     void stopOutput() { output.close(); pendingSeek = 0; }
+#endif
     void invalidate() {
         closeDraft();
         listenFolder=File();
@@ -1247,20 +1324,44 @@ private:
     }
     void playPause() {
         if (interactionsLocked() || !clipsReady) return;
+#if VG_MAC_ANALYSIS
+        if (!isolatedAnalysisOwner() || macReleaseBlocked) return;
+        if (output.opened() && openedItem!=devices.getSelectedId()) {
+            // A menu change can precede its asynchronous JUCE onChange.
+            releaseMacOutput(); update(); return;
+        }
+#endif
         if (devices.getSelectedId() <= 0) {
             enumerate();
             return;
         }
         if (!output.opened()) {
+#if VG_MAC_ANALYSIS
+            openedItem=devices.getSelectedId();
+            const auto error=output.open(openedItem,clipsReady);
+            if (error.isNotEmpty()) {
+                macReleaseBlocked=output.opened();
+                devices.clear(dontSendNotification);
+                statusText(error); update(); return;
+            }
+#else
             const auto error = output.open(devices.getText(), *clipsReady);
             if (error.isNotEmpty()) {
                 devices.setSelectedId(0, dontSendNotification);
                 statusText(error); return;
             }
+#endif
             output.player.select(selected);
             output.player.setLooping(loop.getToggleState());
             output.player.seek(pendingSeek);
         }
+#if VG_MAC_ANALYSIS
+        if (output.failed()) {
+            devices.clear(dontSendNotification);
+            if (releaseMacOutput()) statusText(tr("试听输出已变化。请重新选择。"));
+            update(); return;
+        }
+#endif
         if (!output.player.isPlaying() && output.player.position() >= static_cast<size_t>(clipsReady->length))
             output.player.seek(0);
         output.player.setPlaying(!output.player.isPlaying());
@@ -1457,7 +1558,11 @@ private:
     std::uint64_t draftOwnerEpoch_{};
     std::array<TextButton, 4> buttons;
     ComboBox goal, devices, channel;
-#if JUCE_WINDOWS
+#if VG_MAC_ANALYSIS
+    TextButton copyListen{tr("定位试听目录")}, disconnectListen{tr("断开试听输出")};
+    bool macReleaseBlocked{};
+    int openedItem{};
+#elif JUCE_WINDOWS
     TextButton copyListen{tr("复制试听目录路径")}, disconnectListen{tr("断开试听输出")};
 #else
     Label playbackMode;
@@ -1469,7 +1574,11 @@ private:
     Wave wave;
     File dry, room, parent, session, exported;
     std::optional<Source> source;
+#if VG_MAC_ANALYSIS
+    std::shared_ptr<const ClipSet> clipsReady;
+#else
     std::unique_ptr<ClipSet> clipsReady;
+#endif
     std::unique_ptr<FileChooser> chooser;
     std::uint64_t chooserEpoch{};
     bool projectChooser{};
@@ -1484,12 +1593,23 @@ private:
     uint64_t start{}, end{}, generation{};
     size_t selected{}, pendingSeek{};
     bool busy{}, revealed{}, rackVisible{}, demoPending{}, demoLoading{};
+#if VG_MAC_ANALYSIS
+    MacAnalysisOutput output;
+#else
     Output output;
+#endif
     std::jthread worker;
 };
 
 void Workbench::requestWorkbenchQuit() {
     if (quitAttempt) return;
+#if VG_MAC_ANALYSIS
+    if (output.opened()) {
+        if (!releaseMacOutput()) return;
+        devices.setSelectedId(0,dontSendNotification);
+        update();
+    }
+#endif
 #if JUCE_WINDOWS
     using analysisOutput::HeldOutputBlocker;
     if (output.opened() && isolatedAnalysisOwner()) {
@@ -1594,7 +1714,17 @@ void Workbench::update() {
     wave.locked = locked || !channelReady;
     if (wave.locked || !hasSource || wave.a!=start || wave.b!=end) wave.cancelDrag();
     wave.channel = channelReady ? (stereo ? channel.getSelectedId() - 1 : 0) : -1;
-#if JUCE_WINDOWS
+#if VG_MAC_ANALYSIS
+    play.setEnabled(!locked && ready && !macReleaseBlocked);
+    loop.setEnabled(!locked && ready && !macReleaseBlocked);
+    refresh.setEnabled(!locked && !macReleaseBlocked);
+    devices.setEnabled(!locked && !macReleaseBlocked && devices.getNumItems()>0);
+    copyListen.setEnabled(!rackVisible && !locked && ready);
+    disconnectListen.setVisible(!rackVisible && output.opened());
+    disconnectListen.setEnabled(!rackVisible && output.opened());
+    disconnectListen.setButtonText(macReleaseBlocked?tr("重试断开"):tr("断开试听输出"));
+    if (macReleaseBlocked) statusText(tr("未确认断开，请重试断开。"));
+#elif JUCE_WINDOWS
     play.setEnabled(!locked && ready); loop.setEnabled(!locked && ready);
     refresh.setEnabled(!locked); devices.setEnabled(!locked);
     copyListen.setEnabled(!rackVisible && !locked && ready);
@@ -1661,7 +1791,7 @@ void Workbench::update() {
         }
         if (revealed) info += "\n\n" + revealedText;
         else if (ready) {
-#if JUCE_WINDOWS
+#if JUCE_WINDOWS || VG_MAC_ANALYSIS
             info += "\n\n" + tr("先听 A–D，再选偏好或无偏好。");
 #else
             const auto last = String::charToString(static_cast<juce_wchar>('A' + clipsReady->count - 1));
@@ -1837,7 +1967,7 @@ void Workbench::startRun() {
                 safe->session = result->folder;
                 safe->diagnostics = result->report;
                 safe->clipsReady = std::move(result->audio);
-#if JUCE_WINDOWS
+#if JUCE_WINDOWS || VG_MAC_ANALYSIS
                 safe->statusText(tr("盲听就绪。选择输出后播放。"));
 #else
                 safe->statusText(tr("试听 WAV 已生成。"));
@@ -2143,6 +2273,11 @@ void Workbench::loadCheckedProject(const Switch& op) {
             if (!safe || safe->generation!=gen || !safe->owns(op,ProjectPhase::load)) return;
             const auto apply=opened && !token.stop_requested() && !safe->hasOpenDraft() &&
                              safe->projectEdits()==op->original;
+#if VG_MAC_ANALYSIS
+            if (apply && !safe->releaseMacOutput()) {
+                safe->finishSwitch(op,tr("试听输出尚未断开，未切换工程。")); return;
+            }
+#endif
             if (apply && op->replacingDry) {
                 // Keep the old project and its preview until the replacement commits.
                 safe->invalidate();

@@ -50,7 +50,9 @@ namespace detail {
 // text, paths, plugin IDs, output gain, transport, commands or nested values.
 class Reader {
 public:
-    explicit Reader(std::string_view text) : begin_(text.data()), remaining_(text) {}
+    enum class Coverage { proposedKeys, completeTone };
+    explicit Reader(std::string_view text,Coverage coverage=Coverage::proposedKeys)
+        : begin_(text.data()), remaining_(text), coverage_(coverage) {}
     [[nodiscard]] Problem problem(Error error) const noexcept {
         if (error==Error::forbidden || error==Error::duplicate) return keyProblem_;
         if (error==Error::outOfRange) return rangeProblem_;
@@ -89,6 +91,7 @@ public:
 private:
     const char* begin_;
     std::string_view remaining_;
+    Coverage coverage_;
     Problem keyProblem_{}, rangeProblem_{}, valueProblem_{};
     static constexpr std::string_view spaces=" \n\r\t";
     void trim() noexcept {
@@ -177,6 +180,7 @@ private:
             }
         } while (token(","));
         for (const auto& field:allowed) {
+            if (coverage_==Coverage::completeTone && !field.seen) return Error::syntax;
             if (!field.value.length) continue;
             const auto value=*field.dest;
             const auto* band = field.name.starts_with("eq[0].") ? &p.eq[0] :

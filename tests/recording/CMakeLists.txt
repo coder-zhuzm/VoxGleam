@@ -21,3 +21,10 @@ target_include_directories(vg_recover_take_fixture PRIVATE "${CMAKE_CURRENT_LIST
 add_test(NAME vg_recover_take
   COMMAND "${CMAKE_COMMAND}" -E env "VOX_RECOVERY_FIXTURE=$<TARGET_FILE:vg_recover_take_fixture>"
           "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_LIST_DIR}/test_recover_take.py")
+
+add_executable(vg_raw_input_take raw_input_take_test.cpp)
+target_compile_features(vg_raw_input_take PRIVATE cxx_std_20)
+target_include_directories(vg_raw_input_take PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../..")
+target_link_libraries(vg_raw_input_take PRIVATE Threads::Threads)
+add_test(NAME vg_raw_input_take COMMAND vg_raw_input_take)
+set_tests_properties(vg_raw_input_take PROPERTIES TIMEOUT 15)
