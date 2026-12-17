@@ -43,3 +43,10 @@ jobs:
           "$d/parity" "$d/parity-data"
           c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I. tests/mac_raw_producer_proof/writer_to_immutable_analysis_test.cpp -o "$d/analysis"
           "$d/analysis" "$d/analysis-data"
+      - name: Verify the isolated diagnostic API and exact time ceiling
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d)"
+          c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I. tests/mac_analysis_snapshot_intake/snapshot_diagnostic.cpp -o "$d/diagnostic"
+          "$d/diagnostic"
