@@ -132,8 +132,25 @@ public:
     void closeButtonPressed() override { juce::MessageManager::getInstance()->stopDispatchLoop(); }
 };
 
+struct BlockedReaders {
+    std::atomic_bool inventoryEntered{}, backingEntered{}, releaseReader{}, releaseThread{}, inThreadTail{},
+        inventorySawStop{}, backingSawStop{};
+    std::atomic<unsigned> inventoryCalls{};
+    static void wait(const std::atomic_bool& go) {
+        while(!go.load()) std::this_thread::sleep_for(1ms);
+    }
+    struct NativeThreadCleanup {
+        std::shared_ptr<BlockedReaders> hold;
+        ~NativeThreadCleanup() {
+            hold->inThreadTail=true;
+            BlockedReaders::wait(hold->releaseThread);
+        }
+    };
+};
+
 class UiFixture final : private juce::Timer {
-    enum class Stage { wav, mp3, cancelling, cancelled, timedOut, stale, leaving, left, done };
+    enum class Stage { wav, mp3, cancelling, cancelled, timedOut, stale, leaving, left,
+                       bothReaders, threadExit, retired, newInventory, done };
     using Pixels=std::vector<std::uint8_t>;
 public:
     UiFixture() {
@@ -145,9 +162,38 @@ public:
         choice(input.wav);
         startTimer(10);
     }
-    ~UiFixture() override { stopTimer(); window.clearContentComponent(); }
+    ~UiFixture() override {
+        stopTimer(); window.clearContentComponent();
+        fakes->releaseReader=true; fakes->releaseThread=true;
+    }
     bool passed() const noexcept { return stage==Stage::done; }
 private:
+    ::desktop::RackPanel::Readers wire() {
+        return {
+            [fake=fakes](std::stop_token stop) -> voxgleam::rack::Inventory {
+                if(++fake->inventoryCalls==1) {
+                    thread_local BlockedReaders::NativeThreadCleanup retire{fake};
+                    fake->inventoryEntered=true;
+                    BlockedReaders::wait(fake->releaseReader);
+                    fake->inventorySawStop=stop.stop_requested();
+                }
+                return {voxgleam::rack::InventoryStatus::ok,7,8,3};
+            },
+            [fake=fakes](const fs::path& p,std::stop_token stop) {
+                if(p.filename()=="strict-drain.mp3") {
+                    fake->backingEntered=true;
+                    BlockedReaders::wait(fake->releaseReader);
+                    fake->backingSawStop=stop.stop_requested();
+                }
+                return voxgleam::desktop::rackPreviewProofRead(p,stop);
+            },
+        };
+    }
+    juce::TextButton& scanButton() {
+        auto* b=dynamic_cast<juce::TextButton*>(panel.findChildWithID("rack.inventory"));
+        require(b!=nullptr,"missing inventory action");
+        return *b;
+    }
     juce::TextButton& importButton(bool cancelling) {
         const auto text=juce::String::fromUTF8(cancelling?"取消导入":"导入伴奏");
         for (int i=0;i<panel.getNumChildComponents();++i)
@@ -240,8 +286,45 @@ private:
                     confirmKeepsOld("rack leave/reenter despite late worker success");
                     require(input.sameOriginal(),"source WAV was modified");
                     std::puts("PASS synthetic WAV bytes unchanged and no native picker, audio output or MP3 decoder");
+                    scanButton().onClick();
+                    choice(input.virtualFile("strict-drain.mp3"));
+                    next(Stage::bothReaders); return;
+                case Stage::bothReaders:
+                    if(!fakes->inventoryEntered || !fakes->backingEntered) return;
+                    earlier=panel.leave();
+                    exact=panel.leave();
+                    require(panel.state()==voxgleam::rack::PanelState::disconnected &&
+                            !panel.armEnabled() && !scanButton().isEnabled() &&
+                            !panel.readersDrained(earlier) && !panel.readersDrained(exact),
+                            "cancel/disconnected considered a drain receipt");
+                    fakes->releaseReader=true;
+                    next(Stage::threadExit); return;
+                case Stage::threadExit:
+                    if(!fakes->inThreadTail || panel.selectingBackingPreview()) return;
+                    require(fakes->inventorySawStop && fakes->backingSawStop &&
+                            !panel.readersDrained(exact) && !scanButton().isEnabled(),
+                            "reader return before thread cleanup counted as drain");
+                    confirmKeepsOld("both readers returned, inventory owner still held by thread cleanup");
+                    fakes->releaseThread=true;
+                    next(Stage::retired); return;
+                case Stage::retired:
+                    if(!panel.readersDrained(exact)) return;
+                    require(!panel.readersDrained(earlier) && scanButton().isEnabled(),"old leave ticket survived");
+                    confirmKeepsOld("newest leave drained both readers; late observations suppressed");
+                    scanButton().onClick();
+                    require(!panel.readersDrained(exact),"new inventory kept previous drain");
+                    next(Stage::newInventory); return;
+                case Stage::newInventory: {
+                    if(panel.state()!=voxgleam::rack::PanelState::candidates) return;
+                    require(fakes->inventoryCalls==2,"new inventory did not prepare its own receipt");
+                    const auto fresh=panel.leave();
+                    ::desktop::RackPanel other;
+                    require(panel.readersDrained(fresh) && !panel.readersDrained(exact) && !other.readersDrained(fresh),
+                            "drain reused older generation or wrong instance");
+                    std::puts("PASS exact RackPanel drain generation and instance, no device open");
                     next(Stage::done); stopTimer();
                     juce::MessageManager::getInstance()->stopDispatchLoop(); return;
+                }
                 default: return;
             }
         } catch (const std::exception& e) {
@@ -252,7 +335,9 @@ private:
     }
 
     Inputs input;
-    ::desktop::RackPanel panel;
+    std::shared_ptr<BlockedReaders> fakes=std::make_shared<BlockedReaders>();
+    ::desktop::RackPanel panel{wire()};
+    ::desktop::RackPanel::ReadDrainTicket earlier,exact;
     CaseWindow window;
     Stage stage{Stage::wav};
     Clock::time_point fence=Clock::now()+4s;
