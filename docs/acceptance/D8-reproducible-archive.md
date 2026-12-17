@@ -10,6 +10,10 @@
 
 Windows 暂存见 [双端分包](D8-local-release-assets.md)，Mac 见 [本地计量依赖](D8-macos-bundled-meter.md)。需在对应候选版本源码仓使用 Python ≥3.10；Mac 归档入口需在 POSIX 环境核对实际执行位。不接收 Windows 混合工具构建目录、Mac CLI、VST3、检测程序、私有录像或录音。Mac 只做 ZIP 候选；DMG、发行者签名、公证、分发均是独立步骤，本入口不提供绕过或代替。
 
+## Windows 免装运行库要求
+
+标准 Windows ZIP 拒绝独立程序或相邻 `ebur128.dll` 对外部 VC++ 运行库的普通及延迟导入。暂存工具的诊断豁免只能列出前提，不能生成标准 ZIP。打包和下载端的离线验包分别重新检查这些二进制；仅改收据不能通过。建议以全新目录分别构建程序和 meter，使用 MSVC Release，且在首次 `project()` 前让 CMP0091 采用 NEW、`CMAKE_MSVC_RUNTIME_LIBRARY` 为 `MultiThreaded`。这项检查不代替干净系统实启动、签名或设备验证。
+
 ## 用法
 
 先打印相对路径、大小、SHA-256、规范化权限、预期依赖和目标名称。收据与所有输出请存树外的独立新文件；非零退出时可能有空的 shell 重定向文件，不是有效收据。

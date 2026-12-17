@@ -130,7 +130,8 @@ def main():
         sub.add_argument("--meter-commit", required=True)
         sub.add_argument("--meter-sha256", required=True)
         sub.add_argument("--allow-vc-runtime-prerequisite", action="store_true",
-                         help="Record recognized external x64 VC imports; does not acquire a runtime.")
+                         help="Local diagnostic only: record external x64 VC imports. "
+                              "This receipt is not eligible for the standard portable ZIP.")
         if mode == "stage":
             sub.add_argument("--program", required=True, type=Path)
             sub.add_argument("--meter", required=True, type=Path)

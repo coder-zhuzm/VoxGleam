@@ -12,6 +12,7 @@ import zipfile
 sys.dont_write_bytecode = True
 import plan_update as release
 import preflight as pf
+import windows_pe_policy as pep
 
 DOS_TIME = (1980, 1, 1, 0, 0, 0)
 MAX_TOTAL_BYTES = 2 * 1024**3 - 1024**2  # ZIP32 with room for headers/directories.
@@ -126,6 +127,8 @@ def plan(args):
     outside(args.receipt, stage_root)
     receipt, receipt_digest = release.load_object(args.receipt)
     details = release.receipt_info(receipt, args.target, args.component)
+    if args.target == "windows-x64":
+        pep.require_portable(details[3])
     release.verify_candidate(args.stage, receipt, args.target, args.component, details)
     entries, states = members(args.stage, receipt)
     name = f'VoxGleam-{receipt["projectVersion"]}-{args.target}-{args.component}.zip'
@@ -148,7 +151,10 @@ def plan(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__,
+        epilog="Standard Windows ZIPs require both the program and meter to have no external "
+               "VC++ runtime imports. On rejection, rebuild both in fresh MSVC Release trees "
+               "with CMP0091 NEW and CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded, then restage.")
     parser.add_argument("--target", required=True, choices=release.TARGETS)
     parser.add_argument("--component", required=True, choices=("desktop", "cli"))
     parser.add_argument("--stage", required=True, type=Path)

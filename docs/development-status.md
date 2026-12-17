@@ -11,6 +11,12 @@
 - **录音边界，源码 `2364daa`：**原采样率 WAV 保留 8/16/24/32 kHz，与普通 `raw.wav` 分开；[双端合成 writer 各 4/4](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49981258030)。Mac [SDK 链接及模式／时钟模拟](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49983754462/job/154070796533)与[私有本机目录不覆盖保存 4/4](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49983961641/job/154071491485)是独立候选，尚未挂载到试装版、真实耳麦或文件选择器。Windows [同一输入复核 MSVC 纯模拟 1/1](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49983961641/job/154071490934)拒绝过期授权、同名替代或不同请求；[真实系统授权](acceptance/D6-windows-recording-permission-gate.zh-CN.md)未取得，仍不启用正式录音。
 - **Mac 合体试装源码：**最新成功保存的录音旁可手动点「复制录音路径」。新录音、保存失败或离开后清除旧回执，不会自动导入或播放。[macOS 27 Apple Silicon 构建](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49988939634/job/154087629634)通过；Linux 的隔离 JUCE 窗口实测中文与空格路径、无点击不改剪贴板及旧回执清除，独立录音版亦回归。已交本机构建仍固定到原提交，不为此单独更新。
 
+### Windows 便携 ZIP 与麦克风许可夹具
+
+- Windows 常规 ZIP 的打包和下载验包都核查程序与计量 DLL 的普通及延迟导入；诊断暂存可报告外部 VC++ 依赖，但不能因此生成常规 ZIP。原运行库版的两份真实二进制被拦；已交付的静态 VC++ 版两份二进制通过重新暂存、只在本地生成常规 ZIP、解包前重扫。未重新打包发布或修改已交付版本。[维护流程](acceptance/D8-reproducible-archive.md)
+- [Windows Server 2022 合批](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50003985931/job/154136814255)：SDK 类型检查编译，授权协调器合成用例 8/8；打包回归 43 项通过、23 项因 POSIX 权限或链接条件跳过。Linux 复跑打包回归 66/66。隔离权限夹具没有调用权限对话框、打开麦克风或接入客户端，不代表 Windows 10／11 录放已验。
+- 本批另复测 44.1／48 kHz 的 180 秒干声边界、30 秒环境声边界及本地配套试听页 11/11，已同步验收清单。未更改官网、README 或现有客户端行为。
+
 下方保留此前各批证据，较早的“未接入”指该批状态。
 
 ## 已进入主线的里程碑（日期为 UTC）

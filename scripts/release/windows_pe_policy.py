@@ -156,13 +156,21 @@ def classify(imports, role, allow_vc):
     return prerequisites
 
 
-def inspect(path, state, role, allow_vc):
-    with path.open("rb") as stream:
-        image = PE(stream, state.st_size, role)
-        normal = image.imports()
-        delayed = image.imports(delay=True)
-        pf.require(bool(normal), "pe_no_static_imports")
-        runtime = classify(set(normal) | set(delayed), role, allow_vc)
-        exports = image.meter_exports() if role == "meter" else []
+def require_portable(prerequisites):
+    pf.require(not prerequisites, "windows_portable_requires_no_external_vc_runtime")
+
+
+def inspect_stream(stream, size, role, allow_vc):
+    image = PE(stream, size, role)
+    normal = image.imports()
+    delayed = image.imports(delay=True)
+    pf.require(bool(normal), "pe_no_static_imports")
+    runtime = classify(set(normal) | set(delayed), role, allow_vc)
+    exports = image.meter_exports() if role == "meter" else []
     return {**image.metadata, "imports": normal, "delayImports": delayed,
             "requiredMeterExports": exports}, runtime
+
+
+def inspect(path, state, role, allow_vc):
+    with path.open("rb") as stream:
+        return inspect_stream(stream, state.st_size, role, allow_vc)

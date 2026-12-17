@@ -6,7 +6,9 @@ From a trusted checkout with the candidate's version and dependency pins:
 
 DIR is dedicated to the four candidate files. Obtain the checksum-file digest
 separately from the build owner, not by hashing the download under review.
-This checks consistency, not publisher identity, reproducibility or launch.
+For Windows this also rejects an external VC++ runtime dependency in the EXE
+or meter DLL (including delay imports). This does not verify actual loader
+availability, publisher identity, reproducibility or launch.
 """
 import argparse
 import gzip
@@ -26,6 +28,7 @@ import archive_candidate as archive
 import compatibility_manifest as compat
 import plan_update as release
 import preflight as pf
+import windows_pe_policy as pep
 
 
 def check_sums(data, digests):
@@ -88,21 +91,53 @@ def verify_source(path, receipt, program, meter):
                "source_tree_mismatch")
 
 
+class StoredPEMember:
+    """Bounded random access to a ZIP_STORED member already hashed by check_archive."""
+    def __init__(self, stream, info, archive_size):
+        self.stream = stream
+        # ZipExtFile backward seeks replay the member. Use its verified stored
+        # bytes directly instead, without extracting or holding the whole PE.
+        pf.require(0 <= info.header_offset <= archive_size - 30, "zip_pe_member_span")
+        stream.seek(info.header_offset)
+        header = stream.read(30)
+        pf.require(len(header) == 30, "zip_pe_member_span")
+        sig, _, flags, method, _, _, crc, packed, size, name_len, extra = struct.unpack("<4s5H3I2H", header)
+        name = info.filename.encode("ascii")
+        pf.require(sig == b"PK\x03\x04" and flags == info.flag_bits == 0 and method == zipfile.ZIP_STORED
+                   and crc == info.CRC and packed == size == info.file_size and extra == 0
+                   and name_len == len(name) and stream.read(name_len) == name,
+                   "zip_pe_member_metadata")
+        self.start, self.size = stream.tell(), size
+        pf.require(self.start + size <= archive_size, "zip_pe_member_span")
+
+    def seek(self, offset):
+        pf.require(0 <= offset <= self.size, "zip_pe_member_span")
+        self.stream.seek(self.start + offset)
+
+    def read(self, count):
+        offset = self.stream.tell() - self.start
+        pf.require(0 <= offset <= self.size and 0 <= count <= self.size - offset, "zip_pe_member_span")
+        return self.stream.read(count)
+
+
 def verify_zip(path, state, receipt, program, meter):
     records = receipt["files"]
     entries = [dict(meta, path=name, mode="0755" if name == pf.GUI else "0644")
                for name, meta in sorted(records.items())]
     compat.zip_envelope(path, state, entries)
     archive.check_archive(path, entries)  # exact members, modes, sizes, CRC and SHA-256
-    inspector = pf.inspect_pe if receipt["target"] == "windows-x64" else release.mac.path_policy
-    with zipfile.ZipFile(path) as bundle:
+    windows = receipt["target"] == "windows-x64"
+    with path.open("rb") as raw, zipfile.ZipFile(raw) as bundle:
         pf.require(bundle.read("VERSION.txt").decode("utf-8-sig").strip() == receipt["projectVersion"],
                    "source_version_mismatch")
         for name, role in ((program, "desktop"), (meter, "meter")):
-            with bundle.open(name) as stream:
-                header = stream.read(pf.MB)
             record = records[name]
-            observed = inspector(header, record["size"], role)
+            if windows:
+                member = StoredPEMember(raw, bundle.getinfo(name), state.st_size)
+                observed, _ = pep.inspect_stream(member, record["size"], role, allow_vc=False)
+            else:
+                with bundle.open(name) as stream:
+                    observed = release.mac.path_policy(stream.read(pf.MB), record["size"], role)
             recorded = {field: record.get(field) for field in observed}
             pf.require(record.get("role") == role and release.canonical(observed) == release.canonical(recorded)
                        and (name != pf.GUI or record.get("ownerExecutable") is True),
@@ -129,18 +164,23 @@ def verify(args):
     program, meter, pins, prerequisites = release.receipt_info(receipt, target, "desktop")
     pf.require(receipt["sourceCommitClaim"] == commit and receipt["projectVersion"] == version
                and pins == expected_pins, "release_identity_mismatch")
+    if target == "windows-x64":
+        pep.require_portable(prerequisites)
     pf.require(all(receipt["files"][name]["size"] <= pf.MB for name in pf.DOCS), "invalid_document")
     verify_zip(root / binary, states[binary], receipt, program, meter)
     verify_source(root / source, receipt, program, meter)
     after = pf.inventory(root, names)
     pf.require(after.keys() == names and all(archive.state_key(after[n]) == archive.state_key(states[n])
                for n in names), "assets_changed")
-    return {"schema": 1, "kind": "voxgleam-offline-desktop-acceptance", "target": target,
-            "projectVersion": version, "sourceCommitClaim": commit, "checksumFileSHA256": anchor,
-            "assetsSHA256": digests, "zipMembersAndBinaryHeaders": "checked",
-            "sourceInventoryAndProvenanceReferences": "checked", "externalVCRuntimePrerequisiteDLLs": prerequisites,
-            "publisherTrust": "not_verified", "nativeSmoke": "not_verified",
-            "buildProvenance": "not_attested", "distribution": "blocked"}
+    report = {"schema": 1, "kind": "voxgleam-offline-desktop-acceptance", "target": target,
+              "projectVersion": version, "sourceCommitClaim": commit, "checksumFileSHA256": anchor,
+              "assetsSHA256": digests, "zipMembersAndBinaryHeaders": "checked",
+              "sourceInventoryAndProvenanceReferences": "checked", "externalVCRuntimePrerequisiteDLLs": prerequisites,
+              "publisherTrust": "not_verified", "nativeSmoke": "not_verified",
+              "buildProvenance": "not_attested", "distribution": "blocked"}
+    if target == "windows-x64":
+        report["windowsStaticImportsAndDelayImports"] = "checked"
+    return report
 
 
 def main():
