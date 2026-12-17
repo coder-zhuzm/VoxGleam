@@ -2,6 +2,7 @@
 // No calls to any platform permission or device.
 #include "core/recording/windows_capture_review_worker.hpp"
 #include <cstdio>
+#include <functional>
 #include <stdexcept>
 
 namespace rw=voxgleam::recording::windows_capture::review_worker;
@@ -11,8 +12,11 @@ namespace t=w::in;
 void check(bool ok,const char* why){if(!ok) throw std::runtime_error(why);}
 struct Policy final : h::PermissionSource {
     h::Access value{h::Access::allowed};
+    h::Id revision=9;
+    std::function<void()> duringRead;
     h::Evidence read(const h::Offer& o) noexcept override {
-        return {o.nonce,o.input.catalog,o.input.incarnation,9,value};
+        if (const auto hook=std::exchange(duringRead,{})) hook();
+        return {o.nonce,o.input.catalog,o.input.incarnation,revision,value};
     }
 };
 struct Authority final : rw::Authority {
@@ -156,6 +160,92 @@ int main() try {
         capture.reset();
         check(real.broker->closedIssued(real.nonce,t::raw::Drain::closedAndDrained) && !real.trace.starts,
               "correct broker acknowledged, no audio");
+    }
+    {
+        Scenario actual;
+        auto external=*actual.authority->grant;
+        const auto e=external.independentPolicy->read(external.exact);
+        auto first=actual.broker->retainedAttempt(external.exact,e);
+        const auto second=actual.broker->retainedAttempt(external.exact,e);
+        check(first && second && first->live() && !first->ownerBound() &&
+              actual.broker->phase()==h::Phase::ready && first->attempt()==actual.nonce &&
+              first->catalog()==4 && first->incarnation()==3 && first->policyRevision()==9,
+              "non-consuming observation of exact retained slot");
+        external.exact.retainedIdentity={}; // same path, revisions, nonce; not the actual Offer
+        check(!actual.broker->retainedAttempt(external.exact,e),"reconstructed Offer claims real scope");
+        actual.authority->grant=std::make_shared<rw::Approval>(external);
+        const auto restricted=actual.worker();
+        check(!restricted->review(actual.broker,actual.nonce,{1,10,true}) && !actual.trace.reviews,
+              "fabricated offer got to Windows format");
+    }
+    {
+        Scenario actual,foreign;
+        auto wrong=*foreign.authority->grant;
+        wrong.issuer=actual.broker; // brokers may both have nonce 1 and the same physical path
+        actual.authority->grant=std::make_shared<rw::Approval>(wrong);
+        const auto restricted=actual.worker();
+        check(!restricted->review(actual.broker,actual.nonce,{1,10,true}) && !actual.trace.reviews,
+              "foreign exact-looking Offer was substituted");
+    }
+    {
+        Scenario actual;
+        auto wrong=*actual.authority->grant; // genuine identity with different device path
+        const t::act::InterfaceRow row{L"wrong-capture-fake",t::act::Source::exactActiveCaptureInterface};
+        t::act::InterfaceDirectory directory{std::span(&row,1)};
+        wrong.exact.target=*directory.choose(1);
+        actual.authority->grant=std::make_shared<rw::Approval>(wrong);
+        const auto restricted=actual.worker();
+        check(!restricted->review(actual.broker,actual.nonce,{1,10,true}) && !actual.trace.reviews,
+              "copied attempt identity cannot authorize another interface");
+    }
+    {
+        Scenario actual;
+        const auto scope=actual.authority->grant;
+        const auto evidence=scope->independentPolicy->read(scope->exact);
+        const auto initial=actual.broker->retainedAttempt(scope->exact,evidence);
+        const auto worker=actual.worker();
+        check(initial && initial->live() && bool(worker->review(actual.broker,actual.nonce,{1,10,true})),
+              "read-only observation did not consume the actual Review");
+        check(!initial->live(),"pre-owner scope must expire when the owner is pinned");
+        const auto owned=actual.broker->retainedAttempt(scope->exact,evidence);
+        check(owned && owned->ownerBound() && owned->live(),"same owner scope");
+        std::jthread different([&] {
+            if(actual.broker->retainedAttempt(scope->exact,evidence)) std::terminate();
+        });
+        different.join();
+        actual.broker->observe(actual.nonce,{actual.nonce,4,3,10,h::Access::allowed});
+        check(!owned->live() && !actual.broker->retainedAttempt(scope->exact,evidence),
+              "new policy revision invalidates the old retained scope");
+    }
+    {
+        Scenario cancelledDuringRead;
+        const auto proof=cancelledDuringRead.authority->grant;
+        const auto e=proof->independentPolicy->read(proof->exact);
+        cancelledDuringRead.owned->duringRead=[&] {cancelledDuringRead.broker->cancel(cancelledDuringRead.nonce);};
+        check(!cancelledDuringRead.broker->retainedAttempt(proof->exact,e) &&
+              cancelledDuringRead.broker->phase()==h::Phase::idle,
+              "actual slot must be rechecked after the read-only issuer policy call");
+    }
+    {
+        Scenario lostBetweenSources;
+        const auto worker=lostBetweenSources.worker();
+        lostBetweenSources.owned->duringRead=[&] {lostBetweenSources.external->value=h::Access::denied;};
+        check(!worker->review(lostBetweenSources.broker,lostBetweenSources.nonce,{1,10,true}) &&
+              !lostBetweenSources.trace.reviews,
+              "independent policy changed during issuer scope read, never send SDK Review");
+    }
+    {
+        Scenario quietRevoke;
+        const auto proof=quietRevoke.authority->grant;
+        const auto e=proof->independentPolicy->read(proof->exact);
+        check(bool(quietRevoke.broker->retainedAttempt(proof->exact,e)),"valid original scope");
+        ++quietRevoke.owned->revision;
+        check(!quietRevoke.broker->retainedAttempt(proof->exact,e),"every use checks live issuer policy");
+        ++quietRevoke.external->revision;
+        check(!quietRevoke.broker->retainedAttempt(proof->exact,proof->independentPolicy->read(proof->exact)),
+              "both current policy revisions must agree with the retained epoch");
+        quietRevoke.selected.revoke();
+        check(!quietRevoke.broker->retainedAttempt(proof->exact,e),"invalidated target not reselected");
     }
     {
         Scenario stale;

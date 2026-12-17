@@ -50,12 +50,17 @@ public:
     virtual std::optional<Descriptor> inspected(const in::Port&) noexcept=0;
 };
 
+inline bool boundApproval(const Approval& a,const std::shared_ptr<ho::Broker>& broker,Id nonce) noexcept {
+    return broker && a.issuer.lock()==broker && nonce && a.exact.nonce==nonce &&
+        a.exact.input.input && a.exact.input.catalog && a.exact.input.incarnation &&
+        a.exact.target.active() && a.independentPolicy && a.policyRevision;
+}
 inline bool fresh(const Approval& a,const std::shared_ptr<ho::Broker>& broker,Id nonce) noexcept {
-    if (!broker || a.issuer.lock()!=broker || !nonce || a.exact.nonce!=nonce ||
-        !a.exact.input.input || !a.exact.input.catalog || !a.exact.input.incarnation ||
-        !a.exact.target.active() || !a.independentPolicy || !a.policyRevision) return false;
+    if (!boundApproval(a,broker,nonce)) return false;
     // Both the external trusted lease and the issuer agree. Neither a
     // successful SDK call nor a status logger can create either evidence.
+    // For retained Review/Record additionally validate the actual slot via
+    // retainedFresh(); issued streams no longer hold a retained cookie.
     const auto independent=a.independentPolicy->read(a.exact);
     const auto issued=broker->permission(a.exact);
     return independent.policyRevision==a.policyRevision && issued.policyRevision==a.policyRevision &&
@@ -74,12 +79,13 @@ public:
                                            Id nonce,ho::ReviewAction action) noexcept override {
         if (!local() || approval_ || !real(action) || !broker || broker->phase()!=ho::Phase::ready) return {};
         const auto grant=authority_->current(*broker,nonce);
-        if (!grant || !fresh(*grant,broker,nonce)) return {};
+        if (!retainedFresh(grant,broker,nonce)) return {};
         const auto reviewed=ops_->review(broker,nonce,action);
         if (!reviewed || reviewed->gesture!=action.gesture || reviewed->view!=action.view ||
             !reviewed->format.valid() || (grant->exact.input.rate && reviewed->format.rate!=grant->exact.input.rate) ||
             (grant->exact.input.channels && reviewed->format.channels!=grant->exact.input.channels) ||
-            broker->phase()!=ho::Phase::reviewed || !isCurrent(grant,broker,nonce)) {
+            broker->phase()!=ho::Phase::reviewed || !isCurrent(grant,broker,nonce) ||
+            !retainedFresh(grant,broker,nonce,true)) {
             broker->cancel(nonce);
             return {};
         }
@@ -95,13 +101,17 @@ public:
             action.view!=review_->view || ticket!=review_->gesture || channel>=review_->format.channels ||
             broker->phase()!=ho::Phase::reviewed) return {};
         used_=true; // never reissue after an attempted ownership transfer
-        if (!isCurrent(approval_,broker,nonce)) {broker->cancel(nonce); return {};}
+        if (!isCurrent(approval_,broker,nonce) || !retainedFresh(approval_,broker,nonce,true)) {
+            broker->cancel(nonce);
+            return {};
+        }
         auto value=ops_->take(broker,nonce,action,ticket,channel);
         if (!value) {broker->cancel(nonce); return {};}
         const auto& wanted=approval_->exact;
         const auto& got=value->proof.sameOffer;
         const auto& c=got.input;
-        const auto match=value->issuer==broker && got.nonce==nonce && c.input==wanted.input.input &&
+        const auto match=value->issuer==broker && got.nonce==nonce &&
+            got.retainedIdentity.same(wanted.retainedIdentity) && c.input==wanted.input.input &&
             c.catalog==wanted.input.catalog && c.incarnation==wanted.input.incarnation &&
             got.target.pathForActivation()==wanted.target.pathForActivation() &&
             c.rate==review_->format.rate && c.channels==review_->format.channels && c.monoChannel==channel &&
@@ -124,6 +134,7 @@ public:
                          const in::Control& ctl) noexcept override {
         if (!routeCurrent(port) || bindTried_ || !used_ || format!=expected_.format ||
             proof.currentAccess!=relay_ || proof.sameOffer.nonce!=expected_.authorization ||
+            !proof.sameOffer.retainedIdentity.same(approval_->exact.retainedIdentity) ||
             proof.sameOffer.input!=exactChoice_ ||
             proof.sameOffer.target.pathForActivation()!=approval_->exact.target.pathForActivation() ||
             ctl.revoked() || ctl.stopping()) return false;
@@ -142,6 +153,21 @@ private:
     bool local() const noexcept {
         return owner_==std::this_thread::get_id() &&
             apartment_ && ops_ && authority_ && apartment_->currentOwnerMta();
+    }
+    bool retainedFresh(const std::shared_ptr<const Approval>& grant,const std::shared_ptr<ho::Broker>& broker,
+                       Id nonce,bool requireBound=false) noexcept {
+        if (!grant || !boundApproval(*grant,broker,nonce) || authority_->current(*broker,nonce)!=grant) return false;
+        const auto& a=*grant;
+        const auto independent=a.independentPolicy->read(a.exact);
+        if (independent.policyRevision!=a.policyRevision) return false;
+        const auto observed=broker->retainedAttempt(a.exact,independent);
+        if (!observed || (requireBound && !observed->ownerBound()) ||
+            observed->attempt()!=nonce || observed->policyRevision()!=a.policyRevision ||
+            observed->catalog()!=a.exact.input.catalog || observed->incarnation()!=a.exact.input.incarnation)
+            return false;
+        const auto latest=a.independentPolicy->read(a.exact);
+        return latest.policyRevision==a.policyRevision && ho::verifies(a.exact,latest) &&
+            authority_->current(*broker,nonce)==grant && observed->live();
     }
     bool isCurrent(const std::shared_ptr<const Approval>& grant,const std::shared_ptr<ho::Broker>& broker,
                    Id nonce) const noexcept {

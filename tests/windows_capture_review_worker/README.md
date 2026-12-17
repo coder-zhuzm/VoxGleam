@@ -13,11 +13,22 @@ An authority must create a stable immutable Approval from the application's
 actual authorized Broker offer. It supplies independent current evidence
 for the exact offer+nonce and a policy revision, and must revoke it on
 release, cancellation, topology or permission change. This candidate does
-not implement a Windows privacy or approval producer. The Broker has no
-read-only "peek current offer" API; the adapter relies on that actual-offer
-contract before Review. The native Broker always uses its retained GIT
-cookie, and the adapter independently compares the delivered Offer, port
-identity, chosen channel and current relay before binding or initializing.
+not implement a Windows privacy or approval producer. Reviewed Broker
+Offers now carry an opaque attempt identity created by the actual Broker,
+never reconstructed from a catalog index or from matching nonce values.
+Before both Review and the distinct Record, the worker requests a fresh,
+non-consuming retained-scope observation and rechecks the independent
+policy and approval afterward. The Broker compares the supplied actual
+Offer identity and input device generations, caller's owner thread and
+both policy revisions, with the issuer policy read outside its lock. The
+observation contains no native cookie/pointer or permission and adds no
+ability to claim a loan or take ownership. Closing, owner pinning, revoke
+and target invalidation make old observations stale; every use takes a
+fresh observation and the native handoff independently checks again.
+
+At Start the native Broker always uses its retained GIT cookie, and the
+adapter independently compares the delivered actual Offer, port identity,
+chosen channel and current relay before binding or initializing.
 It does not recover, infer or search for another device. Invalid native
 deliveries are retired on the original worker and only acknowledged after
 positive close and release. Unknown close stays held.

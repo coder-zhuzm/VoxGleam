@@ -11,10 +11,57 @@ using Access=wasapi_raw::Access;
 using Id=raw::Id;
 using Cookie=std::uint32_t; // neutral identifier; not an apartment pointer
 
+// A copy from the actual retained review Offer carries this opaque
+// identity. A reconstructed Offer may describe the same path and numbers
+// but cannot acquire one. It never conveys consent or a device handle.
+class AttemptIdentity final {
+public:
+    [[nodiscard]] bool same(const AttemptIdentity& other) const noexcept {
+        return state_ && state_==other.state_;
+    }
+private:
+    friend class Broker;
+    friend class RetainedScope;
+    struct State {
+        // 0: no review owner yet; 1: permanently pinned review owner;
+        // 2: no retained client. Closing is monotonic, never armed again.
+        std::atomic<unsigned> revision{};
+    };
+    std::shared_ptr<State> state_;
+};
 struct Offer {
     Id nonce{};
     act::Target target;
     raw::Choice input; // exact same logical registration; not inferred from a string
+    AttemptIdentity retainedIdentity{};
+};
+
+// A read-only observation from the actual Broker slot. No native pointer,
+// cookie, format, or permission grant. live() only tracks withdrawal and
+// device/owner lifetime; obtain a FRESH snapshot and independent permission
+// again before each action. Neither binding a port nor claiming a loan
+// accepts this object as authority.
+class RetainedScope final {
+public:
+    [[nodiscard]] bool live() const noexcept {
+        const auto state=state_.lock();
+        return state && state->revision.load()==observed_ && target_.active();
+    }
+    [[nodiscard]] Id attempt() const noexcept {return id_;}
+    [[nodiscard]] Id policyRevision() const noexcept {return policy_;}
+    [[nodiscard]] Id catalog() const noexcept {return choice_.catalog;}
+    [[nodiscard]] Id incarnation() const noexcept {return choice_.incarnation;}
+    [[nodiscard]] bool ownerBound() const noexcept {return observed_==1;}
+private:
+    friend class Broker;
+    RetainedScope(const Offer& actual,Id policy,unsigned owner)
+        :state_(actual.retainedIdentity.state_),target_(actual.target),choice_(actual.input),
+         id_(actual.nonce),policy_(policy),observed_(owner) {}
+    std::weak_ptr<const AttemptIdentity::State> state_;
+    act::Target target_;
+    raw::Choice choice_;
+    Id id_,policy_;
+    unsigned observed_;
 };
 struct Evidence {
     Id attempt{},catalog{},incarnation{},policyRevision{};
@@ -87,6 +134,7 @@ public:
         :cookies_(std::move(cookies)),privacy_(std::move(privacy)),
          enabled_(enabledCandidate),reviewRequired_(review==ReviewMode::required) {}
     ~Broker() {
+        withdrawRetained();
         if (relay_) relay_->store(Access::denied);
         // Last reference can be UI or callback. CookieOwner handles COM on
         // its caller, never releases un-marshaled pointers from this object.
@@ -100,7 +148,9 @@ public:
         if (!enabled_ || !cookies_ || !privacy_ || !explicitAuthorization || !selected.active() ||
             !choice.input || !choice.catalog || !choice.incarnation || phase_!=Phase::idle ||
             nonce_==std::numeric_limits<Id>::max()) return 0;
-        offer_=Offer{++nonce_,std::move(selected),choice};
+        AttemptIdentity exact;
+        if (reviewRequired_) exact.state_=std::make_shared<AttemptIdentity::State>();
+        offer_=Offer{++nonce_,std::move(selected),choice,std::move(exact)};
         phase_=Phase::waiting;
         last_=Finish::none;
         return nonce_;
@@ -120,6 +170,29 @@ public:
     [[nodiscard]] Evidence permission(const Offer& o) const noexcept {
         return privacy_?privacy_->read(o):Evidence{};
     }
+    // Read the actual native-attested retained slot without lending its
+    // GIT cookie or changing the owner/phase. Check the trusted policy on
+    // the actual stored Offer outside the mutex, then check the slot again.
+    [[nodiscard]] std::optional<RetainedScope> retainedAttempt(const Offer& independentlyBound,
+                                             const Evidence& independent) const noexcept try {
+        const auto actor=threadOwner();
+        std::optional<Offer> actual;
+        unsigned stamp{};
+        {
+            std::scoped_lock lock(mutex_);
+            if (!retainedMatches(independentlyBound,independent,actor)) return {};
+            actual=offer_;
+            stamp=offer_->retainedIdentity.state_->revision.load();
+        }
+        const auto issuerEvidence=permission(*actual);
+        {
+            std::scoped_lock lock(mutex_);
+            if (!retainedMatches(independentlyBound,independent,actor) ||
+                !stillAuthorized(issuerEvidence) ||
+                offer_->retainedIdentity.state_->revision.load()!=stamp) return {};
+            return RetainedScope(*offer_,permissionRevision_,stamp);
+        }
+    } catch (...) {return {};}
     [[nodiscard]] bool mayRegister(Id id,const Evidence& fresh) {
         std::scoped_lock lock(mutex_);
         return current(id) && phase_==Phase::opening && !cancelled_ && verifies(*offer_,fresh);
@@ -141,6 +214,7 @@ public:
                 phase_=Phase::ready;
             } else {
                 last_=cancelled_ || !offer_->target.active()?Finish::discarded:result;
+                withdrawRetained();
                 if (acquired) {cookie_=acquired; phase_=Phase::retiring; scrub=tracked=true;}
                 else finishLocked();
             }
@@ -203,6 +277,7 @@ public:
             relay_.reset();
             if (cancelled_) {
                 last_=Finish::discarded;
+                withdrawRetained();
                 phase_=Phase::retiring;
                 discard=cookie_;
             } else if (!stillAuthorized(fresh)) discard=beginRetire(fresh);
@@ -210,6 +285,7 @@ public:
                      (offer_->input.rate && offer_->input.rate!=format->rate) ||
                      (offer_->input.channels && offer_->input.channels!=format->channels)) {
                 last_=Finish::unavailable;
+                withdrawRetained();
                 phase_=Phase::retiring;
                 discard=cookie_;
             } else {
@@ -240,6 +316,7 @@ public:
             if (!stillAuthorized(fresh)) discard=beginRetire(fresh);
             else if (reviewGesture!=reviewed_->gesture || press.view!=reviewed_->view) {
                 last_=Finish::expired;
+                withdrawRetained();
                 phase_=Phase::retiring;
                 discard=cookie_;
             } else if (!channel || *channel>=reviewed_->format.channels) {
@@ -299,8 +376,10 @@ public:
         if (!current(taken.sameOffer.nonce) || phase_!=Phase::taking || cookie_!=taken.exactCookie) return {};
         if (reviewRequired_ && (!taken.reviewGesture || taken.reviewGesture!=action_ ||
             !owner_ || owner_!=threadOwner() || !launchChoice_ || offer_->input!=taken.sameOffer.input ||
+            !offer_->retainedIdentity.same(taken.sameOffer.retainedIdentity) ||
             offer_->target.pathForActivation()!=taken.sameOffer.target.pathForActivation()))
             return {};
+        withdrawRetained();
         if (relay_) relay_->store(Access::denied); // end the temporary format-only loan
         relay_.reset();
         if (!retired) {
@@ -347,6 +426,7 @@ public:
             std::scoped_lock lock(mutex_);
             if (!current(id)) return;
             cancelled_=true;
+            withdrawRetained();
             if (relay_) relay_->store(Access::denied);
             switch (phase_) {
                 case Phase::waiting: last_=Finish::discarded; finishLocked(); break;
@@ -369,6 +449,7 @@ public:
                 (permissionRevision_ && permissionRevision_!=observation.policyRevision);
             if (invalid) {
                 cancelled_=true;
+                withdrawRetained();
                 if (relay_) relay_->store(Access::denied);
             }
             revoke=invalid;
@@ -396,6 +477,20 @@ private:
         static thread_local const auto actor=std::make_shared<const bool>(true);
         return actor;
     }
+    [[nodiscard]] bool retainedMatches(const Offer& expected,const Evidence& independent,
+                                        const Actor& actor) const noexcept {
+        return reviewRequired_ && current(expected.nonce) && cookie_ && !cancelled_ &&
+               (phase_==Phase::ready || phase_==Phase::reviewed) &&
+               offer_->retainedIdentity.same(expected.retainedIdentity) &&
+               offer_->retainedIdentity.state_->revision.load()<2 &&
+               (!owner_ || owner_==actor) &&
+               offer_->target.active() && expected.target.active() &&
+               offer_->target.pathForActivation()==expected.target.pathForActivation() &&
+               offer_->input==expected.input && stillAuthorized(independent);
+    }
+    void withdrawRetained() noexcept {
+        if (offer_ && offer_->retainedIdentity.state_) offer_->retainedIdentity.state_->revision.store(2);
+    }
     [[nodiscard]] static bool validPress(ReviewAction p) noexcept {return p.explicitPress && p.gesture && p.view;}
     [[nodiscard]] bool canReview(Id id,ReviewAction p,const Actor& actor) const noexcept {
         return current(id) && !cancelled_ && (!owner_ || owner_==actor) && p.gesture>action_ &&
@@ -410,17 +505,20 @@ private:
                l.held.reviewGesture==action_ && l.gesture==action_ && l.policyRevision==permissionRevision_ &&
                l.view==view_ && owner_ && owner_==threadOwner() && relay_ && l.scopedPermission==relay_ &&
                l.held.sameOffer.input==offer_->input &&
+               offer_->retainedIdentity.same(l.held.sameOffer.retainedIdentity) &&
                l.held.sameOffer.target.pathForActivation()==offer_->target.pathForActivation();
     }
     [[nodiscard]] bool stillAuthorized(const Evidence& e) const noexcept {
         return verifies(*offer_,e) && e.policyRevision==permissionRevision_;
     }
     Cookie beginRetire(const Evidence& e) noexcept {
+        withdrawRetained();
         last_=e.access==Access::denied?Finish::denied:Finish::expired;
         phase_=Phase::retiring;
         return cookie_;
     }
     void startLoan(ReviewAction press,const Actor& actor,std::shared_ptr<std::atomic<Access>> state,Phase phase) noexcept {
+        if (!owner_ && offer_->retainedIdentity.state_) offer_->retainedIdentity.state_->revision.store(1);
         owner_=actor;
         action_=press.gesture;
         view_=press.view;
@@ -429,6 +527,7 @@ private:
     }
     [[nodiscard]] bool current(Id id) const noexcept {return id && offer_ && offer_->nonce==id;}
     void finishLocked() noexcept {
+        withdrawRetained();
         offer_.reset(); relay_.reset(); cookie_=0; permissionRevision_=0; cancelled_=false; phase_=Phase::idle;
         owner_.reset(); reviewed_.reset(); launchChoice_.reset(); action_=view_=0;
     }
