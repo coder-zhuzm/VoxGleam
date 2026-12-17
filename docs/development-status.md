@@ -2,6 +2,15 @@
 
 核对基线：[main `d144aef7`，2026-12-16 UTC](https://github.com/coder-zhuzm/VoxGleam/commit/d144aef7dd76bf5ad84e56664fb5972367827bbc)。这是开发与验收记录，不是发布公告。这里只把设备 SDK 编译、合成回归、原生文件操作和真实设备载入按原证据分别列出。项目尚无公开安装包。
 
+## 2026-12-17 · 当前可选客户端与验收边界
+
+- 核对源码基线：[`729048f`](https://github.com/coder-zhuzm/VoxGleam/commit/729048f36c8c6b4b2c3862e101da80090ff1f91a)。普通客户端仍不自动开启麦克风、监听或推流；下述可选构建不等于公开安装包。
+- **Mac 27 / Apple Silicon：**独立录音版及「经典机架＋录音」合体版均为默认关闭的可选构建，有各自的应用身份。合体版可在一个应用内做分析试听和本地单轨干声录制，不是实时机架耳返。已验证编辑未保存时阻止切页、退出等待读线程和音频释放分别确认、不会在权限回执后自动开录。[合体原生空闲开窗与退出](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49978239715) · [本机构建验证](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49979047200) · [可选构建说明](https://github.com/coder-zhuzm/VoxGleam/blob/1c0ca67441eef7e6d4dac86d38f3e46c081c38bc/ops-review/mac-rack-capture-test/README.zh-CN.md)。未用真实扬声器、麦克风或耳麦验证。
+- **Windows x64：**可选设备页可显式检查同一应用的系统麦克风状态，只读、不请求权限、不猜默认设备。[MSVC 构建及合成状态](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49978087443)。单通道 PCM24 WAV 在 [原生 Windows 模拟录音](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49978335649) 写盘验证。另有 [同一已授权客户端的只读录前格式检查](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49976614161) 和 [预审、录音分开的新旧交接测试](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49979690319)。Windows 真实系统授权、设备格式以及应用录音路径仍未验，不可凭状态文字放行。
+- **离线选择与试听：**最多选择 180 秒干声；选框变动及播放位置按样本验证。Mac 合成播放链确认 A/B/C/D 切换确实切到不同 PCM，浏览器快速切换保留位置与暂停状态。Linux 以源码 `89062ca` 运行核心 **57/57**、匿名试听页 **11/11**；合成样本不代表真实设备与听感。
+
+下方保留此前各批证据，较早的“未接入”指该批状态。
+
 ## 已进入主线的里程碑（日期为 UTC）
 
 | 日期／提交 | 已验证 | 不能据此认定 |
