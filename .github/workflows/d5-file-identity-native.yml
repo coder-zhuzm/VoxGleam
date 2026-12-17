@@ -58,7 +58,8 @@ jobs:
           target_compile_definitions(vg-file-identity PRIVATE _WIN32_WINNT=0x0A00)
           target_compile_options(vg-file-identity PRIVATE /W4 /WX /utf-8)
           '@ | Set-Content -LiteralPath (Join-Path $project 'CMakeLists.txt') -Encoding ascii
-          RunChecked cmake @('-S',$project,'-B',$build,'-G','Visual Studio 17 2022','-A','x64',"-DVG_REPO=$env:GITHUB_WORKSPACE")
+          $repository = $env:GITHUB_WORKSPACE.Replace('\','/')
+          RunChecked cmake @('-S',$project,'-B',$build,'-G','Visual Studio 17 2022','-A','x64',"-DVG_REPO=$repository")
           RunChecked cmake @('--build',$build,'--config','Release','--target','vg-file-identity')
           $test = Join-Path $build 'Release/vg-file-identity.exe'
           RunChecked $test @()
