@@ -109,3 +109,9 @@
 - Mac 主动点「定位试听目录」时，打开新建的匿名试听子目录，不定位到含揭晓信息的会话上级目录。Linux 手动复制同一类子目录路径。只放校验过的字母 WAV 副本，不改变 CLI 的会话文件、揭晓、预设或原 WAV；副本保留在所选输出位置。不是文件加密或系统访问控制。
 - 同一会话重复点击复用目录；缺档、意外文件、取消、切机架或迟到结果不触发过期的外部动作。Linux 无烟测开关实窗验证了初始无目录、主动创建、重复复用、等响四轨及揭晓／导出；并通过独立队列测试和严格 C++20／UBSan 六组夹具。原合成源未改变。
 - [macOS 27 Apple Silicon](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49934804626/job/153907399084)和 [Windows x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49934804626/job/153907398447)原生编译通过；Mac 也运行同一 helper 的六组合成测试，未打开 Finder 或音频设备。验收 ZIP 保持冻结，不含此改动。
+
+## 2026-12-17 · 离线集中回归与真机边界
+
+- 干净检出 [aa6678b](https://github.com/coder-zhuzm/VoxGleam/commit/aa6678b87c52b34ad887f5a76714b03dc07beec5)，Linux Release 配置用合成素材集中跑完 CTest **51/51**。覆盖 WAV 导入与长选区、等响盲听和导出、离线建议与参数校验、DSP、录音恢复和软件路由。另从同一检出独立运行匿名试听目录六组夹具，全通过。未启音频设备、加载第三方插件或发布安装包。
+- [Mac 首验清单](acceptance/launch-checklist.zh-CN.md)适用于此前交付的冻结 ZIP：macOS 27 Apple Silicon 上启动、整段示例生成 A/B、系统播放器试听、新 WAV 导出和完全退出后重开工程。现有包未做 Developer ID 签名或 Apple 公证，也未在用户 Mac 启动验证；不包含冻结后的改动。
+- 下一步分开验：真实 Routist R2／Windows WASAPI 或 Mac Core Audio 的耳返、录音和拔插恢复；Studio One 6／第三方插件以及 OBS／双设备路由；正式发布前的签名、公证和系统安装。Windows 本次仅原生构建验证，未交安装包。MP3 实验和未接线的控制功能不算产品发布能力。
