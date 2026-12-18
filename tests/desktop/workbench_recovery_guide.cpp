@@ -30,7 +30,15 @@ struct ProjectOpenFixture {
                   entry->getBounds().getIntersection(guide->getBounds()).isEmpty(),"insufficient usable space");
         }
         click(*entry);
+        // JUCE triggerClick dispatches asynchronously; capture diagnostics before asserting.
+        const auto until=Time::getMillisecondCounterHiRes()+3000.0;
+        while (!guide->isShowing() && Time::getMillisecondCounterHiRes()<until)
+            MessageManager::getInstance()->runDispatchLoopUntil(10);
         auto text=guide->getText();
+        std::cerr<<"navigation: showing="<<guide->isShowing()<<" readOnly="<<guide->isReadOnly()
+            <<" diagVisible="<<work.diag.isShowing()<<" enabled="<<entry->isEnabled()
+            <<" open="<<work.recoveryGuideOpen<<" offline="<<work.offlineQuitScope()
+            <<" locked="<<work.interactionsLocked()<<" text=["<<text<<"]"<<std::endl;
         check(guide->isShowing() && guide->isReadOnly() && !work.diag.isShowing() &&
               text.contains(tr("尚未校验")) && text.contains("-B scripts/recording/recover_take.py guided") &&
               text.contains("EXPORT"),"missing read-only recovery handoff");
