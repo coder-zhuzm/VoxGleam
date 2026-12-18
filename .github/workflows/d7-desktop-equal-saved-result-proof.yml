@@ -1,0 +1,57 @@
+name: D7 opened saved draft no-change native proof
+on:
+  push:
+    branches: ['verify/d7-desktop-equal-saved-proof-r2-20261218']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 92c5b2e84392dbc557ae2aa8008da8dbf60568ec
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: juce-framework/JUCE
+          ref: d6181bde38d858c283c3b7bf699ce6340c050b5d
+          path: juce-pinned
+          persist-credentials: false
+      - name: Install build and virtual display dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libx11-dev libxext-dev libxinerama-dev libxrandr-dev libxcursor-dev libfreetype6-dev libfontconfig1-dev libgl1-mesa-dev xvfb xauth ninja-build
+      - name: Configure the existing native suggestion dialog fixture
+        run: |
+          test "$(git rev-parse HEAD)" = "92c5b2e84392dbc557ae2aa8008da8dbf60568ec"
+          test "$(git rev-parse HEAD^)" = "32ee6de12a2383bbf136b26d783ebeb10d5315ae"
+          test "$(git -C juce-pinned rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          test -z "$(git status --porcelain --untracked-files=no)"
+          git show -s --format='Product SHA: %H' HEAD
+          cmake -S . -B "$RUNNER_TEMP/build-d7-dialogs" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+            -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_SUGGESTION_FIXTURE=ON \
+            "-DVOXGLEAM_JUCE_SOURCE_DIR=$PWD/juce-pinned"
+      - name: Native red then green through actual in-app chooser
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/build-d7-dialogs"
+          git restore --source=32ee6de12a2383bbf136b26d783ebeb10d5315ae -- apps/desktop/suggestion_panel.hpp
+          cmake --build "$out" --target VGSuggestionSaveFixture --parallel 2
+          exe="$(find "$out" -type f -executable \( -name 'VoxGleam suggestion save fixture' -o -name VGSuggestionSaveFixture \) -print -quit)"
+          test -n "$exe"
+          red="$(mktemp -d "$RUNNER_TEMP/d7-red.XXXXXXXX")"
+          if timeout 45s xvfb-run -a "$exe" "$red" --hosted-gui; then
+            echo "Old panel unexpectedly passed"; exit 1
+          fi
+          grep -Fx 'D7_NATIVE_DIALOGS_FAIL step=133 equal saved file displayed the old applied diff' "$red/result.txt"
+          git restore --source=HEAD -- apps/desktop/suggestion_panel.hpp
+          test -z "$(git status --porcelain --untracked-files=no)"
+          cmake --build "$out" --target VGSuggestionSaveFixture --parallel 2
+          green="$(mktemp -d "$RUNNER_TEMP/d7-green.XXXXXXXX")"
+          timeout 45s xvfb-run -a "$exe" "$green" --hosted-gui
+          grep -Fx 'D7_NATIVE_DIALOGS_PASS' "$green/result.txt"
+          test -z "$(git status --porcelain --untracked-files=no)"
