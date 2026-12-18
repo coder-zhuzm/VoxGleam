@@ -110,7 +110,23 @@ inline Resolved resolved(const File& manifest, const Project& p) {
 inline String relative(const File& manifest, const File& input) {
     const auto base = fs::canonical(nativePath(manifest).parent_path());
     const auto absolute = fs::absolute(nativePath(input)).lexically_normal();
-    auto text = pathString(absolute.lexically_relative(base));
+    auto lexical = absolute.lexically_relative(base);
+    if (lexical.empty() || *lexical.begin() == "..") {
+        // A picker may retain a directory alias above the project (e.g. /var
+        // instead of /private/var). Match the first equivalent directory in
+        // the input spelling. Keep every subsequent component uncanonicalised
+        // so resolve() still rejects file and directory links inside the project.
+        auto prefix = absolute.root_path();
+        for (const auto& part : absolute.parent_path().relative_path()) {
+            prefix /= part;
+            std::error_code ec;
+            if (fs::equivalent(prefix, base, ec) && !ec) {
+                lexical = absolute.lexically_relative(prefix);
+                break;
+            }
+        }
+    }
+    auto text = pathString(lexical);
     if (text.isEmpty()) throw Invalid("project and audio must share a folder subtree");
     const auto found = resolve(base,text);
     if (!fs::equivalent(nativePath(found),nativePath(input)))
