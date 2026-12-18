@@ -1,0 +1,27 @@
+name: Windows asynchronous input refresh
+on:
+  push:
+    branches: ['dev/windows-async-input-refresh-20261218']
+permissions:
+  contents: read
+jobs:
+  fixture:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: cmake -S tests/recording -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --config Release --target vg_windows_input_refresh_async vg_windows_input_row_lifetime
+      - run: ctest --test-dir build -C Release --no-tests=error -R "^vg_windows_input_(refresh_async|row_lifetime)$" --output-on-failure -V
+      - if: runner.os == 'Windows'
+        run: cmake -S tests/recording/windows_capture_selector_msvc -B sdk -G "Visual Studio 17 2022" -A x64
+      - if: runner.os == 'Windows'
+        run: cmake --build sdk --config Release
+      - if: runner.os == 'Windows'
+        run: ctest --test-dir sdk -C Release --no-tests=error --output-on-failure -V

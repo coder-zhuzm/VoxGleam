@@ -51,7 +51,24 @@ struct Backend {
     virtual std::unique_ptr<Worker> ownerThread() noexcept=0;
 };
 
+// Capture enumeration only. No permission prompts, graph/transport calls or
+// callback to Bridge. A supplied reader lives through its last worker read.
+class RefreshReader {
+public:
+    virtual ~RefreshReader()=default;
+    virtual sel::Read read(const sel::Refresh&)=0; // dedicated worker, claim the exact ticket once
+};
+#ifdef _WIN32
+class NativeRefreshReader final : public RefreshReader {
+public:
+    sel::Read read(const sel::Refresh& ticket) override {
+        return sel::readNativeAfterRefresh(ticket); // initializes its own WinRT MTA
+    }
+};
+#endif
+
 struct InputRow { Id catalog{},object{}; std::string name; unsigned channels{},rate{}; };
+enum class RefreshState { idle, reading, retiring };
 enum class Issue { none, inputListUnavailable, exactFormatUnavailable, inputChanged };
 enum class Mode { legacy, retainedReviewCandidate };
 
@@ -65,8 +82,9 @@ public:
     };
     using Lease=std::shared_ptr<const TransportLease>;
     Bridge(std::shared_ptr<Backend> sdk,std::shared_ptr<ho::CookieOwner> cookies,
-           std::shared_ptr<ho::PermissionSource> trusted,bool enable=false,Mode mode=Mode::legacy)
-        : sdk_(std::move(sdk)),
+           std::shared_ptr<ho::PermissionSource> trusted,bool enable=false,Mode mode=Mode::legacy,
+           std::shared_ptr<RefreshReader> refreshReader={})
+        : sdk_(std::move(sdk)),refreshReader_(std::move(refreshReader)),
           broker_(std::make_shared<ho::Broker>(cookies,trusted,enable,mode==Mode::retainedReviewCandidate?
                                                                         ho::ReviewMode::required:ho::ReviewMode::disabled)),
           workflow_(ui::Platform::windows,enable && sdk_ && cookies && trusted), mode_(mode) {}
@@ -85,6 +103,7 @@ public:
     void leave() {
         visible_=false;
         (void)workflow_.disappear();
+        abandonRefresh();
         selector_.invalidate();
         preferred_.clear();
         invalidate();
@@ -108,33 +127,49 @@ public:
             if (phase!=ho::Phase::reviewed || !review_ || !chosenChannel_) v.mayStart=false;
         } else if (phase!=ho::Phase::ready) v.mayStart=false;
         if(!allowed_) v.mayStart=false;
+        if(refreshTask_) {
+            v.permission=ui::PermissionAction::none;
+            v.mayChooseInput=v.mayChooseFolder=v.mayStart=false;
+        }
         return v;
     }
 
+    // Synchronous compatibility path. Hosts with the dedicated reader never
+    // call the blocking backend from this path, including on failure.
     [[nodiscard]] std::vector<InputRow> refresh(bool pressed) {
-        if (!pressed || !visible_ || job_ || reviewWorker_ || broker_->phase()!=ho::Phase::idle) return {};
-        invalidate();
-        preferred_.clear(); issue_=Issue::none;
-        const auto ticket=selector_.begin(true);
-        if (!ticket || !selector_.accept(*ticket,sdk_->read(*ticket)) || selector_.status()!=sel::Status::listed) {
+        if (refreshReader_ || !pressed || !canRefresh()) return {};
+        const auto ticket=beginRefresh();
+        if (!ticket) return {};
+        acceptRefresh(*ticket,sdk_->read(*ticket));
+        return preferred_;
+    }
+    // Both actions run on the presentation owner. tick() alone accepts the
+    // worker's exact ticket; leaving does not wait on WinRT or join a thread.
+    [[nodiscard]] bool requestRefresh(Id seen,bool pressed) {
+        if (!refreshReader_ || !pressed || !current(seen) || !canRefresh()) return false;
+        try {
+            const auto ticket=beginRefresh();
+            if (!ticket) return false;
+            auto work=std::make_shared<RefreshTask>(*ticket,refreshReader_);
+            refreshTask_=work;
+            std::thread([work]{work->run();}).detach();
+            return true;
+        } catch (...) {
+            refreshTask_.reset();
+            selector_.invalidate();
             issue_=Issue::inputListUnavailable;
-            return {};
+            bump();
+            return false;
         }
-        std::vector<InputRow> out;
-        for (const auto& row:selector_.items()) {
-            const auto target=selector_.choose(row.refreshed,row.slot);
-            if (!target) continue;
-            if (reviewedMode()) {
-                out.push_back({row.refreshed,row.slot,label(row.display),0,0});
-                preferred_.push_back(out.back());
-                continue; // unknown shape must not prevent exact selection
-            }
-            const auto fmt=sdk_->shape(*target);
-            if (!usable(fmt)) {issue_=Issue::exactFormatUnavailable; continue;}
-            out.push_back({row.refreshed,row.slot,label(row.display),fmt.channels,fmt.rate});
-            preferred_.push_back(out.back());
-        }
-        return out;
+    }
+    [[nodiscard]] RefreshState refreshState() const noexcept {
+        if (!refreshTask_) return RefreshState::idle;
+        return refreshTask_->ticket.active()?RefreshState::reading:RefreshState::retiring;
+    }
+    [[nodiscard]] bool cancelRefresh(Id seen,bool pressed) noexcept {
+        if (!pressed || !current(seen) || refreshState()!=RefreshState::reading) return false;
+        abandonRefresh();
+        return true;
     }
     // Owner-thread UI snapshot; never enumerates or silently selects a device.
     [[nodiscard]] std::vector<InputRow> inputRows() const {
@@ -287,6 +322,14 @@ public:
     // Owner receives an authoritative endpoint-change event with the exact
     // displayed revision (or a session-wide loss). No re-enumerate/reopen.
     void remove(Id registry,Id object) {
+        if (refreshState()==RefreshState::reading &&
+            (!registry || registry==refreshTask_->ticket.revision())) {
+            // Current enumeration may already contain the lost endpoint.
+            // Ignore events from an older, explicitly identified catalog.
+            abandonRefresh();
+            issue_=Issue::inputChanged;
+            return;
+        }
         const auto matches=[&](Id epoch,Id slot) {
             return (!registry || registry==epoch) && (!object || object==slot);
         };
@@ -308,6 +351,7 @@ public:
     }
 
     void tick() {
+        settleRefresh();
         if (!visible_ && !job_ && !attempt_ && !reviewWorker_) return;
         const auto phase=broker_->phase();
         if (phase!=lastPhase_) {lastPhase_=phase; bump();}
@@ -352,6 +396,72 @@ public:
         }
     }
 private:
+    struct RefreshTask final {
+        RefreshTask(sel::Refresh exact,std::shared_ptr<RefreshReader> source)
+            :ticket(std::move(exact)),reader(std::move(source)) {}
+        void run() noexcept {
+            try {if(ticket.active()) result=reader->read(ticket);}
+            catch (...) {}
+            done.store(true,std::memory_order_release);
+        }
+        const sel::Refresh ticket;
+        const std::shared_ptr<RefreshReader> reader;
+        sel::Read result;
+        std::atomic_bool done{};
+    };
+
+    [[nodiscard]] bool canRefresh() const noexcept {
+        return visible_ && version_ && version_!=std::numeric_limits<Id>::max() &&
+               !job_ && !reviewWorker_ && !refreshTask_ &&
+               broker_->phase()==ho::Phase::idle;
+    }
+    [[nodiscard]] std::optional<sel::Refresh> beginRefresh() {
+        invalidate();
+        preferred_.clear(); issue_=Issue::none;
+        auto ticket=selector_.begin(true);
+        if (!ticket) issue_=Issue::inputListUnavailable;
+        return ticket;
+    }
+    void acceptRefresh(const sel::Refresh& ticket,sel::Read result) {
+        if (!selector_.accept(ticket,std::move(result)) || selector_.status()!=sel::Status::listed) {
+            selector_.invalidate();
+            issue_=Issue::inputListUnavailable;
+            return;
+        }
+        std::vector<InputRow> next;
+        for (const auto& row:selector_.items()) {
+            const auto target=selector_.choose(row.refreshed,row.slot);
+            if (!target) continue;
+            if (reviewedMode()) {
+                next.push_back({row.refreshed,row.slot,label(row.display),0,0});
+                continue; // exact identity; no format probe before consent
+            }
+            const auto fmt=sdk_->shape(*target);
+            if (!usable(fmt)) {issue_=Issue::exactFormatUnavailable; continue;}
+            next.push_back({row.refreshed,row.slot,label(row.display),fmt.channels,fmt.rate});
+        }
+        preferred_=std::move(next);
+    }
+    void abandonRefresh() noexcept {
+        if (refreshState()!=RefreshState::reading) return;
+        // Revoking the ticket is also the worker's cancellation signal.
+        // No OS callback runs synchronously on the presentation owner.
+        selector_.invalidate();
+        bump();
+    }
+    void settleRefresh() {
+        if (!refreshTask_ || !refreshTask_->done.load(std::memory_order_acquire)) return;
+        auto work=std::move(refreshTask_);
+        if (visible_ && version_ && work->ticket.active()) {
+            try {acceptRefresh(work->ticket,std::move(work->result));}
+            catch (...) {
+                selector_.invalidate();
+                preferred_.clear();
+                issue_=Issue::inputListUnavailable;
+            }
+        }
+        bump();
+    }
     struct ReviewedCommand {ho::ReviewAction press; Id ticket; unsigned channel; ho::ReviewFormat format;};
     struct Job {
         Job(std::shared_ptr<Backend> s,std::shared_ptr<ho::Broker> b,ho::Offer o,raw_input::Choice choice,
@@ -569,6 +679,7 @@ private:
         return s;
     }
     std::shared_ptr<Backend> sdk_;
+    const std::shared_ptr<RefreshReader> refreshReader_;
     std::shared_ptr<ho::Broker> broker_;
     ui::Workflow workflow_;
     sel::Session selector_;
@@ -578,6 +689,7 @@ private:
     raw_input::Choice choice_;
     std::optional<ho::Offer> offer_;
     std::shared_ptr<Job> job_;
+    std::shared_ptr<RefreshTask> refreshTask_;
     const Mode mode_;
     std::shared_ptr<ReviewWorker> reviewWorker_;
     std::optional<ho::FormatReview> review_;
