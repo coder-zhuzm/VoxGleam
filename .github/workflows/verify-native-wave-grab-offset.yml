@@ -11,15 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: '3212a1f67a945e20c5e8ed4603e866948ce9fe02'
-          fetch-depth: 2
+          ref: '3d584e440c2fb7572e83c943ac0552484e9e77a0'
+          fetch-depth: 3
           persist-credentials: false
       - name: Configure exact sources and bind baseline Workbench to the same test
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = '3212a1f67a945e20c5e8ed4603e866948ce9fe02'
-          test "$(git rev-parse HEAD^)" = '6f0ffced36ea397a0e11f830b709b309a31b90a2'
+          test "$(git rev-parse HEAD)" = '3d584e440c2fb7572e83c943ac0552484e9e77a0'
+          test "$(git rev-parse HEAD~2)" = '6f0ffced36ea397a0e11f830b709b309a31b90a2'
           root="$RUNNER_TEMP/vg-wave-old"
           mkdir -p "$root/apps/desktop"
           git show '6f0ffced36ea397a0e11f830b709b309a31b90a2:apps/desktop/main.cpp' > "$root/apps/desktop/main.cpp"
