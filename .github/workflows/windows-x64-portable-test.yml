@@ -1,0 +1,144 @@
+name: Windows x64 portable test artifact for 32ee6de
+on:
+  push:
+    branches: ['verify/windows-x64-portable-test-32ee6de']
+permissions:
+  contents: read
+jobs:
+  static-desktop:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Build pinned portable ZIP, inspect it and launch from extraction
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function run([string]$exe,[string[]]$argList) {
+            & $exe @argList
+            if ($LASTEXITCODE -ne 0) { throw "$exe failed with $LASTEXITCODE" }
+          }
+          $work=Join-Path $env:RUNNER_TEMP 'vg-handoff'
+          New-Item -ItemType Directory $work | Out-Null
+          function fetchPinned([string]$folder,[string]$remote,[string]$revision) {
+            run git @('init','-q',$folder)
+            run git @('-C',$folder,'fetch','-q','--depth=1',$remote,$revision)
+            run git @('-C',$folder,'checkout','-q','--detach','FETCH_HEAD')
+            $actual=git -C $folder rev-parse HEAD
+            if ($LASTEXITCODE -ne 0 -or $actual -ne $revision) { throw 'Dependency pin mismatch.' }
+          }
+          $os=Get-CimInstance -ClassName Win32_OperatingSystem
+          Write-Host "Runner OS: $($os.Caption) $($os.Version); architecture: $($os.OSArchitecture)"
+          if (![Environment]::Is64BitProcess) { throw 'Expected a native x64 PowerShell process.' }
+          $pin='32ee6de12a2383bbf136b26d783ebeb10d5315ae'
+          $treePin='30be8b3d056f89e3535545d7c303766313a70737'
+          $src=Join-Path $work 'src'
+          fetchPinned $src 'https://github.com/coder-zhuzm/VoxGleam.git' $pin
+          $tree=git -C $src rev-parse 'HEAD^{tree}'
+          if ($LASTEXITCODE -ne 0 -or $tree -ne $treePin) { throw 'Expected exact main source tree.' }
+          run git @('-C',$src,'diff','--quiet','HEAD','--')
+          Write-Host "Source HEAD: $pin; tree: $tree"
+          $j=Join-Path $work 'juce'
+          $e=Join-Path $work 'ebur128'
+          $s=Join-Path $work 'proof'
+          fetchPinned $j 'https://github.com/juce-framework/JUCE.git' 'd6181bde38d858c283c3b7bf699ce6340c050b5d'
+          fetchPinned $e 'https://github.com/jiixyj/libebur128.git' '67b33abe1558160ed76ada1322329b0e9e058b02'
+          $recipe=Get-Content -LiteralPath (Join-Path $src 'scripts/windows-desktop-cleanroom.ps1') -Raw
+          $baseGenerator='@(''-G'', ''Visual Studio 17 2022'', ''-A'', ''x64'')'
+          $staticGenerator='@(''-G'', ''Visual Studio 17 2022'', ''-A'', ''x64'', ''-DCMAKE_POLICY_VERSION_MINIMUM=3.5'', ''-DCMAKE_POLICY_DEFAULT_CMP0091=NEW'', ''-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded'', ''-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /Brepro /OPT:REF /OPT:ICF'', ''-DCMAKE_SHARED_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /Brepro /OPT:REF /OPT:ICF'')'
+          if ([regex]::Matches($recipe,[regex]::Escape($baseGenerator)).Count -ne 1) { throw 'Exact build generator recipe did not match once.' }
+          $recipe=$recipe.Replace($baseGenerator,$staticGenerator)
+          $staticRecipe=Join-Path $work 'windows-desktop-cleanroom-static.ps1'
+          Set-Content -LiteralPath $staticRecipe -Value $recipe -Encoding utf8
+          # Production profile; do not enable project smoke, optional profiling, or device probes.
+          & $staticRecipe -Source $src -Juce $j -Ebur128 $e -Scratch $s
+          foreach ($cfg in @('build','meter-build')) {
+            $cache=Join-Path $s "$cfg/CMakeCache.txt"
+            if (!(Select-String -LiteralPath $cache -Pattern '^CMAKE_MSVC_RUNTIME_LIBRARY:[^=]+=MultiThreaded$' -Quiet)) {
+              throw "Static CRT option not set in $cfg"
+            }
+          }
+          $native=Join-Path $s 'build/apps/desktop/VoxGleamDesktop_artefacts/Release'
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          if (!(Test-Path -LiteralPath $vswhere)) { throw 'Missing VS locator for import inspection.' }
+          $vs=(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+          $dump=(Get-ChildItem -Path (Join-Path $vs 'VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe') -File | Sort-Object FullName -Descending | Select-Object -First 1)
+          if (!$dump) { throw 'Missing native x64 import inspector.' }
+          foreach ($runtime in @('VoxGleam.exe','ebur128.dll')) {
+            $bin=Join-Path $native $runtime
+            $headers=& ($dump.FullName) /NOLOGO /HEADERS $bin
+            if ($LASTEXITCODE -ne 0 -or !($headers | Select-String -Pattern '8664 machine \(x64\)')) { throw "Not a native x64 PE: $runtime." }
+            $import=& ($dump.FullName) /NOLOGO /IMPORTS $bin
+            if ($LASTEXITCODE -ne 0 -or !$import) { throw "Unable to inspect $runtime imports." }
+            $found=@($import | Select-String -Pattern '(?i)(?:(?:msvcp|vcruntime|concrt|vcomp|msvcr|vcamp|vccorlib)\d+[a-z0-9_]*\.dll|api-ms-win-crt-[a-z0-9_-]+\.dll|ucrtbased\.dll)' -AllMatches)
+            if ($found.Count -ne 0) { $found | Write-Host; throw "Dynamic Microsoft runtime imported by $runtime." }
+            Write-Host "PASS $runtime inspected: no dynamic Microsoft VC runtime in normal or delay imports."
+          }
+          $stage=Join-Path $work 'stage'
+          $extract=Join-Path $work 'extracted'
+          $packet=Join-Path $env:RUNNER_TEMP 'voxgleam-windows-portable-test'
+          $leaf='VoxGleam-Windows-x64-32ee6de-test.zip'
+          $zip=Join-Path $packet $leaf
+          $licenses=Join-Path $stage 'licenses'
+          New-Item -ItemType Directory -Path $stage,$extract,$packet,$licenses | Out-Null
+          foreach ($name in @('VoxGleam.exe','ebur128.dll')) {
+            Copy-Item -LiteralPath (Join-Path $native $name) -Destination $stage
+          }
+          Copy-Item -LiteralPath (Join-Path $src 'LICENSE') -Destination (Join-Path $licenses 'VoxGleam-MIT.txt')
+          Copy-Item -LiteralPath (Join-Path $src 'docs/third-party.md') -Destination $licenses
+          Copy-Item -LiteralPath (Join-Path $j 'LICENSE.md') -Destination (Join-Path $licenses 'JUCE-LICENSE.md')
+          Copy-Item -LiteralPath (Join-Path $e 'COPYING') -Destination (Join-Path $licenses 'libebur128-COPYING.txt')
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
+          Expand-Archive -LiteralPath $zip -DestinationPath $extract
+          if (@(Get-ChildItem -LiteralPath $extract -Force).Count -ne 3 -or
+              !(Test-Path -LiteralPath (Join-Path $extract 'licenses') -PathType Container)) {
+            throw 'Extracted portable contents did not match.'
+          }
+          foreach ($name in @('VoxGleam.exe','ebur128.dll')) {
+            $from=Get-FileHash -LiteralPath (Join-Path $native $name) -Algorithm SHA256
+            $to=Get-FileHash -LiteralPath (Join-Path $extract $name) -Algorithm SHA256
+            if ($from.Hash -ne $to.Hash) { throw "ZIP extraction changed $name." }
+            Write-Host "SHA256 $name $($from.Hash)"
+          }
+          if (@(Get-Process -Name VoxGleam -ErrorAction SilentlyContinue).Count -ne 0) { throw 'Expected a fresh CI session; will not attach.' }
+          $owned=Start-Process -FilePath (Join-Path $extract 'VoxGleam.exe') -WorkingDirectory $extract -PassThru
+          try {
+            for ($k=0; $k -lt 120; $k++) {
+              Start-Sleep -Milliseconds 250
+              $owned.Refresh()
+              if ($owned.HasExited) { throw "Native app exited before its idle window (code $($owned.ExitCode))" }
+              if ($owned.MainWindowHandle -ne [IntPtr]::Zero -and $owned.MainWindowTitle -match 'VoxGleam') { break }
+            }
+            if ($owned.MainWindowHandle -eq [IntPtr]::Zero -or $owned.MainWindowTitle -notmatch 'VoxGleam') { throw 'Idle desktop window not found' }
+            Write-Host 'PASS genuine native Windows desktop window, launched from isolated ZIP extraction.'
+            if (!$owned.CloseMainWindow() -or !$owned.WaitForExit(15000)) { throw 'Idle desktop did not close cleanly.' }
+            if ($owned.ExitCode -ne 0) { throw "Idle desktop returned $($owned.ExitCode)" }
+            Write-Host 'PASS idle desktop closed without opening an audio file, device or permissions.'
+          } finally {
+            if (!$owned.HasExited) { Stop-Process -Id $owned.Id -Force }
+            $owned.Dispose()
+          }
+          $zipHash=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath (Join-Path $packet 'SHA256SUMS.txt') -Value "$zipHash  $leaf" -Encoding ascii
+          $notice=@'
+          # VoxGleam · 声择 Windows x64 便携试装
+
+          解压 GitHub Actions 下载的外层 ZIP，再完整解压里面的 `VoxGleam-Windows-x64-32ee6de-test.zip`。在 Windows x64 图形桌面运行 `VoxGleam.exe`，让 `ebur128.dll` 保持在同目录。无需安装器，不会覆盖旧版。可用 PowerShell：`Get-FileHash .\VoxGleam-Windows-x64-32ee6de-test.zip -Algorithm SHA256`，对照 SHA256SUMS.txt。
+
+          源码固定 32ee6de12a2383bbf136b26d783ebeb10d5315ae。Windows Server 2022 x64 验证：核心回归、合成 WAV 命令行盲听、两个 PE 文件的普通和延迟 VC 运行库导入、从此 ZIP 解压后空白桌面启动和正常关闭。未验证用户机器的内建麦/扬声器、第三方宿主或 Server Core。仅供试装，未签名；遇系统拦截时保留报错，不要全局关闭 Defender 或 SmartScreen。
+
+          对应源代码与构建：
+          - VoxGleam: https://github.com/coder-zhuzm/VoxGleam/tree/32ee6de12a2383bbf136b26d783ebeb10d5315ae
+          - JUCE: https://github.com/juce-framework/JUCE/tree/d6181bde38d858c283c3b7bf699ce6340c050b5d
+          - libebur128: https://github.com/jiixyj/libebur128/tree/67b33abe1558160ed76ada1322329b0e9e058b02
+          - 在这次 GitHub Actions 运行的源码版本中查看 workflow：.github/workflows/windows-x64-portable-test.yml。该文件含固定版本和 /MT 构建配方，仓库 docs 目录含开发指南。许可证在内层 ZIP 的 licenses 目录。
+          '@
+          Set-Content -LiteralPath (Join-Path $packet 'TRYOUT.zh-CN.md') -Value $notice -Encoding utf8
+          if (@(Get-ChildItem -LiteralPath $packet -Force).Count -ne 3) { throw 'Download must contain only ZIP, instructions, and checksums.' }
+          Write-Host "PORTABLE_TEST_SHA256 $zipHash $leaf"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: VoxGleam-Windows-x64-32ee6de-test-download
+          path: ${{ runner.temp }}/voxgleam-windows-portable-test
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
