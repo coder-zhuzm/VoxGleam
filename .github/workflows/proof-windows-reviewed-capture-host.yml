@@ -1,0 +1,33 @@
+name: Verify isolated Windows reviewed recording host
+on:
+  push:
+    branches: [verify/windows-reviewed-capture-combined-20261218]
+permissions:
+  contents: read
+jobs:
+  native-reviewed-host:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: b48e6ac83f533fd0d9e227a274829e8ef0335507
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: juce-framework/JUCE
+          ref: d6181bde38d858c283c3b7bf699ce6340c050b5d
+          path: juce-checkout
+          persist-credentials: false
+      - name: Build and run pinned host with fake devices only
+        shell: pwsh
+        run: |
+          $pin = 'b48e6ac83f533fd0d9e227a274829e8ef0335507'
+          if ((git rev-parse HEAD) -ne $pin) { throw 'Source mismatch' }
+          if ((git -C juce-checkout rev-parse HEAD) -ne 'd6181bde38d858c283c3b7bf699ce6340c050b5d') { throw 'JUCE mismatch' }
+          Write-Host "VG_CANONICAL_SOURCE=$pin"
+          cmake -S tests/windows_capture_bridge/reviewed_host_fixture -B "$env:RUNNER_TEMP/vg-reviewed-host" -G "Visual Studio 17 2022" -A x64 "-DVOXGLEAM_JUCE_SOURCE_DIR=$pwd/juce-checkout"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build "$env:RUNNER_TEMP/vg-reviewed-host" --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir "$env:RUNNER_TEMP/vg-reviewed-host" -C Release --output-on-failure -V
