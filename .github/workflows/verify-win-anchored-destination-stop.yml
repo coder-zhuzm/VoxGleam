@@ -1,0 +1,62 @@
+name: Windows anchored destination stop gate
+on:
+  push:
+    branches: ['verify/win-capture-anchored-destination-stop-20261218']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 5677052d2393f6b85d27761461182580141f15dc
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Native Driver with fake IAudioClient, then unchanged synthetic PCM writer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          if ((git rev-parse HEAD) -ne '5677052d2393f6b85d27761461182580141f15dc') {throw "wrong source"}
+          Write-Host "VG_CANONICAL_SOURCE=$(git rev-parse HEAD)"
+          git restore --source ecaca28aaca16c7ef06249aa3e5bb613274272f3 -- core/recording/windows_input_transport.hpp
+          if ($LASTEXITCODE) {throw "baseline restore"}
+          cmake -S tests/recording/windows_input_reviewed_mix_msvc -B build-before -A x64 '-DCMAKE_CXX_FLAGS=/DVG_DESTINATION_BASELINE_PROOF'
+          if ($LASTEXITCODE) {throw "baseline configure"}
+          cmake --build build-before --config Release
+          if ($LASTEXITCODE) {throw "baseline build"}
+          $before = & ./build-before/Release/vg_windows_input_reviewed_mix.exe 2>&1
+          $status = $LASTEXITCODE
+          Write-Host "$before"
+          if ($status -ne 1 -or "$before" -notmatch 'native Start reached Inspect without an anchored writer') {throw "expected baseline assertion absent"}
+          git restore --source HEAD -- core/recording/windows_input_transport.hpp
+          if ($LASTEXITCODE) {throw "source restore"}
+          git diff --exit-code HEAD -- core tests
+          if ($LASTEXITCODE) {throw "wrong worktree"}
+          foreach ($suite in @('windows_input_reviewed_mix_msvc', 'windows_input_transport_msvc')) {
+            cmake -S "tests/recording/$suite" -B "build-$suite" -A x64
+            if ($LASTEXITCODE) {throw "configure $suite"}
+            cmake --build "build-$suite" --config Release
+            if ($LASTEXITCODE) {throw "build $suite"}
+            ctest --test-dir "build-$suite" -C Release -V --output-on-failure
+            if ($LASTEXITCODE) {throw "test $suite"}
+          }
+  fake-bridge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 5677052d2393f6b85d27761461182580141f15dc
+          persist-credentials: false
+      - name: Original synthetic legacy and reviewed bridge behavior
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 5677052d2393f6b85d27761461182580141f15dc
+          echo "VG_CANONICAL_SOURCE=$(git rev-parse HEAD)"
+          for source in bridge review_bridge; do
+            c++ -std=c++20 -O1 -pthread -I. -Icore/dsp/include "tests/windows_capture_bridge/$source.cpp" -o "$RUNNER_TEMP/$source"
+            "$RUNNER_TEMP/$source"
+          done
