@@ -219,10 +219,14 @@ struct ProjectOpenFixture {
                 check(w.buttons[i].getToggleState()==(i==lane),"more than one candidate button is active");
         };
         auto start=[&] {
-            click(w.refresh,[&] { return w.devices.getNumItems()==1; },"explicit refresh did not show the fixture endpoint");
-            w.devices.setSelectedId(out.itemId(0),sendNotificationSync);
-            check(!out.opened(),"selecting an output alone opened audio");
-            click(w.play,[&] { return out.player.isPlaying(); },"explicit Play did not reach the in-memory endpoint");
+            const auto beforeScan=out.scans,beforeOpen=out.opens;
+            click(w.refresh,[&] { return out.scans==beforeScan+1 && w.devices.getNumItems()==1; },
+                  "explicit refresh did not show the fixture endpoint");
+            const auto row=w.devices.getItemId(0); // Mac lease ID or Windows row ordinal.
+            w.devices.setSelectedId(row,sendNotificationSync);
+            check(row>0 && w.devices.getSelectedId()==row && !out.opened(),"bad explicit output selection");
+            click(w.play,[&] { return out.opens==beforeOpen+1 && out.player.isPlaying(); },
+                  "explicit Play did not reach the in-memory endpoint");
         };
         const auto seek=probeStart(waves,{2,1,3,0,3});
         w.wave.seek(w.start+seek);
