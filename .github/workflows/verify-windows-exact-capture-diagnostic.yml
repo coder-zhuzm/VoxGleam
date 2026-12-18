@@ -1,0 +1,38 @@
+name: Windows exact capture diagnostic ABI fixture
+on:
+  push:
+    branches: ['verify/win-exact-capture-diagnostic-final-20261218']
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: '1ead8850df984148121081f0a4d66e66e9c044a8'
+          persist-credentials: false
+      - name: Exact source and run isolated ABI fixture
+        shell: pwsh
+        run: |
+          $Head = (git rev-parse HEAD).Trim()
+          if ($Head -ne '1ead8850df984148121081f0a4d66e66e9c044a8') { throw "canonical source mismatch" }
+          Write-Host ("VG_CANONICAL_SOURCE=" + $Head)
+          cmake -S tests/recording/windows_capture_exact_diagnostic_msvc -B noopt -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build noopt --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path noopt/Release/vg_windows_capture_exact_diagnostic.exe) { throw "diagnostic built by default" }
+          cmake -S tests/recording/windows_capture_exact_diagnostic_msvc -B build -A x64 -DVOXGLEAM_BUILD_EXACT_CAPTURE_DIAGNOSTIC=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build -C Release -V --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake -S tests/recording/windows_capture_bound_review_msvc -B existing -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build existing --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir existing -C Release -V --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
