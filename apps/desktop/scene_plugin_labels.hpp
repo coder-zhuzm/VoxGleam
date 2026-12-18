@@ -7,6 +7,16 @@
 #include <vector>
 
 namespace desktop::plugin_labels {
+// Present the stored exact identity, not a filename, publisher or resolution result.
+inline juce::String exactIdentity(const voxgleam::rack::scene::PluginKey& key) {
+    const auto hex=[](const auto& bytes) {
+        juce::String result;
+        for (auto byte:bytes) result+=juce::String::toHexString(static_cast<int>(byte)).paddedLeft('0',2);
+        return result;
+    };
+    return "UID: "+hex(key.uid)+"\nSHA-256: "+hex(key.sha256);
+}
+
 struct Row {
     voxgleam::rack::scene::PluginKey key;
     juce::String name;
