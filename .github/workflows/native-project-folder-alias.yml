@@ -12,14 +12,14 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - name: Compare unchanged and fixed project paths on native macOS
         shell: bash
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
           [[ "$(sw_vers -productVersion)" == 27.* ]]
-          test "$(git rev-parse HEAD^)" = 2d74e6b6d9a6d785f87785cdcf59eb082b1fcc5f
+          test "$(git rev-parse HEAD^^)" = 2d74e6b6d9a6d785f87785cdcf59eb082b1fcc5f
           sw_vers
           xcodebuild -version
           juce="$RUNNER_TEMP/vg-alias-JUCE"
@@ -31,7 +31,7 @@ jobs:
           python3 - <<'PY'
           import os, pathlib, wave
           root = pathlib.Path(os.environ["VG_ALIAS_DIR"])
-          for label in ("old", "fixed"):
+          for label in ("old", "fixed", "fixed-full"):
               dst = root / label
               dst.mkdir()
               with wave.open(str(dst / "fixture.wav"), "wb") as w:
@@ -46,15 +46,26 @@ jobs:
           git show "$before:$path" > "$path"
           cmake --build build --target vg_native_project_folder_alias --parallel 3
           old_result=0
-          "$exe" "$VG_ALIAS_DIR/old" > "$RUNNER_TEMP/vg-alias-old.log" 2>&1 || old_result=$?
+          "$exe" "$VG_ALIAS_DIR/old" --path-only > "$RUNNER_TEMP/vg-alias-old.log" 2>&1 || old_result=$?
+          printf 'Old path-only exit: %s\n' "$old_result"
+          cat "$RUNNER_TEMP/vg-alias-old.log"
+          git show "$after:$path" > "$path"
+          cmake --build build --target vg_native_project_folder_alias VoxGleamDesktop --parallel 3
+          fixed_result=0
+          "$exe" "$VG_ALIAS_DIR/fixed" --path-only > "$RUNNER_TEMP/vg-alias-fixed.log" 2>&1 || fixed_result=$?
+          printf 'Fixed path-only exit: %s\n' "$fixed_result"
+          cat "$RUNNER_TEMP/vg-alias-fixed.log"
+          full_result=0
+          "$exe" "$VG_ALIAS_DIR/fixed-full" > "$RUNNER_TEMP/vg-alias-fixed-full.log" 2>&1 || full_result=$?
+          printf 'Fixed full Workbench exit: %s\n' "$full_result"
+          cat "$RUNNER_TEMP/vg-alias-fixed-full.log"
           test "$old_result" = 1
           grep -F 'macOS native alias save failed:' "$RUNNER_TEMP/vg-alias-old.log" | grep -F 'dot-path or ambiguous filename forbidden in project'
           test ! -e "$VG_ALIAS_DIR/old/mac-save.vgproject"
-          git show "$after:$path" > "$path"
-          cmake --build build --target vg_native_project_folder_alias VoxGleamDesktop --parallel 3
-          "$exe" "$VG_ALIAS_DIR/fixed" | tee "$RUNNER_TEMP/vg-alias-fixed.log"
+          test "$fixed_result" = 0
           grep -F 'PASS: actual Workbench saved and reopened a source selected through macOS /tmp' "$RUNNER_TEMP/vg-alias-fixed.log"
           test -f "$VG_ALIAS_DIR/fixed/mac-save.vgproject"
-          for label in old fixed; do
+          test "$full_result" = 0
+          for label in old fixed fixed-full; do
             test "$hash_before" = "$(shasum -a 256 "$VG_ALIAS_DIR/$label/fixture.wav" | cut -d' ' -f1)"
           done

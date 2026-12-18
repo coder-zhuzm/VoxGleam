@@ -10,7 +10,7 @@
 
 namespace desktop {
 struct ProjectOpenFixture : private Timer {
-    explicit ProjectOpenFixture(const File& dir)
+    explicit ProjectOpenFixture(const File& dir, bool pathOnly)
         : root(dir),a(dir.getChildFile("a.vgproject")),b(dir.getChildFile("b.vgproject")),
           copy(dir.getChildFile("saved-copy.vgproject")),bad(dir.getChildFile("bad.vgproject")) {
         require(root.isDirectory()&&!a.exists()&&!b.exists()&&!copy.exists()&&!bad.exists(),"fresh fixture directory");
@@ -34,7 +34,14 @@ struct ProjectOpenFixture : private Timer {
             if (saveMode==0) work->finishSwitch(pending,tr("已取消切换。"));
             else require(work->saveProjectTo(saveMode==1?a:copy,pending),"requested save continuation was accepted");
         };
-        work->openLocalFile(a);
+        if (pathOnly) {
+            require(nativePath(root)!=fs::canonical(nativePath(root)),
+                    "fixture must enter through a native system directory alias");
+            work->openLocalFile(wav);
+            step=16;
+        } else {
+            work->openLocalFile(a);
+        }
         startTimer(5);
     }
     int status=1;
@@ -263,9 +270,9 @@ private:
 };
 }
 int main(int argc,char** argv) try {
-    if (argc!=2) return 2;
+    if (argc!=2 && !(argc==3 && std::string_view(argv[2])=="--path-only")) return 2;
     juce::ScopedJuceInitialiser_GUI gui;
-    desktop::ProjectOpenFixture fixture(juce::File::getCurrentWorkingDirectory().getChildFile(argv[1]));
+    desktop::ProjectOpenFixture fixture(juce::File::getCurrentWorkingDirectory().getChildFile(argv[1]),argc==3);
     juce::MessageManager::getInstance()->runDispatchLoop();
     return fixture.status;
 } catch (const std::exception& error) {
