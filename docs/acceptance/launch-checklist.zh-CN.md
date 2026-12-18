@@ -1,6 +1,32 @@
 # VoxGleam · 声择验收交接
 
-## Mac 首次试装（约 5 分钟）
+## 当前源码：先确认运行的是哪一版
+
+以下以 [`17dfcfd`](https://github.com/coder-zhuzm/VoxGleam/commit/17dfcfd81463644c129db6d641d6a226d78303f0) 为核对基线，**不是新安装包**。开始前记下源码提交、构建配置和实际启动的程序路径。旧 ZIP 和固定旧提交的本地构建脚本不会随主线更新；版本或开关不匹配，记「构建不适用」，不要把缺少按钮当成设备故障，也不必重试旧包。
+
+| 已验证的源码路径 | 自动验证到了哪里 |
+| --- | --- |
+| 普通 Windows 客户端：分析页试听输出 | [Server 2022 x64 原生工作台](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50246931935/job/154972705398)用模拟扬声器和耳机验证：换行后第一次点播放走新输出，晚到的选择通知不中断播放。只测输出。 |
+| Mac 分析试听测试版：`VOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT` | [Apple Silicon 原生工作台](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50248318495/job/154977279495)用模拟端点验证：换设备后一次点击从暂停帧继续；旧设备未确认释放时不切换。 |
+| 普通客户端：分析 → 中断恢复 | [Mac 主窗口导航](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50246018150/job/154969739915)验证打开、返回和忙碌时关闭。这里是手动恢复指引，不扫描、不执行命令，不代表录音已恢复。 |
+| 桌面建议：仅存储值变化 | [Linux 原生面板与 WAV 回归](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50249470580/job/154981056202)：压缩比 1:1 时仅改启动时间可保存，不生成无处理差异的 A/B；草稿另有生效的高通时仍可对比。不是听感测试。 |
+| Mac 录音诊断测试版：`VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL` | [Apple Silicon 面板回归](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50250466983/job/154984327513)：合成 48 秒录音初始保留全长，点「从起点取 30 秒」才把 5–48 秒变为 5–35 秒，不自动诊断。普通分析选区仍可达 180 秒。 |
+| Windows 精确输入行授权测试版 | [Server 2022 原生窗口](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50251282932/job/154986999493)用模拟权限与设备验证：清除后保留列表、不选默认麦、不请求权限；重选同一行也不接受上次迟到的结果。**该配置没有接通采集和 WAV 写入。** |
+
+### 仍要上真机的四项（不需要外接声卡）
+
+用非私密 WAV、低音量，每项分开记录。Mac 目标为 27.2.1 (26B131)、Apple Silicon；Windows 在 10 x64（19045）和 11 x64 桌面分别验证。Server 2022 的构建和模拟端点不能替代这两台目标系统。
+
+| 构建／设备 | 人工动作与通过条件 |
+| --- | --- |
+| Mac 试听测试版：扬声器、耳机 | 在分析页生成盲听，选内建扬声器并点播放，暂停；选耳机，立即点一次播放。应从暂停处继续，只有耳机出声，旧扬声器不响。反向再试一次。无法确认旧设备已断开时，应停止而不是改走默认输出。 |
+| Mac 单轨录音测试版：内建麦、耳机麦 | 先断开试听；在「机架与录音」明确选中输入和通道，为每个输入各选一个新的私有本机目录。**只在同意录音后**录 8–12 秒再停止，在所选麦克风近处读不同的短句。停止后应各得到一个新的单轨 `raw.wav`；回放核对短句及近讲声音，无法区分实际输入就记「未确认」，不判通过。进入录音诊断不会写回，诊断前后原文件 SHA-256 应一致。[录音配置及目录要求](../../ops-review/mac-snapshot-local-build/README.zh-CN.md) |
+| 普通 Windows 客户端：内建扬声器、耳机 | 分析页刷新输出，在已生成的同一片段上先用扬声器播放、暂停，再选耳机并立即点播放，反向再试。选择本身不发声；第一次点播放只从所选设备出声且不会随即停止。 |
+| Windows 精确输入行授权测试版：内建麦、耳机麦 | 在「录音输入预览」刷新，分别对两支麦执行「选一行 → 清除 → 重选」：列表保留，无自动权限请求或默认选择。**系统授权是应用级，不是设备级。** 仅在另行同意后，按[权限验收单](D6-windows-mic-consent-host.zh-CN.md)在前台验证允许／拒绝／撤销；拒绝、换行或先前请求迟到都不能让旧结果当作当前授权。到此为止，不在这个版本尝试录音或找 WAV。 |
+
+缺耳机麦、操作系统未列出目标设备、权限未获同意或构建配置不符，写明「阻塞／原因」，不安装驱动、不改系统默认设备。实际发声、实体麦克风和权限结果均需按设备记录；无需上传录音。
+
+## 历史记录：冻结的 Mac ZIP 首次试装
 
 适用：macOS 27、Apple Silicon，内部 ZIP 冻结于 [`ec56bf7`](https://github.com/coder-zhuzm/VoxGleam/commit/ec56bf720aa6304f474286b54cef6cde38709f45)。[原生构建及解包复验](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49873719985/job/153707807428)已通过，未做 Developer ID 签名、公证或用户 Mac 启动验证。这不是公开安装包。
 
@@ -25,7 +51,7 @@
 | D5：伴奏、场景 | WAV、AIFF 可本地预览；AIFF 有双端合成文件原生解码，FLAC 仅可选构建且已有 Linux 证据。伴奏循环、定位、重采样、闪避有软件证据；场景、槽位、备份恢复与录推锁有本地实现或回归。[伴奏验收](D4-backing-intake.md) · [机架基础](rack-foundations.md) | 波形不等于实播；MP3 尚无此入口证据。真实路由下的播放、闪避及场景恢复待验。 |
 | D5：VST3 宿主 | 隔离停机宿主实际加载本次构建的本家 VST3，检验处理、状态及人工延迟对齐；扫描有独立工人和合成故障证据。[Windows 本家宿主](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49807830058/job/153456599820) · [Mac 本家宿主](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49802494291/job/153438029945) | 第三方四槽、插件原生窗、热切换、真实 PDC 与 DAW 尚未验收；独立扫描不等于运行时崩溃隔离。 |
 | D6：录音、双路 | 监听／推流隔离、关闭耳返不影响另一路、PCM24 同步分轨、异钟、掉线和 44.1↔48 kHz 转换均有合成证据。转换只动外部输出副本，RAW／Dry／Wet／Mix 原采样率字节保留。普通真实路由仍拒绝异率。[合批证据](rack-foundations.md) | 实际话筒、双路监听、虚拟线、OBS、真实漂移和持续录制未验。真机验收时，RAW 必须是处理前的物理麦克风单声道，不能由对齐 Dry、伴奏或推流回路接管。 |
-| D6：中断恢复 | 维护者 CLI 默认不启用；仅对有检查点且 writer 已确认停止的选定目录，先只读核验，再另存统一 PCM24 前缀，标为部分恢复。[恢复工具](D6-interrupted-recording-recovery.md) | **D6 面向操作者的离线恢复引导正在验收**。不能恢复无检查点旧录音、进行中的 take 或保证断电恢复；不覆盖原件。 |
+| D6：中断恢复 | 维护者 CLI 默认不启用；仅对有检查点且 writer 已确认停止的选定目录，先只读核验，再另存统一 PCM24 前缀，标为部分恢复。[恢复工具](D6-interrupted-recording-recovery.md) | 桌面只展示离线指引；进入引导不等于核验或恢复成功。不能恢复无检查点旧录音、进行中的 take 或保证断电恢复；不覆盖原件。 |
 | D7：本地建议 | 五秒试音特征、粘贴差异、明确应用／撤回、等响 A/B 有离线证据；确认后可「另存参数」为新 v1 JSON，仅白名单参数，不含音频、来源或输出增益，不覆盖、不自动应用。[另存参数](../verification/D7-save-accepted-offline-draft.md) | Windows／Mac 此增量只编译桌面和 JUCE 测试窗、实跑文件核心；交互证据来自 Linux。stdio MCP／loopback 的编译或合成验证不等于真实监听、令牌发放或工程写入；外部模型独立授权。 |
 | D8：平台与发布 | Windows x64、macOS 27 Apple Silicon 原生工作台有 CI 证据。Mac 可选 M4A／ADTS AAC-LC 实际解码合成音频，仅波形；AUv2 只构建／元数据。候选清单、ZIP 比对、DMG 只读布局和临时仓回滚均有软件验证。[Mac AAC](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49800124073/job/153429790635) · [发布清单](D8-release-compatibility-manifest.md) | 没有对外安装包、DMG、签名、公证或自动更新放行；自有源码与配套文档采用 [MIT](../../LICENSE)，不替代[依赖许可与分发核验](../third-party.md)。Mac Intel ／更早系统后排；Windows Server 2022 CI 不代表 Win10／11 桌面兼容。 |
 
