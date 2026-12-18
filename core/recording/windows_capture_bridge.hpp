@@ -67,6 +67,29 @@ public:
 };
 #endif
 
+class RefreshWork {
+public:
+    virtual ~RefreshWork()=default;
+    // The executor calls read off-owner, then retires the work once its
+    // native call and executor lease are both complete.
+    virtual void read() noexcept=0;
+    virtual void retired() noexcept=0;
+};
+class RefreshExecutor {
+public:
+    virtual ~RefreshExecutor()=default;
+    // False means no work was queued. Neither callback may run inline.
+    [[nodiscard]] virtual bool submit(std::shared_ptr<RefreshWork>) noexcept=0;
+};
+#ifdef _WIN32
+// Process-wide single-slot Windows thread-pool executor. No capture authority.
+[[nodiscard]] std::shared_ptr<RefreshExecutor> systemRefreshExecutor();
+#endif
+struct RefreshPorts {
+    std::shared_ptr<RefreshReader> reader;
+    std::shared_ptr<RefreshExecutor> executor;
+};
+
 struct InputRow { Id catalog{},object{}; std::string name; unsigned channels{},rate{}; };
 enum class RefreshState { idle, reading, retiring };
 enum class Issue { none, inputListUnavailable, exactFormatUnavailable, inputChanged };
@@ -83,14 +106,17 @@ public:
     using Lease=std::shared_ptr<const TransportLease>;
     Bridge(std::shared_ptr<Backend> sdk,std::shared_ptr<ho::CookieOwner> cookies,
            std::shared_ptr<ho::PermissionSource> trusted,bool enable=false,Mode mode=Mode::legacy,
-           std::shared_ptr<RefreshReader> refreshReader={})
-        : sdk_(std::move(sdk)),refreshReader_(std::move(refreshReader)),
+           RefreshPorts refreshPorts={})
+        : sdk_(std::move(sdk)),refreshPorts_(std::move(refreshPorts)),
           broker_(std::make_shared<ho::Broker>(cookies,trusted,enable,mode==Mode::retainedReviewCandidate?
                                                                         ho::ReviewMode::required:ho::ReviewMode::disabled)),
           workflow_(ui::Platform::windows,enable && sdk_ && cookies && trusted), mode_(mode) {}
     Bridge(const Bridge&)=delete;
     Bridge& operator=(const Bridge&)=delete;
-    ~Bridge() { try { leave(); } catch (...) {} }
+    ~Bridge() {
+        abandonRefresh(); // invalidate read authority before teardown begins
+        try { leave(); } catch (...) {}
+    }
 
     [[nodiscard]] bool mayLeave() const noexcept {
         return !job_ && !reviewWorker_ && broker_->phase()==ho::Phase::idle;
@@ -137,7 +163,7 @@ public:
     // Synchronous compatibility path. Hosts with the dedicated reader never
     // call the blocking backend from this path, including on failure.
     [[nodiscard]] std::vector<InputRow> refresh(bool pressed) {
-        if (refreshReader_ || !pressed || !canRefresh()) return {};
+        if (refreshPorts_.reader || refreshPorts_.executor || !pressed || !canRefresh()) return {};
         const auto ticket=beginRefresh();
         if (!ticket) return {};
         acceptRefresh(*ticket,sdk_->read(*ticket));
@@ -146,21 +172,22 @@ public:
     // Both actions run on the presentation owner. tick() alone accepts the
     // worker's exact ticket; leaving does not wait on WinRT or join a thread.
     [[nodiscard]] bool requestRefresh(Id seen,bool pressed) {
-        if (!refreshReader_ || !pressed || !current(seen) || !canRefresh()) return false;
+        // The legacy path rechecks device format on this owner. Restrict
+        // background refresh to the profile that only lists exact identities.
+        if (!reviewedMode() || !refreshPorts_.reader || !refreshPorts_.executor ||
+            !pressed || !current(seen) || !canRefresh()) return false;
         try {
             const auto ticket=beginRefresh();
             if (!ticket) return false;
-            auto work=std::make_shared<RefreshTask>(*ticket,refreshReader_);
+            auto work=std::make_shared<RefreshTask>(*ticket,refreshPorts_.reader);
             refreshTask_=work;
-            std::thread([work]{work->run();}).detach();
-            return true;
-        } catch (...) {
-            refreshTask_.reset();
-            selector_.invalidate();
-            issue_=Issue::inputListUnavailable;
-            bump();
-            return false;
-        }
+            if (refreshPorts_.executor->submit(std::move(work))) return true;
+        } catch (...) {}
+        refreshTask_.reset();
+        selector_.invalidate();
+        issue_=Issue::inputListUnavailable;
+        bump();
+        return false;
     }
     [[nodiscard]] RefreshState refreshState() const noexcept {
         if (!refreshTask_) return RefreshState::idle;
@@ -396,14 +423,14 @@ public:
         }
     }
 private:
-    struct RefreshTask final {
+    struct RefreshTask final : RefreshWork {
         RefreshTask(sel::Refresh exact,std::shared_ptr<RefreshReader> source)
             :ticket(std::move(exact)),reader(std::move(source)) {}
-        void run() noexcept {
+        void read() noexcept override {
             try {if(ticket.active()) result=reader->read(ticket);}
             catch (...) {}
-            done.store(true,std::memory_order_release);
         }
+        void retired() noexcept override {done.store(true,std::memory_order_release);}
         const sel::Refresh ticket;
         const std::shared_ptr<RefreshReader> reader;
         sel::Read result;
@@ -679,7 +706,7 @@ private:
         return s;
     }
     std::shared_ptr<Backend> sdk_;
-    const std::shared_ptr<RefreshReader> refreshReader_;
+    const RefreshPorts refreshPorts_;
     std::shared_ptr<ho::Broker> broker_;
     ui::Workflow workflow_;
     sel::Session selector_;

@@ -21,6 +21,29 @@ struct Backend final : cap::Backend {
 };
 struct Cookies final : ho::CookieOwner {bool revoke(ho::Cookie) noexcept override {return false;}};
 struct Privacy final : ho::PermissionSource {ho::Evidence read(const ho::Offer&) noexcept override{return {};}};
+#ifndef _WIN32
+class FixtureExecutor final : public cap::RefreshExecutor {
+public:
+    ~FixtureExecutor() override {for(auto& t:threads_)t.join();}
+    bool submit(std::shared_ptr<cap::RefreshWork> task) noexcept override {
+        if(!task || busy_.exchange(true)) return false;
+        try {
+            threads_.emplace_back([this,task=std::move(task)]{
+                task->read();
+                busy_.store(false);
+                task->retired();
+            });
+            return true;
+        } catch (...) {
+            busy_.store(false);
+            return false;
+        }
+    }
+private:
+    std::atomic_bool busy_{};
+    std::vector<std::thread> threads_;
+};
+#endif
 class Reader final : public cap::RefreshReader {
 public:
     explicit Reader(std::thread::id ui):ui_(ui) {}
@@ -36,6 +59,9 @@ public:
         // checks the owner's commit gate, not only worker cooperation.
         if(!changed_.wait_for(lock,2s,[&]{return released_>n;}))
             throw std::runtime_error("owner blocked on worker");
+        activeOnReturn_[n]=ticket.active();
+        returned_=n+1;
+        changed_.notify_all();
         return {sel::Status::listed,{{L"input-builtin",L"Microphone",true,true},
                                     {L"input-headset",L"Microphone",true,true}},0};
     }
@@ -50,12 +76,18 @@ public:
         released_=n;
         changed_.notify_all();
     }
+    bool activeOnReturn(unsigned n) {
+        std::unique_lock lock(mutex_);
+        need(changed_.wait_for(lock,2s,[&]{return returned_>=n;}),"worker did not return");
+        return activeOnReturn_[n-1];
+    }
 private:
     std::mutex mutex_;
     std::condition_variable changed_;
     std::array<sel::Revision,10> revision_{};
     const std::thread::id ui_;
-    unsigned started_{},released_{};
+    unsigned started_{},released_{},returned_{};
+    std::array<bool,10> activeOnReturn_{};
     bool workersOnly_{true};
 };
 void settle(cap::Bridge& b) {
@@ -71,10 +103,20 @@ void run() {
     auto reader=std::make_shared<Reader>(std::this_thread::get_id());
     auto cookies=std::make_shared<Cookies>();
     auto privacy=std::make_shared<Privacy>();
-    cap::Bridge off(backend,cookies,privacy,false,cap::Mode::retainedReviewCandidate,reader);
+#ifdef _WIN32
+    auto executor=cap::systemRefreshExecutor();
+#else
+    auto executor=std::make_shared<FixtureExecutor>();
+#endif
+    const cap::RefreshPorts ports{reader,executor};
+    cap::Bridge off(backend,cookies,privacy,false,cap::Mode::retainedReviewCandidate,ports);
     off.appear();
     need(!off.requestRefresh(off.view().version,true),"disabled profile started refresh");
-    cap::Bridge b(backend,cookies,privacy,true,cap::Mode::retainedReviewCandidate,reader);
+    cap::Bridge legacy(backend,cookies,privacy,true,cap::Mode::legacy,ports);
+    legacy.appear();
+    need(!legacy.requestRefresh(legacy.view().version,true) && legacy.refresh(true).empty(),
+         "legacy UI format probe used opt-in refresh or synchronous fallback");
+    cap::Bridge b(backend,cookies,privacy,true,cap::Mode::retainedReviewCandidate,ports);
     b.appear();
     const auto v=[&]{return b.view().version;};
     const auto request=[&]{return b.requestRefresh(v(),true);};
@@ -135,9 +177,21 @@ void run() {
     need(b.inputRows().empty() && b.lastIssue()==cap::Issue::inputListUnavailable &&
          !(backend->reads || backend->shapes || backend->requests || backend->owners),
          "unclaimed read or unwanted native operation");
+
+    auto closing=std::make_unique<cap::Bridge>(backend,cookies,privacy,true,
+                                               cap::Mode::retainedReviewCandidate,ports);
+    closing->appear();
+    need(closing->requestRefresh(closing->view().version,true),"teardown case start");
+    (void)reader->started(7);
+    closing.reset(); // worker is still blocked; teardown must only revoke
+    // The process worker is still busy even though the first owner is gone.
+    need(!request() && b.refreshState()==cap::RefreshState::idle &&
+         b.lastIssue()==cap::Issue::inputListUnavailable,"late worker replaced by another owner");
+    reader->release(7);
+    need(!reader->activeOnReturn(7),"destroyed bridge left native ticket live");
 }
 }
 int main() try {
     run();
-    std::puts("PASS async Windows owner refresh: explicit MTA reader boundary, exact ticket commit, cancellation, topology and leave/re-entry; no devices");
+    std::puts("PASS async Windows owner refresh: worker-owned scheduling, exact ticket commit, cancellation, topology, leave and destruction; no devices");
 } catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}
