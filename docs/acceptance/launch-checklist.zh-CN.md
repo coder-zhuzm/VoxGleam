@@ -8,7 +8,7 @@
 | --- | --- |
 | 普通 Windows 客户端：分析页试听输出 | [Server 2022 x64 原生工作台](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50246931935/job/154972705398)用模拟扬声器和耳机验证：换行后第一次点播放走新输出，晚到的选择通知不中断播放。只测输出。 |
 | Mac 分析试听测试版：`VOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT` | [Apple Silicon 原生工作台](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50248318495/job/154977279495)用模拟端点验证：换设备后一次点击从暂停帧继续；旧设备未确认释放时不切换。 |
-| 普通客户端：分析 → 中断恢复 | 在源码 `948c1e86` 的面板中分别选择已停止的中断目录与副本父目录，核对新副本路径；可单独复制命令或两条路径。继[早期 Mac 主窗口导航](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50246018150/job/154969739915)后，[Xcode 27 / Apple Silicon 原生组合验证](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50305034047/job/155168491277)已链接正式桌面目标，工作台窗口和面板窗口测试 2/2 通过。未验证实体机上的 Finder 和系统剪贴板，未执行录音恢复，也未验证或发布安装包。 |
+| 普通客户端：分析 → 中断恢复 | 在源码 `948c1e86` 的面板中分别选择已停止的中断目录与副本父目录，核对新副本路径；命令、原目录和副本路径可分别复制。继早期的[Mac 主窗口导航](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50246018150/job/154969739915)后，[Xcode 27 / Apple Silicon 原生组合验证](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50305034047/job/155168491277)已链接正式桌面目标，工作台窗口和面板窗口测试 2/2 通过。未验证实体机上的 Finder 和系统剪贴板，未执行录音恢复，也未验证或发布安装包。 |
 | 桌面建议：仅存储值变化 | [Linux 原生面板与 WAV 回归](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50249470580/job/154981056202)：压缩比 1:1 时仅改启动时间可保存，不生成无处理差异的 A/B；草稿另有生效的高通时仍可对比。不是听感测试。 |
 | Mac 录音诊断测试版：`VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL` | [Apple Silicon 面板回归](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50250466983/job/154984327513)：合成 48 秒录音初始保留全长，点「从起点取 30 秒」才把 5–48 秒变为 5–35 秒，不自动诊断。普通分析选区仍可达 180 秒。 |
 | Windows 精确输入行授权测试版 | [Server 2022 原生窗口](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50251282932/job/154986999493)用模拟权限与设备验证：清除后保留列表、不选默认麦、不请求权限；重选同一行也不接受上次迟到的结果。**该配置没有接通采集和 WAV 写入。** |
