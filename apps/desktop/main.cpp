@@ -756,6 +756,28 @@ public:
         };
 #endif
         addAndMakeVisible(suggestionButton);
+        addAndMakeVisible(recoveryGuide);
+        recoveryGuide.setComponentID("analysis.takeRecovery");
+        recoveryGuide.setTooltip(tr("查看中断录音的离线恢复步骤；不扫描文件。"));
+        recoveryGuide.onClick=[this] {
+            if (!offlineQuitScope() || interactionsLocked()) return;
+            recoveryGuideOpen=!recoveryGuideOpen;
+            update();
+            if (recoveryGuideOpen) recoveryText.grabKeyboardFocus();
+        };
+        addChildComponent(recoveryText);
+        recoveryText.setComponentID("analysis.takeRecovery.instructions");
+        recoveryText.setName(tr("中断录音恢复步骤"));
+        recoveryText.setMultiLine(true);
+        recoveryText.setReadOnly(true);
+        recoveryText.setScrollbarsShown(true);
+        recoveryText.setText(tr("尚未校验录音\n\n仅适用于有正式检查点的中断分轨录音，不适用于普通 WAV。请先确认原录音和写盘均已停止。\n\n在同版本 VoxGleam 源码根目录打开终端，运行以下命令（需要 Python 3）：\n\n")
+#if JUCE_WINDOWS
+            + "py -3 -B scripts/recording/recover_take.py guided"
+#else
+            + "python3 -B scripts/recording/recover_take.py guided"
+#endif
+            + tr("\n\n按终端提示输入原中断目录和新的 -recovered 目标目录。核对时长与音轨；只有输入 EXPORT 才另存部分副本。回车取消。原录音不会被覆盖。"),false);
         addAndMakeVisible(demoButton);
         demoButton.setName(demoButton.getButtonText());
         demoButton.onClick=[this] { pickDemo(); };
@@ -981,9 +1003,12 @@ public:
         analyze.setBounds(actions.removeFromLeft(115).reduced(4, 2));
         cancel.setBounds(actions.reduced(0, 2));
         right.removeFromBottom(4);
-        suggestionButton.setBounds(right.removeFromBottom(31).reduced(0,2));
+        auto guides = right.removeFromBottom(31).reduced(0,2);
+        suggestionButton.setBounds(guides.removeFromLeft(guides.getWidth()/2).reduced(1,0));
+        recoveryGuide.setBounds(guides.reduced(1,0));
         right.removeFromBottom(4);
         diag.setBounds(right);
+        recoveryText.setBounds(right);
         auto center = r.reduced(7, 9);
         auto rangeRow=center.removeFromBottom(25);
         undoRange.setBounds(rangeRow.removeFromRight(84).reduced(2,1));
@@ -1656,6 +1681,9 @@ private:
                analyze{tr("分析与盲听")}, cancel{tr("取消")}, exportFolder{tr("打开结果")},
                refresh{tr("刷新输出设备")}, play{tr("播放")}, stop{tr("归零")}, loop{tr("循环")},
                reveal{tr("选择并揭晓")}, noVote{tr("无偏好")}, tab{tr("分析")};
+    TextButton recoveryGuide{tr("中断恢复")};
+    TextEditor recoveryText;
+    bool recoveryGuideOpen{};
     TextButton undoRange{tr("撤销选区")};
     TextButton openProject{tr("打开工程")}, saveProject{tr("保存工程")}, rackTab{tr("机架")};
     // The visible recorder has no production lease and this build cannot
@@ -1832,6 +1860,12 @@ void Workbench::update() {
     const auto draftAllowed=draftContext();
     const auto locked=interactionsLocked();
     suggestionButton.setEnabled(draftAllowed && !locked);
+    const bool canShowGuide = !locked && offlineQuitScope();
+    if (!canShowGuide) recoveryGuideOpen=false;
+    recoveryGuide.setEnabled(canShowGuide);
+    recoveryGuide.setButtonText(recoveryGuideOpen ? tr("返回诊断") : tr("中断恢复"));
+    recoveryText.setVisible(recoveryGuideOpen);
+    diag.setVisible(!rackVisible && !recoveryGuideOpen);
     demoButton.setVisible(demoEmpty());
     demoButton.setEnabled(!locked && demoEmpty());
     if (!draftAllowed && draftWindow_) draftWindow_->revokeOfflineReview();

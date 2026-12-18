@@ -1,0 +1,48 @@
+// Exercise the actual desktop window and navigation; no recorder or sound device.
+#define VOXGLEAM_PROJECT_OPEN_FIXTURE 1
+#include "apps/desktop/session.hpp"
+#undef START_JUCE_APPLICATION
+#define START_JUCE_APPLICATION(AppClass)
+#include "apps/desktop/main.cpp"
+
+namespace desktop {
+struct ProjectOpenFixture {
+    static void check(bool condition, const char* note) {
+        if (!condition) throw std::runtime_error(note);
+    }
+    static void click(juce::Button& b) {
+        check(b.isShowing() && b.isEnabled(),"cannot interact with the mounted control");
+        b.triggerClick();
+        MessageManager::getInstance()->runDispatchLoopUntil(200);
+    }
+    static void run() {
+        MainWindow window;
+        auto& work=window.workbench();
+        window.setSize(880,490);
+        auto* entry=dynamic_cast<TextButton*>(work.findChildWithID("analysis.takeRecovery"));
+        auto* guide=dynamic_cast<TextEditor*>(work.findChildWithID("analysis.takeRecovery.instructions"));
+        check(entry && guide && !guide->isShowing(),"real Analysis entry missing or open by default");
+        check(!entry->getBounds().isEmpty() && !entry->getBounds().intersects(work.suggestionButton.getBounds()),"overlapping buttons");
+        click(*entry);
+        auto text=guide->getText();
+        check(guide->isShowing() && guide->isReadOnly() && !work.diag.isShowing() &&
+              text.contains(tr("尚未校验")) && text.contains("-B scripts/recording/recover_take.py guided") &&
+              text.contains("EXPORT"),"missing read-only recovery handoff");
+        click(*entry); check(!guide->isShowing() && work.diag.isShowing(),"did not return to diagnosis");
+        click(*entry); click(work.rackTab);
+        check(!entry->isShowing() && !guide->isShowing() && work.rackVisible,"entry leaked into Rack");
+        click(work.tab);
+        check(entry->isShowing() && !guide->isShowing() && work.diag.isShowing(),"stale guide after returning");
+        click(*entry); work.busy=true; work.update();
+        check(!entry->isEnabled() && !guide->isShowing(),"guide survived busy transition");
+        work.busy=false; work.update();
+        check(!work.source && !work.output.opened() && entry->isEnabled(),"guide changed source/output or failed to unlock");
+        std::puts("PASS actual MainWindow > Analysis > recovery guide; fixed command, close, rack round-trip, busy gate, no source or audio opened");
+    }
+};
+}
+int main() try {
+    juce::ScopedJuceInitialiser_GUI gui;
+    desktop::ProjectOpenFixture::run();
+    return 0;
+} catch(const std::exception& e) { std::cerr << "FAIL " << e.what() << std::endl; return 1; }
