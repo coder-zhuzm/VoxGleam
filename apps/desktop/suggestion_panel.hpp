@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace desktop {
@@ -112,7 +113,14 @@ public:
             const auto bytes = input_.getText().getNumBytesAsUTF8();
             count_.setText(String(static_cast<int>(bytes))+" / 4096 B", juce::dontSendNotification);
             if (showingProblem_) notice(tx("内容已变更，请重新校验"));
-            if (preview_ && input_.getText()!=reviewedText_) {
+            if (noChangeRevision_) {
+                // Exiting an empty result changes only presentation. In
+                // particular, don't expire a Validate click already queued
+                // for the newly edited input by JUCE.
+                noChangeRevision_.reset();
+                refreshRows();
+                notice(tx("内容已变更，请重新校验"));
+            } else if (preview_ && input_.getText()!=reviewedText_) {
                 clearPreview();
                 notice(tx("内容已变更，请重新校验"));
             }
@@ -186,7 +194,7 @@ public:
         cancelFilePicks();
         fileOpened_=false;
         setFeatureCopyObserved(false);
-        if (preview_) clearPreview();
+        if (preview_ || noChangeRevision_) clearPreview();
         updateButtons();
     }
 
@@ -198,7 +206,8 @@ public:
         if (!available()) {
             clearPreview();
             notice(lockReason(),true);
-        } else if (preview_ && (target_.revision!=preview_->revision || target_.params!=preview_->before)) {
+        } else if ((preview_ && (target_.revision!=preview_->revision || target_.params!=preview_->before)) ||
+                   (noChangeRevision_ && target_.revision!=*noChangeRevision_)) {
             clearPreview();
             notice(tx("草稿已变化，请重新校验"),true);
         } else if (wasLocked_) {
@@ -327,6 +336,7 @@ private:
     void clearPreview() {
         review_.cancel();
         preview_.reset();
+        noChangeRevision_.reset();
         reviewedText_.clear();
         showDiff();
     }
@@ -592,9 +602,12 @@ private:
         if (bytes>4096) { clearPreview(); notice(describe(Error::tooLarge),true); updateButtons(); return; }
         const auto result=review_.stage(std::string_view(text.toRawUTF8(),bytes));
         preview_=result.preview;
+        const bool unchanged=result.error==Error::noChange;
+        noChangeRevision_=unchanged ? std::optional{target_.revision} : std::nullopt;
         reviewedText_=preview_ ? text : String{};
         showDiff();
-        auto message=preview_ ? (fromFile ? tx("已打开 · 未应用") : tx("已校验 · 未应用")) : describe(result.error);
+        auto message=preview_ ? (fromFile ? tx("已打开 · 未应用") : tx("已校验 · 未应用"))
+                              : fromFile && unchanged ? tx("已打开 · 与当前参数相同") : describe(result.error);
         const auto& problem=result.problem;
         const auto locate=!preview_ && !fromFile && problem.length && problem.offset<=bytes &&
                           problem.length<=bytes-problem.offset && text==input_.getText();
@@ -666,8 +679,14 @@ private:
         bind(apply_,&SuggestionPanel::apply);
         bind(discard_,&SuggestionPanel::discardPreview);
         bind(undo_,&SuggestionPanel::undo);
+        refreshRows();
+    }
+    void refreshRows() {
         rows_.clear();
-        const auto& ticket=preview_ ? preview_ : applied_;
+        // A completed no-op review presents its own empty result. The
+        // earlier applied ticket remains available exclusively to Save,
+        // Copy and Undo; it is not a diff for the newly opened proposal.
+        const auto ticket=preview_ ? preview_ : noChangeRevision_ ? Ticket{} : applied_;
         table_.getHeader().setColumnName(2,ticket && !preview_ ? tx("更改前") : tx("当前"));
         table_.getHeader().setColumnName(3,ticket && !preview_ ? tx("当前") : tx("建议"));
         if (ticket) {
@@ -697,7 +716,8 @@ private:
             add(tx("去齿衰减"),a.deEss.maxReductionDb,b.deEss.maxReductionDb,"dB");
         }
         const bool storedOnly=ticket && voxgleam::dsp::sameEffectiveSettings(ticket->before,ticket->after);
-        resultLabel_.setText((storedOnly ? tx("仅存储值变化") : tx("参数差异"))+
+        resultLabel_.setText((noChangeRevision_ ? tx("无参数差异") :
+                              storedOnly ? tx("仅存储值变化") : tx("参数差异"))+
                              (rows_.empty()?String{}:String("  ")+String(static_cast<int>(rows_.size()))),
                              juce::dontSendNotification);
         table_.deselectAllRows();
@@ -735,6 +755,7 @@ private:
     Target& target_;
     localSuggestion::Review review_;
     Ticket preview_,applied_;
+    std::optional<std::uint64_t> noChangeRevision_; // Presentation only; never Apply authority.
     String reviewedText_,rejectedText_;
     std::function<bool()> ownerAllows_,sourceStillCurrent_;
     bool showingProblem_{},wasLocked_{},rejectedInsertion_{},sourceLocked_{},featureCopyObserved_{},fileOpened_{};
