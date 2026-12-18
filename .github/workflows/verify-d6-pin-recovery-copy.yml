@@ -1,0 +1,44 @@
+name: D6 checkpoint-bound portable copy proof
+on:
+  push:
+    branches: ['verify/d6-pin-recovery-copy-20261218']
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: '33efafd3c009944826065a864e8825e1b8cbb423'
+          persist-credentials: false
+      - name: Check source revision
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = '33efafd3c009944826065a864e8825e1b8cbb423'
+      - name: Compile the real writer fixture (Mac/Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: c++ -std=c++20 -I . tests/recording/recover_take_fixture.cpp -o "$RUNNER_TEMP/vg-d6-fixture"
+      - name: Compile the real writer fixture (Windows x64)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -host_arch=x64 -arch=x64 || exit /b 1
+          cl /nologo /std:c++20 /EHsc /utf-8 /I. tests\recording\recover_take_fixture.cpp /Fe:"%RUNNER_TEMP%\vg-d6-fixture.exe" || exit /b 1
+      - name: Direct CLI and writer recovery suite (Mac/Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: VOX_RECOVERY_FIXTURE="$RUNNER_TEMP/vg-d6-fixture" python3 -B tests/recording/test_recover_take.py -v
+      - name: Direct CLI and writer recovery suite (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:VOX_RECOVERY_FIXTURE = Join-Path $env:RUNNER_TEMP 'vg-d6-fixture.exe'
+          python -B tests/recording/test_recover_take.py -v
