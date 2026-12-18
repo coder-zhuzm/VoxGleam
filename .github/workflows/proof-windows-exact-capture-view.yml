@@ -1,0 +1,52 @@
+name: Compile exact Windows native diagnostic and run injected view
+on:
+  push:
+    branches: [verify/windows-exact-capture-view-r3-20261218]
+permissions:
+  contents: read
+jobs:
+  native-link-and-fake-view:
+    runs-on: windows-2022
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 0ea3f3a9e5742db1bba81ba081aac880298c69c1
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: juce-framework/JUCE
+          ref: d6181bde38d858c283c3b7bf699ce6340c050b5d
+          path: juce-checkout
+          persist-credentials: false
+      - name: Compile native target only and exercise injected route
+        shell: pwsh
+        run: |
+          $pin = '0ea3f3a9e5742db1bba81ba081aac880298c69c1'
+          if ((git rev-parse HEAD) -ne $pin) { throw 'Source mismatch' }
+          if ((git -C juce-checkout rev-parse HEAD) -ne 'd6181bde38d858c283c3b7bf699ce6340c050b5d') { throw 'JUCE mismatch' }
+          Write-Host "VG_CANONICAL_SOURCE=$pin"
+          $source = 'apps/windows_exact_capture_diagnostic'
+          $off = "$env:RUNNER_TEMP/vg-native-exact-off"
+          cmake -S $source -B $off -G "Visual Studio 17 2022" -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-ChildItem $off -Recurse -Filter VGWindowsExactInputDiagnostic.vcxproj).Count -ne 0) { throw 'Default enabled native program' }
+          Write-Host 'PASS exact native diagnostic target is absent by default.'
+          $build = "$env:RUNNER_TEMP/vg-native-exact"
+          cmake -S $source -B $build -G "Visual Studio 17 2022" -A x64 "-DVOXGLEAM_JUCE_SOURCE_DIR=$pwd/juce-checkout" -DVOXGLEAM_BUILD_WINDOWS_EXACT_INPUT_DIAGNOSTIC=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build $build --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Get-ChildItem $build -Recurse -Filter 'VoxGleam Windows exact input diagnostic.exe')) { throw 'Native target failed to link' }
+          Write-Host 'PASS native diagnostic linked only; never executed.'
+          ctest --test-dir $build -C Release --output-on-failure -V
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Existing exact ABI and synthetic authority boundary regression
+        shell: pwsh
+        run: |
+          $build = "$env:RUNNER_TEMP/vg-existing-exact-abi"
+          cmake -S tests/recording/windows_capture_exact_diagnostic_msvc -B $build -G "Visual Studio 17 2022" -A x64 -DVOXGLEAM_BUILD_EXACT_CAPTURE_DIAGNOSTIC=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build $build --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir $build -C Release --output-on-failure -V
