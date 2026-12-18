@@ -4,6 +4,10 @@
 #include "apps/desktop/direction_picker_copy.hpp"
 #include "apps/desktop/win_mic_privacy_panel.hpp"
 #include "apps/desktop/win_capture_interface_preview.hpp"
+#if defined(VOXGLEAM_WIN_MIC_CONSENT_HOST) || defined(VOXGLEAM_WIN_MIC_CONSENT_FIXTURE)
+#include "apps/desktop/win_mic_consent_check.hpp"
+#define VG_HAS_MIC_CONSENT_CHECK 1
+#endif
 #include <functional>
 #include <memory>
 #include <thread>
@@ -22,6 +26,9 @@ public:
         Reader endpoints;
         WinMicPrivacyPanel::Reader systemPrivacy;
         voxgleam::recording::windows_capture::RefreshPorts capturePreview{};
+#if defined(VG_HAS_MIC_CONSENT_CHECK)
+        ConsentHostPorts consentCheck{};
+#endif
     };
 #if defined(_WIN32)
     WinDevicePickerPanel() : WinDevicePickerPanel([](std::stop_token stop) {
@@ -30,7 +37,11 @@ public:
 #endif
     explicit WinDevicePickerPanel(Reader reader)
         : WinDevicePickerPanel(Readers{std::move(reader),WinMicPrivacyPanel::sameExecutableReader(),
-                                       nativeCapturePreview()}) {}
+                                       nativeCapturePreview()
+#ifdef VOXGLEAM_WIN_MIC_CONSENT_HOST
+                                       ,nativeConsentHostPorts()
+#endif
+                                      }) {}
     // The same host entry point is used by the isolated fixture, with no
     // native endpoint/permission provider supplied to any synthetic action.
     explicit WinDevicePickerPanel(Readers readers) : reader_(std::move(readers.endpoints)) {
@@ -53,6 +64,12 @@ public:
         refresh_.onClick=[this]{ refresh(); };
         input_.onChange=[this]{ select(Flow::capture,input_); };
         output_.onChange=[this]{ select(Flow::playback,output_); };
+#if defined(VG_HAS_MIC_CONSENT_CHECK)
+        if (readers.consentCheck.identity && readers.consentCheck.port) {
+            consentCheck_=std::make_unique<WinMicConsentCheck>(std::move(readers.consentCheck));
+            addAndMakeVisible(*consentCheck_);
+        }
+#endif
         if (readers.systemPrivacy) {
             privacy_=std::make_unique<WinMicPrivacyPanel>(std::move(readers.systemPrivacy));
             addAndMakeVisible(*privacy_);
@@ -96,6 +113,9 @@ public:
         top.removeFromLeft(6);
         output_.setBounds(top);
         note_.setBounds(getLocalBounds().withTrimmedTop(34).removeFromTop(26));
+#if defined(VG_HAS_MIC_CONSENT_CHECK)
+        if (consentCheck_) consentCheck_->setBounds(getLocalBounds().withTrimmedTop(68).removeFromTop(64));
+#endif
         if (privacy_) privacy_->setBounds(getLocalBounds().withTrimmedTop(68).removeFromTop(105));
         if (capturePreview_)
             capturePreview_->setBounds(getLocalBounds().withTrimmedTop(privacy_?181:68).removeFromTop(86));
@@ -208,6 +228,12 @@ private:
         // While a departing inventory waits for acknowledgement this must
         // stay hidden even if the device page remains on screen.
         const bool active=isShowing() && !leaving_;
+#if defined(VG_HAS_MIC_CONSENT_CHECK)
+        if (consentCheck_) {
+            consentCheck_->setVisible(active);
+            consentCheck_->updateScope(active && consentCheck_->isShowing(),model_.revision(),model_.selected(Flow::capture));
+        }
+#endif
         if (privacy_) privacy_->setVisible(active);
         if (capturePreview_) capturePreview_->ownerVisible(active);
     }
@@ -220,7 +246,12 @@ private:
     juce::Label note_;
     std::unique_ptr<WinMicPrivacyPanel> privacy_;
     std::unique_ptr<WinCaptureInterfacePreview> capturePreview_;
+#if defined(VG_HAS_MIC_CONSENT_CHECK)
+    std::unique_ptr<WinMicConsentCheck> consentCheck_;
+#endif
     bool running_{},leaving_{};
     std::jthread worker_;
 };
 }
+
+#undef VG_HAS_MIC_CONSENT_CHECK

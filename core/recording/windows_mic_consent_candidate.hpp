@@ -86,7 +86,7 @@ private:
 };
 
 // Developer-only policy owner. There is intentionally no PermissionSource
-// or Workbench binding. Same-thread calls against an explicit current view.
+// or production recording binding. Same-thread calls against an explicit current view.
 // UI must replace generations (including monitor/policy and visibility) on
 // loss/device change/re-entry; after shutdown this ledger cannot re-arm.
 class Ledger final {
@@ -225,7 +225,7 @@ private:
 };
 
 #if defined(_WIN32) && defined(VOXGLEAM_COMPILE_WINDOWS_MIC_CONSENT_CANDIDATE)
-// Standalone developer SDK target only. No app caller. Handle is its current
+// Private developer-only SDK target or explicitly opt-in host. Handle is its current
 // top-level GUI window and may never come from another process or thread.
 [[nodiscard]] std::unique_ptr<Port> developerPort(void* ownerHwnd);
 #endif

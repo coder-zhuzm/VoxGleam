@@ -58,3 +58,33 @@ if(VOXGLEAM_BUILD_WINDOWS_CAPTURE_PREVIEW_FIXTURE)
   endif()
   target_link_libraries(VGWindowsCapturePreviewFixture PRIVATE juce::juce_gui_basics)
 endif()
+
+# A private *target-identity* trial in the same VoxGleamDesktop executable.
+# Option is deliberately exclusive of the read-only privacy/preview profiles.
+option(VOXGLEAM_ENABLE_WINDOWS_MIC_CONSENT_HOST "Present an explicit foreground app permission check (never opens audio)" OFF)
+if(VOXGLEAM_ENABLE_WINDOWS_MIC_CONSENT_HOST)
+  if(NOT WIN32 OR NOT CMAKE_HOST_WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8
+      OR NOT TARGET VoxGleamDesktop OR NOT VOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER
+      OR VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE OR VOXGLEAM_ENABLE_WINDOWS_CAPTURE_INTERFACE_PREVIEW
+      OR VOXGLEAM_ENABLE_WINDOWS_MIC_PRIVACY_PRESENTER OR VOXGLEAM_ENABLE_DESKTOP_SMOKE)
+    message(FATAL_ERROR "Use a separate native Windows x64 MSVC direction-picker developer build; disable other device presenters and smoke.")
+  endif()
+  target_sources(VoxGleamDesktop PRIVATE "${CMAKE_CURRENT_LIST_DIR}/win_mic_consent_host.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../../core/recording/windows_mic_consent_candidate.cpp")
+  target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_WIN_MIC_CONSENT_HOST=1 VOXGLEAM_COMPILE_WINDOWS_MIC_CONSENT_CANDIDATE=1)
+  target_link_libraries(VoxGleamDesktop PRIVATE windowsapp runtimeobject advapi32 ole32)
+endif()
+option(VOXGLEAM_BUILD_WINDOWS_CONSENT_HOST_FIXTURE "Run device-page permission UI using fake inputs only" OFF)
+if(VOXGLEAM_BUILD_WINDOWS_CONSENT_HOST_FIXTURE)
+  if(NOT BUILD_TESTING)
+    message(FATAL_ERROR "Consent harness fixture requires BUILD_TESTING.")
+  endif()
+  add_executable(VGConsentHostFixture "${PROJECT_SOURCE_DIR}/tests/desktop/windows_consent_host_fixture.cpp")
+  target_include_directories(VGConsentHostFixture PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+  target_compile_features(VGConsentHostFixture PRIVATE cxx_std_20)
+  target_compile_definitions(VGConsentHostFixture PRIVATE VOXGLEAM_WIN_MIC_CONSENT_FIXTURE=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)
+  if(MSVC)
+    target_compile_options(VGConsentHostFixture PRIVATE /utf-8)
+  endif()
+  target_link_libraries(VGConsentHostFixture PRIVATE juce::juce_gui_basics)
+endif()

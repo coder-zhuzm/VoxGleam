@@ -28,6 +28,8 @@
 
 - **Windows 明示授权开发候选：**[Windows 与 Linux](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50207197300)各通过 15 项合成用例，Windows 还编译对应 SDK 对象；模拟当前点击、同一权限对象及撤销／晚回调。候选独立，未接 Workbench、Broker、真实授权或录音。
 
+- **Windows 同进程授权试验入口：**[Windows Server 2022 原生验证](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50216055403/job/154871931987)确认专用 `VoxGleam.exe` 链入 WinRT 适配器，模拟页面测试验证只有当前显式点击才可请求、旧点击失效、同对象复查、撤销和关闭。默认关闭，CI 未启动该 EXE 的真实请求，不接录音和设备、不发包。见[开发配置与验证边界](acceptance/D6-windows-mic-consent-host.zh-CN.md)。
+
 ### Windows 便携 ZIP 与麦克风许可夹具
 
 - Windows 常规 ZIP 的打包和下载验包都核查程序与计量 DLL 的普通及延迟导入；诊断暂存可报告外部 VC++ 依赖，但不能因此生成常规 ZIP。原运行库版的两份真实二进制被拦；已交付的静态 VC++ 版两份二进制通过重新暂存、只在本地生成常规 ZIP、解包前重扫。未重新打包发布或修改已交付版本。[维护流程](acceptance/D8-reproducible-archive.md)
