@@ -1,0 +1,26 @@
+name: Windows scoped local staging handle
+on:
+  push:
+    branches: ['verify/win-ntfs-staging-identity-20261218']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: a90b9204fe510d023e92956122dff13982ef0bff
+          persist-credentials: false
+      - name: Windows handle-scope and NTFS create-entry ACL denial; no writer
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne 'a90b9204fe510d023e92956122dff13982ef0bff') {throw "wrong source"}
+          Write-Host "VG_CANONICAL_SOURCE=$(git rev-parse HEAD)"
+          cmake -S tests/recording/windows_destination_identity_msvc -B build-identity -A x64
+          if ($LASTEXITCODE) {throw "configure"}
+          cmake --build build-identity --config Release
+          if ($LASTEXITCODE) {throw "build"}
+          ctest --test-dir build-identity -C Release -V --output-on-failure
+          if ($LASTEXITCODE) {throw "scoped staging regression"}
