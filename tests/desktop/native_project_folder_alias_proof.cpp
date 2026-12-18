@@ -45,6 +45,7 @@ struct ProjectOpenFixture : private Timer {
         startTimer(5);
     }
     int status=1;
+    bool done=false;
 private:
     static void require(bool condition,const char* evidence) {
         if (!condition) throw std::runtime_error(evidence);
@@ -251,13 +252,15 @@ private:
                 std::puts("PASS: actual Workbench saved and reopened a source selected through macOS /tmp; "
                           "paired WAV paths portable; internal file/directory/root links and outside sources refused");
                 status=0;
-                stopTimer(); MessageManager::getInstance()->stopDispatchLoop(); return;
+                done=true;
+                stopTimer(); return;
             default: throw std::runtime_error("unexpected fixture step");
             }
             ++step;
         } catch (const std::exception& error) {
             std::fprintf(stderr,"FAIL project open step %u: %s\n",step,error.what());
-            stopTimer(); MessageManager::getInstance()->stopDispatchLoop();
+            done=true;
+            stopTimer();
         }
     }
     const File root,a,b,copy,bad;
@@ -273,7 +276,16 @@ int main(int argc,char** argv) try {
     if (argc!=2 && !(argc==3 && std::string_view(argv[2])=="--path-only")) return 2;
     juce::ScopedJuceInitialiser_GUI gui;
     desktop::ProjectOpenFixture fixture(juce::File::getCurrentWorkingDirectory().getChildFile(argv[1]),argc==3);
-    juce::MessageManager::getInstance()->runDispatchLoop();
+    // This is an unpeered JUCE fixture, not a standalone NSApplication.
+    // On macOS the blocking runDispatchLoop sends -run to NSApp; it can
+    // return without dispatching any callbacks in this test host.
+    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(20);
+    while (!fixture.done && std::chrono::steady_clock::now()<until)
+        if (!juce::MessageManager::getInstance()->runDispatchLoopUntil(25)) break;
+    if (!fixture.done) {
+        std::fprintf(stderr,"FAIL proof host did not dispatch the Workbench to completion\n");
+        return 3;
+    }
     return fixture.status;
 } catch (const std::exception& error) {
     std::fprintf(stderr,"FAIL fixture setup: %s\n",error.what());

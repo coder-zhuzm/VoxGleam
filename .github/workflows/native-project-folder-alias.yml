@@ -12,14 +12,14 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 5
       - name: Compare unchanged and fixed project paths on native macOS
         shell: bash
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
           [[ "$(sw_vers -productVersion)" == 27.* ]]
-          test "$(git rev-parse HEAD^^)" = 2d74e6b6d9a6d785f87785cdcf59eb082b1fcc5f
+          test "$(git rev-parse HEAD^^^)" = 2d74e6b6d9a6d785f87785cdcf59eb082b1fcc5f
           sw_vers
           xcodebuild -version
           juce="$RUNNER_TEMP/vg-alias-JUCE"
