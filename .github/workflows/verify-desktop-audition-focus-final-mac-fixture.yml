@@ -1,0 +1,113 @@
+name: Apple Silicon generated audition focus (portable sample recipe)
+on:
+  push:
+    branches: ['verify/desktop-audition-focus-final-mac-fixture-20261219']
+permissions:
+  contents: read
+jobs:
+  native-audition:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: '99ea98dbce5a634b169a05fdc6ccc9083d3119b5'
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065b
+        with:
+          python-version: '3.12.10'
+      - name: Generate the fixed localized-sibilance dry input (not A–D clips)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '99ea98dbce5a634b169a05fdc6ccc9083d3119b5'
+          python -m pip install --disable-pip-version-check --only-binary=:all: --no-deps numpy==2.2.6
+          python - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          import runpy
+          import numpy as np
+          sr=48000
+          t=np.arange(12*sr)/sr
+          i=np.floor(2*t).astype(int)
+          w=(2*t)%1
+          f=np.array([178,196,213,163,188,225])[i%6]
+          p=np.cumsum(2*np.pi*f*(1+.004*np.sin(2*np.pi*5*t))/sr)
+          x=.18*np.minimum(1.,np.minimum(w,1-w)*28.)*(np.sin(p)+.30*np.sin(2*p)+.12*np.sin(3*p)+.60*np.sin(np.round(2850/f)*p))
+          rng=np.random.default_rng(42)
+          rng.standard_normal(len(t))
+          # Same normalized 4th-order Butterworth bandpass as the Windows
+          # recipe (5.5–10.5 kHz at 48 kHz), with frozen conjugate-pole SOS.
+          # A direct-form II transposed recurrence avoids the unrelated
+          # SciPy/PROPACK import, which the macOS 27 loader rejects.
+          sections = [[0.005541768332032857,0,-0.005541768332032857,1,-0.5999945213891583,0.4992980857820581],[1,0,-1,1,-0.9922786208763839,0.5609148620484472],[1,0,-1,1,-0.38394031946813256,0.7546309386207833],[1,0,-1,1,-1.3516182702807797,0.8243881546161178]]
+          hiss=rng.standard_normal(len(t))
+          for b0,b1,b2,a0,a1,a2 in sections:
+              assert a0==1
+              output=np.empty_like(hiss)
+              z0=z1=0.
+              for n,sample in enumerate(hiss):
+                  sample=float(sample)
+                  y=b0*sample+z0
+                  z0=b1*sample-a1*y+z1
+                  z1=b2*sample-a2*y
+                  output[n]=y
+              hiss=output
+          m=(w>.77)&(w<.96)&(i%3==0)&(t>=6)&(t<9)
+          x[m]=np.sin(np.pi*(w[m]-.77)/.19)*.27*hiss[m]
+          path=Path(os.environ["RUNNER_TEMP"])/"localized.wav"
+          runpy.run_path('tests/offline_e2e.py')['wav'](path,x,sr)
+          digest=hashlib.sha256(path.read_bytes()).hexdigest()
+          print("Localized synthetic sample SHA256",digest)
+          assert digest=="ed0c377c8ee10dda2465672c1cb1b4cb4c8c61e76f7690a710f0c0bb227518cc", "WAV bytes differ from the Windows fixture"
+          PY
+      - name: Fix source, test target and dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '99ea98dbce5a634b169a05fdc6ccc9083d3119b5'
+          juce="$RUNNER_TEMP/vox-juce"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          meter="$RUNNER_TEMP/vox-ebur"
+          git init -q "$meter"
+          git -C "$meter" fetch -q --depth 1 --no-tags https://github.com/jiixyj/libebur128.git 67b33abe1558160ed76ada1322329b0e9e058b02
+          git -C "$meter" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$meter" rev-parse HEAD)" = 67b33abe1558160ed76ada1322329b0e9e058b02
+          cat >> apps/desktop/CMakeLists.txt <<'CMAKE'
+          add_executable(vg_generated_audition "${PROJECT_SOURCE_DIR}/tests/desktop/generated_audition_route_fixture.cpp")
+          target_compile_features(vg_generated_audition PRIVATE cxx_std_20)
+          target_include_directories(vg_generated_audition PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+          target_compile_definitions(vg_generated_audition PRIVATE
+            JUCE_MODAL_LOOPS_PERMITTED=1 VOXGLEAM_DESKTOP_SMOKE=0 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+            JUCE_JACK=0 JUCE_DIRECTSOUND=0 JUCE_ASIO=0 JUCE_USE_MP3AUDIOFORMAT=0 JUCE_USE_OGGVORBIS=0 JUCE_USE_FLAC=0)
+          target_link_libraries(vg_generated_audition PRIVATE juce::juce_gui_basics juce::juce_audio_formats)
+          if(WIN32)
+            target_compile_options(vg_generated_audition PRIVATE /utf-8)
+            target_link_libraries(vg_generated_audition PRIVATE juce::juce_audio_devices ole32 uuid)
+          else()
+            target_sources(vg_generated_audition PRIVATE "${PROJECT_SOURCE_DIR}/core/rack/endpoint_inventory_macos.cpp")
+            target_link_libraries(vg_generated_audition PRIVATE ${VOX_DESKTOP_CORE_AUDIO} ${VOX_DESKTOP_CORE_FOUNDATION} ${CMAKE_DL_LIBS})
+          endif()
+          CMAKE
+      - name: Build and exercise Apple Silicon Workbench without an output device
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S "$RUNNER_TEMP/vox-ebur" -B meter-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED_LIBS=ON -DENABLE_TESTS=OFF
+          cmake --build meter-build --target ebur128 --parallel 2
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DBUILD_TESTING=ON -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT=ON \
+            "-DVOXGLEAM_JUCE_SOURCE_DIR=$RUNNER_TEMP/vox-juce"
+          cmake --build build --target vg_audition_focus vg_generated_audition --parallel 3
+          ctest --test-dir build -R '^vg_audition_focus$' --no-tests=error --output-on-failure -V
+          test -e "$PWD/meter-build/libebur128.1.dylib"
+          d="$(mktemp -d "$RUNNER_TEMP/vg-generated-audition.XXXXXXXX")"
+          DYLD_LIBRARY_PATH="$PWD/meter-build" build/apps/desktop/vg_generated_audition "$d" "$RUNNER_TEMP/localized.wav"
