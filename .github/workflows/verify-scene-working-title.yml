@@ -1,0 +1,43 @@
+name: Scene working title native proof
+on:
+  push:
+    branches: ['verify/scene-working-title-20261218']
+permissions:
+  contents: read
+jobs:
+  scene-title:
+    runs-on: macos-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify both baseline failure and corrected workspace on native JUCE
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=a01853e40bf3bcfadac50887522120330ef659c8
+          base=0ea3f3a9e5742db1bba81ba081aac880298c69c1
+          test "$(git rev-parse HEAD^)" = "$src"
+          test "$(git rev-parse "$src^")" = "$base"
+          uname -sm; sw_vers -productVersion
+          juce="$RUNNER_TEMP/vox-juce"
+          git -c advice.detachedHead=false clone -q --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cat >> apps/desktop/CMakeLists.txt <<'CM'
+          add_executable(vg_working_title "${PROJECT_SOURCE_DIR}/tests/desktop/scene_working_title_fixture.cpp")
+          target_compile_features(vg_working_title PRIVATE cxx_std_20)
+          target_include_directories(vg_working_title PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+          target_compile_definitions(vg_working_title PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+          target_link_libraries(vg_working_title PRIVATE juce::juce_gui_basics juce::juce_audio_formats ${CMAKE_DL_LIBS})
+          CM
+          for f in apps/desktop/{scene_workspace,scene_rack_panel}.hpp; do git show "$base:$f" > "$f"; done
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVOXGLEAM_BUILD_DESKTOP=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          cmake --build build --target vg_working_title --parallel 3
+          if build/apps/desktop/vg_working_title > "$RUNNER_TEMP/red.log" 2>&1; then echo "Old code unexpectedly passed"; exit 1; fi
+          cat "$RUNNER_TEMP/red.log"
+          grep -F 'FAIL working title stale after EQ save' "$RUNNER_TEMP/red.log"
+          for f in apps/desktop/{scene_workspace,scene_rack_panel}.hpp; do git show "$src:$f" > "$f"; done
+          cmake --build build --target vg_working_title VoxGleamDesktop --parallel 3
+          build/apps/desktop/vg_working_title
