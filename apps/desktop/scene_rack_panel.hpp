@@ -140,6 +140,8 @@ public:
         }
         refresh();
     }
+    // External, already committed edit: keep the user's scene selection and named library.
+    void workingConfigurationChanged() { changed(); }
     void syncSnapshot() {
         invalidateInteraction();
         active_=t("工作配置");

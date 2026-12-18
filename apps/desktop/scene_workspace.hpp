@@ -126,18 +126,18 @@ public:
     [[nodiscard]] bool mayEditRackEq() const noexcept {
         return !front_ && !assembly_.locked() && !chooser_ && !inFlight_ && !staged_;
     }
-    [[nodiscard]] bool saveRackEq(const rackEq::Bands& shown,const rackEq::Bands& value) noexcept {
-        return mayEditRackEq() && bool(assembly_.forOwnedPanel().replacePeakEq(shown,value));
+    [[nodiscard]] bool saveRackEq(const rackEq::Bands& shown,const rackEq::Bands& value) {
+        return saveRackDraft(shown,value,&rackScene::Editor::replacePeakEq);
     }
 
     [[nodiscard]] bool saveRackGate(const RackGatePanel::Settings& shown,
-                                    const RackGatePanel::Settings& value) noexcept {
-        return mayEditRackEq() && bool(assembly_.forOwnedPanel().replaceGate(shown,value));
+                                    const RackGatePanel::Settings& value) {
+        return saveRackDraft(shown,value,&rackScene::Editor::replaceGate);
     }
 
     [[nodiscard]] bool saveRackSends(const RackSendsPanel::Draft& shown,
-                                     const RackSendsPanel::Draft& value) noexcept {
-        return mayEditRackEq() && bool(assembly_.forOwnedPanel().replaceSends(shown,value));
+                                     const RackSendsPanel::Draft& value) {
+        return saveRackDraft(shown,value,&rackScene::Editor::replaceSends);
     }
 
     void paint(juce::Graphics& g) override { g.fillAll(dark_); }
@@ -176,6 +176,17 @@ private:
     using Error=rackScene::Error;
 
     static juce::String t(const char* src) { return juce::String::fromUTF8(src); }
+
+    // The rack and scenes views share the bank but not their display state.
+    // A rejected/stale save or a no-op must preserve the recalled name.
+    template<class Draft,class Replace>
+    bool saveRackDraft(const Draft& shown,const Draft& value,Replace replace) {
+        if (!mayEditRackEq()) return false;
+        const bool changed=shown!=value;
+        if (!(assembly_.forOwnedPanel().*replace)(shown,value)) return false;
+        if (changed) panel_.workingConfigurationChanged();
+        return true;
+    }
 
     void refresh() {
         const auto allow=front_ && !assembly_.locked() && !chooser_ && !inFlight_ &&
