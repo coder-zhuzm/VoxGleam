@@ -44,9 +44,11 @@ struct GeneratedFixtureOutput {
     }
 #if JUCE_MAC
     String open(int id,std::shared_ptr<const ClipSet> clips) {
-        if (active || id<=0 || id!=itemId(0) || !clips) return "Unexpected fake Mac selection";
+        if (active || id<=0 || id!=itemId(0) || !clips ||
+            (clips->rate!=44100 && clips->rate!=48000)) return "Unexpected fake Mac selection";
         using namespace voxgleam::rack::mac_endpoints;
-        const Endpoint endpoint{"test-only",11,"No OS device",{},{2},Transport::builtIn,clips->rate};
+        const Endpoint endpoint{"test-only",11,"No OS device",{},{2},Transport::builtIn,
+                                static_cast<unsigned>(clips->rate)};
         token=lease.prepare(endpoint,Snapshot{true,{endpoint}},std::move(clips));
         if (!token) return "Generated clips could not open on Mac lease";
         active=true;
