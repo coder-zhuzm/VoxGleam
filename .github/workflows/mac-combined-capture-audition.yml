@@ -1,0 +1,38 @@
+name: Mac combined capture and in-app audition candidate
+on:
+  push:
+    branches: ['verify/mac-combined-capture-audition-20261218']
+permissions:
+  contents: read
+jobs:
+  combined-profile:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile and verify the opt-in profile without audio hardware
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers
+          test "$(uname -m)" = arm64
+          juce="$RUNNER_TEMP/vg-JUCE"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=ON -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 \
+            -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP=ON \
+            -DVOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL=ON -DVOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT=ON \
+            "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          cmake --build build --target VoxGleamDesktop vg_aligned_audition --parallel 3
+          ctest --test-dir build -C Release -R '^vg_aligned_audition$' --no-tests=error --output-on-failure
+          app="$(find build -type d -name 'VoxGleam Rack Capture Test.app' -print -quit)"
+          test -n "$app"
+          plist="$app/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = app.voxgleam.desktop.rack-capture-test
+          /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$plist"
+          binary=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")
+          test "$(lipo -archs "$app/Contents/MacOS/$binary")" = arm64
+          echo 'PASS combined app build, trial identity and synthetic aligned audition; no hardware used'
