@@ -2,7 +2,9 @@
 #include "core/routing/take_graph.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -53,7 +55,14 @@ public:
 
 class TakeOutputPanel final : public juce::Component {
 public:
-    explicit TakeOutputPanel(TakeOutputPort& port) : port_(port) {
+    // Standalone GUI fixture may replace the picker/clipboard on the message thread.
+    // No recovery worker, recorder or external process can be injected here.
+    struct RecoveryActions {
+        std::function<void(std::function<void(juce::File)>)> choose;
+        std::function<void(const juce::String&)> copy;
+    };
+    explicit TakeOutputPanel(TakeOutputPort& port,RecoveryActions recoveryActions={})
+        : port_(port), recoveryActions_(std::move(recoveryActions)) {
         using namespace juce;
         setOpaque(true);
         setTitle(t("录音与输出"));
@@ -80,6 +89,8 @@ public:
         },true);
         checkpoint_.setDescription(t("仅对下一次录音生效。写盘线程定期保存已完成片段的检查点，增加磁盘写入；不保证完整或断电恢复。"));
         checkpoint_.setTooltip(checkpoint_.getDescription());
+        button(recovery_,t("中断恢复…"),"take.recovery",[this]{ pickRecoveryPath(); });
+        recovery_.setTooltip(t("选择已停写的中断目录。这里只准备交接，不校验文件，也不创建副本。"));
 
         for (unsigned i=0;i<tracks_.size();++i) {
             button(tracks_[i],trackNames_[i],"take.track."+String(int(i)),[this]{refresh();},true);
@@ -103,6 +114,8 @@ public:
         refresh();
     }
 
+    ~TakeOutputPanel() override { abandonRecovery(); }
+
     // Called from a message-thread poll or a posted owner notification.
     void refresh() {
         using namespace juce;
@@ -117,7 +130,12 @@ public:
         record_.setEnabled(canStop || (!inTake && canStart));
         folder_.setEnabled(!inTake && s.canChooseFolder);
         for(auto& selected:tracks_) selected.setEnabled(!inTake);
-        checkpoint_.setVisible(s.checkpointAvailable);
+        if(checkpoint_.isVisible()!=s.checkpointAvailable) {
+            checkpoint_.setVisible(s.checkpointAvailable);
+            resized();
+        }
+        recovery_.setEnabled(!inTake && !(s.route && s.route->folderPickerOpen));
+        if(!recovery_.isEnabled() || !isShowing()) abandonRecovery();
         checkpoint_.setEnabled(mayChooseCheckpoint(s));
         if(!checkpoint_.isEnabled() || armedCheckpoint_!=s.checkpointEpoch) armedCheckpoint_=0;
         checkpoint_.setToggleState(armedCheckpoint_!=0,dontSendNotification);
@@ -147,13 +165,15 @@ public:
         if(!isShowing()) {
             armedCheckpoint_=0;
             checkpoint_.setToggleState(false,juce::dontSendNotification);
+            abandonRecovery();
         }
     }
     void resized() override {
         auto r=getLocalBounds().reduced(12,0);
         auto heading=r.removeFromTop(36);
-        mode_.setBounds(heading.removeFromRight(170));
-        checkpoint_.setBounds(heading.removeFromRight(171).reduced(4,5));
+        mode_.setBounds(heading.removeFromRight(142));
+        recovery_.setBounds(heading.removeFromRight(104).reduced(4,5));
+        checkpoint_.setBounds(checkpoint_.isVisible()?heading.removeFromRight(171).reduced(4,5):juce::Rectangle<int>{});
         title_.setBounds(heading);
         placeBus(monitor_,r.removeFromTop(48),true);
         placeBus(broadcast_,r.removeFromTop(48),false);
@@ -185,6 +205,125 @@ private:
             return juce::TextButton::keyPressed(key);
         }
     };
+    class RecoveryCard final : public juce::Component {
+    public:
+        RecoveryCard(int width,juce::String path,std::function<void()> copyPath) {
+            using namespace juce;
+            setComponentID("take.recovery-card");
+            heading_.setComponentID("take.recovery-status");
+            heading_.setText(path.isNotEmpty()?t("尚未校验 · 仅准备恢复交接"):t("此目录名称不适用"),dontSendNotification);
+            addAndMakeVisible(heading_);
+            body_.setComponentID("take.recovery-guide");
+            body_.setTitle(t("终端恢复操作说明"));
+            body_.setMultiLine(true,true);
+            body_.setReadOnly(true);
+            body_.setFont(Font(FontOptions(13.f)));
+            body_.setText(path.isNotEmpty()?
+                t("先确认录音及写盘已完全停止。保留原名，勿改写源目录。\n"
+                  "从 VoxGleam 源码目录打开终端，手动运行：\n")
+#if JUCE_WINDOWS
+                +"py -3 -B scripts/recording/recover_take.py guided\n"
+#else
+                +"python3 -B scripts/recording/recover_take.py guided\n"
+#endif
+                +t("把目录路径直接贴到脚本的“中断目录路径”提示，不要拼进命令。先只读校验，再查看部分副本预览；确认前回车或取消不会写文件。\n"
+                   "另存后只有带 RECOVERED-PARTIAL.json 的目录才算完成，仍非完整录音。")
+                :t("请选择保留原名的 .voxgleam-take-… 本地目录。普通 WAV、正式录音和其他目录不能通过此流程恢复。"),
+                false);
+            addAndMakeVisible(body_);
+            if(path.isNotEmpty()) {
+                path_.setComponentID("take.recovery-path");
+                path_.setTitle(t("手动选择的目录 · 尚未校验"));
+                path_.setReadOnly(true);
+                path_.setText(path,false);
+                addAndMakeVisible(path_);
+                copy_.setComponentID("take.recovery-copy-path");
+                copy_.setButtonText(t("复制目录路径"));
+                copy_.onClick=std::move(copyPath);
+                addAndMakeVisible(copy_);
+            }
+            setSize(width,path.isNotEmpty()?249:127);
+        }
+        void resized() override {
+            auto r=getLocalBounds().reduced(4);
+            heading_.setBounds(r.removeFromTop(26));
+            if(path_.isVisible()) {
+                auto bottom=r.removeFromBottom(31);
+                copy_.setBounds(bottom.removeFromRight(110).reduced(2));
+                path_.setBounds(bottom.reduced(2));
+            }
+            body_.setBounds(r.reduced(2));
+        }
+    private:
+        juce::Label heading_;
+        juce::TextEditor body_,path_;
+        KeyButton copy_;
+    };
+    // Lexical handoff only. Do not enumerate, open, stat or validate any
+    // checkpoint/track. The script alone supplies recovery evidence.
+    static bool recoveryNameLooksPlausible(const juce::File& choice) {
+        const auto path=choice.getFullPathName();
+        if(path.startsWith("//") || path.startsWith("\\\\") || path.containsAnyOf("\r\n\t")) return false;
+        const auto name=choice.getFileName();
+        const juce::String prefix=".voxgleam-take-";
+        if(!name.startsWith(prefix)) return false;
+        const auto tail=name.substring(prefix.length());
+        const auto dash=tail.indexOfChar('-');
+        if(dash<0) return false;
+        const auto number=[](const juce::String& digits) {
+            return digits.length()>=1 && digits.length()<=20 &&
+                digits.containsOnly("0123456789") && (digits.length()==1 || !digits.startsWithChar('0'));
+        };
+        return number(tail.substring(0,dash)) && number(tail.substring(dash+1));
+    }
+    bool recoveryAllowed() const {
+        const auto s=port_.snapshot();
+        return isShowing() && isEnabled() && !isBusy(s.notice) && !(s.route && s.route->folderPickerOpen);
+    }
+    void abandonRecovery() {
+        if(!selectingRecovery_ && !recoveryPopup_) return;
+        ++recoveryEpoch_;
+        selectingRecovery_=false;
+        recoveryChooser_.reset();
+        if(recoveryPopup_) {
+            recoveryPopup_->dismiss();
+            recoveryPopup_=nullptr;
+        }
+    }
+    void pickRecoveryPath() {
+        if(!recoveryAllowed() || selectingRecovery_ || recoveryPopup_) return;
+        const auto epoch=++recoveryEpoch_;
+        selectingRecovery_=true;
+        auto selected=[safe=juce::Component::SafePointer<TakeOutputPanel>(this),epoch](juce::File choice){
+            if(safe) safe->presentRecoveryPath(epoch,choice);
+        };
+        if(recoveryActions_.choose) {
+            recoveryActions_.choose(std::move(selected));
+            return;
+        }
+        recoveryChooser_=std::make_unique<juce::FileChooser>(
+            t("选择已停写的 .voxgleam-take-… 目录（保留原名）"));
+        recoveryChooser_->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectDirectories,
+            [done=std::move(selected)](const juce::FileChooser& picker){
+                const auto choice=picker.getResult();
+                juce::MessageManager::callAsync([done,choice]{done(choice);});
+            });
+    }
+    void presentRecoveryPath(std::uint64_t epoch,const juce::File& choice) {
+        if(!selectingRecovery_ || epoch!=recoveryEpoch_) return;
+        selectingRecovery_=false;
+        if(!recoveryAllowed() || choice==juce::File{}) return;
+        const auto value=recoveryNameLooksPlausible(choice)?choice.getFullPathName():juce::String{};
+        auto card=std::make_unique<RecoveryCard>(juce::jlimit(320,560,getWidth()-42),value,
+            [safe=juce::Component::SafePointer<TakeOutputPanel>(this),epoch,value]{
+                if(!safe || !safe->recoveryAllowed() || !safe->recoveryPopup_ ||
+                   epoch!=safe->recoveryEpoch_ || value.isEmpty()) return;
+                if(safe->recoveryActions_.copy) safe->recoveryActions_.copy(value);
+                else juce::SystemClipboard::copyTextToClipboard(value);
+            });
+        recoveryPopup_=&juce::CallOutBox::launchAsynchronously(std::move(card),recovery_.getBounds(),this);
+        recoveryPopup_->setComponentID("take.recovery-popup");
+    }
     class Meter final : public juce::Component {
     public:
         void change(takeRouting::BusMeter next) {
@@ -445,9 +584,14 @@ private:
     }
 
     TakeOutputPort& port_;
+    RecoveryActions recoveryActions_;
+    std::unique_ptr<juce::FileChooser> recoveryChooser_;
+    juce::Component::SafePointer<juce::CallOutBox> recoveryPopup_;
+    std::uint64_t recoveryEpoch_{};
+    bool selectingRecovery_{};
     juce::Label title_,mode_,route_,leaf_,clock_,status_,tapLabel_;
     juce::TextEditor manifest_;
-    KeyButton folder_,record_,hear_,checkpoint_;
+    KeyButton folder_,record_,hear_,checkpoint_,recovery_;
     std::array<KeyButton,4> tracks_;
     BusRow monitor_,broadcast_;
     int focus_{};
