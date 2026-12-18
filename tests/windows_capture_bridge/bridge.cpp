@@ -42,7 +42,7 @@ struct FakePort final : t::Port {
     unsigned consumed{};
     bool borrowed{};
     std::array<float,4> data{.25f,.5f,.125f,-.5f};
-    FakePort(h::Offer o,Pulse& p):offer(std::move(o)),pulse(p) {}
+    FakePort(h::Offer o,Pulse& p):Port(Synthetic::pathOnlyFixture),offer(std::move(o)),pulse(p) {}
     t::AuthorizedIdentity identity() const noexcept override {
         return {pulse.wrong?L"other":offer.target.pathForActivation(),offer.nonce,
                 offer.input.catalog,offer.input.incarnation,true,true};

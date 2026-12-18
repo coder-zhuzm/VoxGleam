@@ -50,7 +50,7 @@ struct Sent final : t::Port {
     bool inspected{},borrowed{};
     unsigned consumed{};
     Sent(State& s,h::Lease lease)
-        :state(s),offer(std::move(lease.sameOffer)),access(*lease.currentAccess) {++state.ports;}
+        :Port(Synthetic::pathOnlyFixture),state(s),offer(std::move(lease.sameOffer)),access(*lease.currentAccess) {++state.ports;}
     t::AuthorizedIdentity identity() const noexcept override {
         return {offer.target.pathForActivation(),offer.nonce,offer.input.catalog,offer.input.incarnation,true,true};
     }
