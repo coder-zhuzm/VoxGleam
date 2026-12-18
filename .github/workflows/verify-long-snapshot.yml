@@ -1,0 +1,41 @@
+name: Mac long recording selection
+on:
+  push:
+    branches: ['verify/mac-snapshot-explicit-range-20261218']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: f58cfea40bdb90f6e31f5723ebcc4f8648f73b3a
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Build combined recording trial and run native panel against synthetic 48 s WAV
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = f58cfea40bdb90f6e31f5723ebcc4f8648f73b3a
+          echo VG_CANONICAL_SOURCE=$(git rev-parse HEAD)
+          juce="$RUNNER_TEMP/juce"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          common=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0)
+          cmake -S . -B build "${common[@]}" -DBUILD_TESTING=OFF -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP=ON -DVOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT=ON -DVOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          cmake --build build --target VoxGleamDesktop --parallel 3
+          file "$(find build -type f -path '*.app/Contents/MacOS/VoxGleam Rack Capture Test' -print -quit)"
+          cmake -S tests/desktop/mac_snapshot_analysis_panel_fixture -B fixture "${common[@]}" "-DVOXGLEAM_JUCE_SOURCE=$juce"
+          git show HEAD^:apps/desktop/transient_analysis_panel.hpp > apps/desktop/transient_analysis_panel.hpp
+          cmake --build fixture --target VGSnapshotAnalysisPanelFixture --parallel 3
+          executable="$(find fixture -type f -path '*.app/Contents/MacOS/VoxGleam Snapshot UI Fixture' -print -quit)"
+          test -x "$executable"
+          if "$executable" > "$RUNNER_TEMP/before" 2>&1; then cat "$RUNNER_TEMP/before"; exit 1; fi
+          cat "$RUNNER_TEMP/before"
+          grep -F '48-s range must stay selected with a longer-range route' "$RUNNER_TEMP/before"
+          git restore apps/desktop/transient_analysis_panel.hpp
+          git diff --exit-code
+          cmake --build fixture --target VGSnapshotAnalysisPanelFixture --parallel 3
+          "$executable"
