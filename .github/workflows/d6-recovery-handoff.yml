@@ -1,0 +1,30 @@
+name: D6 offline recovery handoff controls
+on:
+  push:
+    branches: ['verify/d6-recovery-handoff-20261218']
+permissions:
+  contents: read
+jobs:
+  native-recovery-handoff:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build standard desktop and exercise explicit chooser-and-copy UI
+        run: |
+          set -euo pipefail
+          juce="$RUNNER_TEMP/vox-juce"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cat >> apps/desktop/CMakeLists.txt <<'CM'
+          add_executable(vg_take_recovery_handoff "${PROJECT_SOURCE_DIR}/tests/take_panel/take_recovery_handoff_fixture.cpp")
+          target_compile_features(vg_take_recovery_handoff PRIVATE cxx_std_20)
+          target_include_directories(vg_take_recovery_handoff PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+          target_compile_definitions(vg_take_recovery_handoff PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+          target_link_libraries(vg_take_recovery_handoff PRIVATE juce::juce_gui_basics)
+          CM
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DVOXGLEAM_BUILD_DESKTOP=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          cmake --build build --target vg_take_recovery_handoff VoxGleamDesktop --parallel 3
+          build/apps/desktop/vg_take_recovery_handoff
