@@ -7,6 +7,7 @@ try {
     $target = Join-Path $root 'selected'
     New-Item -ItemType Directory -Path $target, (Join-Path $root 'sibling') | Out-Null
     New-Item -ItemType File -Path (Join-Path $root 'file.txt') | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $target 'nested'), (Join-Path $root 'move-parent\leaf') | Out-Null
     New-Item -ItemType Junction -Path $junction -Target $target | Out-Null
     & $Fixture $root
     $testExit = $LASTEXITCODE
