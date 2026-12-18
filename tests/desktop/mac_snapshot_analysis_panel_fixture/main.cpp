@@ -27,7 +27,7 @@ public:
 };
 
 lib::Owner data(unsigned seconds) {
-    constexpr unsigned rate=48000;
+    constexpr unsigned rate=44100;
     const auto byteCount=rate*seconds*3;
     std::vector<unsigned char> b(44+byteCount);
     auto tag=[&](unsigned offset,std::string_view text) { std::copy(text.begin(),text.end(),b.begin()+offset); };
@@ -47,7 +47,7 @@ class Fixture final : public Component,private Timer {
 public:
     explicit Fixture(std::function<void(int)> finish)
         : finish_(std::move(finish)),probe_(std::make_shared<Probe>()),
-          panel_(std::make_unique<lab::Panel>(probe_)),originalProject_(0xace),bytes_(data(31)) {
+          panel_(std::make_unique<lab::Panel>(probe_)),originalProject_(0xace),bytes_(data(48)) {
         addAndMakeVisible(*panel_);
         setSize(560,340);
         startTimer(20);
@@ -78,8 +78,27 @@ private:
             break;
           case 1:
             if(!contains("最多 30 秒")) return;
-            check(!runEnabled(),"31-s range was not refused");
-            control<Slider>(*panel_,"snapshot.last").setValue(48000*8,sendNotificationSync);
+            check(!runEnabled() && contains("打开干声"),"48-s range must stay selected with a longer-range route");
+            check(control<Slider>(*panel_,"snapshot.last").getValue()==44100*48,"initial take silently trimmed");
+            control<Slider>(*panel_,"snapshot.first").setValue(44100*5,sendNotificationSync);
+            {
+                auto& button=control<TextButton>(*panel_,"snapshot.limit-range");
+                check(button.isShowing() && button.isEnabled() && !runEnabled(),"explicit choice missing");
+                button.onClick();
+                check(!button.isShowing() && runEnabled() && !contains("诊断完成") && probe_->requests.size()==3,
+                      "quick range triggered processing, or failed to enable diagnosis");
+                check(control<Slider>(*panel_,"snapshot.first").getValue()==44100*5 &&
+                      control<Slider>(*panel_,"snapshot.last").getValue()==44100*35,
+                      "quick range must start at chosen frame and end exactly 30 seconds later");
+            }
+            control<Slider>(*panel_,"snapshot.last").setValue(44100*48,sendNotificationSync);
+            control<Slider>(*panel_,"snapshot.first").setValue(44100*47,sendNotificationSync);
+            control<TextButton>(*panel_,"snapshot.limit-range").onClick();
+            check(runEnabled() && control<Slider>(*panel_,"snapshot.first").getValue()==44100*47 &&
+                  control<Slider>(*panel_,"snapshot.last").getValue()==44100*48,
+                  "one-second tail moved or was padded by a stale quick action");
+            control<Slider>(*panel_,"snapshot.first").setValue(0,sendNotificationSync);
+            control<Slider>(*panel_,"snapshot.last").setValue(44100*8,sendNotificationSync);
             check(runEnabled(),"valid selection unavailable");
             analyze(); ++step_;
             break;
@@ -103,7 +122,7 @@ private:
             check(!runEnabled(),"closed panel accepted reply");
             panel_.reset();
             reply(3,{6,9}); // callback after component destruction is inert
-            std::puts("PASS synthetic JUCE explicit click, waveform selection, diagnosis, recapture and close fences");
+            std::puts("PASS 48s untrimmed, explicit 5-35s bounded selection, manual full-WAV route, diagnosis and stale/close fences");
             stopTimer(); finish_(0);
             break;
         }

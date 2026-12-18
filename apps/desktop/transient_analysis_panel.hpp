@@ -64,6 +64,14 @@ public:
         slider(last_,"snapshot.last","选段结束帧（不含）");
         open_.onClick=[this]{request();};
         run_.onClick=[this]{diagnose();};
+        configure(shorten_,"snapshot.limit-range","从起点取 30 秒");
+        shorten_.setTooltip(label("保留当前选段起点，只调整结束位置；不开始诊断。"));
+        shorten_.onClick=[this] {
+            if(!loaded_ || !current(*loaded_) || !owner_ || workerBusy_ || pending_ || fits()) return;
+            const auto limit=std::uint64_t(owner_->revision().sampleRate)*api::maxSnapshotDiagnosticSeconds;
+            // Over-limit selection proves this end is within the current source.
+            last_.setValue(static_cast<double>(wave_.start+limit),juce::sendNotificationSync);
+        };
         cancel_.onClick=[this]{clear();};
         first_.onValueChange=[this]{changed(true);};
         last_.onValueChange=[this]{changed(false);};
@@ -99,7 +107,9 @@ public:
         run_.setBounds(buttons.removeFromLeft(110).reduced(2));
         cancel_.setBounds(buttons.removeFromLeft(110).reduced(2));
         status_.setBounds(r.removeFromBottom(24));
-        range_.setBounds(r.removeFromBottom(23));
+        auto rangeRow=r.removeFromBottom(27);
+        if(shorten_.isVisible()) shorten_.setBounds(rangeRow.removeFromRight(130).reduced(1));
+        range_.setBounds(rangeRow);
         last_.setBounds(r.removeFromBottom(29));
         first_.setBounds(r.removeFromBottom(29));
         wave_.setBounds(r);
@@ -143,6 +153,9 @@ private:
         const auto idle=!workerBusy_ && !pending_;
         open_.setVisible(bool(provider_) && !closed_);
         open_.setEnabled(idle && available_.has_value() && !loaded_);
+        const bool over=hasWave && !fits();
+        if(shorten_.isVisible()!=over) { shorten_.setVisible(over); resized(); }
+        shorten_.setEnabled(idle && over);
         run_.setEnabled(idle && hasWave && fits());
         cancel_.setEnabled(pending_.has_value() || workerBusy_ || hasWave);
         first_.setEnabled(idle && hasWave);
@@ -157,12 +170,13 @@ private:
         if(status.isEmpty()) {
             if(workerBusy_) status=label("正在处理…");
             else if(pending_) status=label("等待本次录音快照…");
-            else if(hasWave && !fits()) status=label("诊断最多 30 秒，请缩短选段。");
+            else if(hasWave && !fits()) status=label("诊断最多 30 秒。更长选段：在「分析 → 打开干声」选择已保存的 WAV。");
             else if(hasWave) status=label("快照已就绪。选段后点击诊断。");
             else if(available_) status=label("点击使用本次录音。不会替换当前工程。");
             else status=label("暂无可用录音。");
         }
         status_.setText(status,juce::dontSendNotification);
+        status_.setTooltip(status);
         wave_.repaint();
     }
     void changed(bool firstMoved) {
@@ -285,7 +299,7 @@ private:
     bool closed_{},workerBusy_{};
     juce::String notice_;
     DrawWave wave_;
-    juce::TextButton open_,run_,cancel_;
+    juce::TextButton open_,run_,cancel_,shorten_;
     juce::Slider first_,last_;
     juce::Label status_,range_;
     std::stop_source stop_;
