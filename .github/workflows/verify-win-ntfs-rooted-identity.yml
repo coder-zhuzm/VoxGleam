@@ -1,0 +1,44 @@
+name: Windows rooted NTFS directory identity
+on:
+  push:
+    branches: ['verify/win-ntfs-rooted-identity-20261218']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 795a436cb08f0fa4990672a55176d6f57a3352f7
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Baseline rejected by exact same real junction fixture
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '795a436cb08f0fa4990672a55176d6f57a3352f7') {throw "wrong source"}
+          Write-Host "VG_CANONICAL_SOURCE=$(git rev-parse HEAD)"
+          git restore --source 8d70f6e937f1f884e9ecae80ee5d7625e68be4ea -- core/recording/windows_destination_identity.hpp
+          if ($LASTEXITCODE) {throw "baseline restore"}
+          cmake -S tests/recording/windows_destination_identity_msvc -B build-before -A x64
+          if ($LASTEXITCODE) {throw "baseline configure"}
+          cmake --build build-before --config Release
+          if ($LASTEXITCODE) {throw "baseline build"}
+          $before = & ctest --test-dir build-before -C Release -V --output-on-failure 2>&1
+          $rc = $LASTEXITCODE
+          Write-Host "$before"
+          if (!$rc -or "$before" -notmatch 'intermediate junction was traversed') {throw "baseline behavior not reproduced"}
+          git restore --source HEAD -- core/recording/windows_destination_identity.hpp
+          if ($LASTEXITCODE) {throw "source restore"}
+          git diff --exit-code HEAD -- core tests
+          if ($LASTEXITCODE) {throw "wrong clean code"}
+      - name: Open each directory relative to actual retained ancestor handle, no audio or writer
+        shell: pwsh
+        run: |
+          cmake -S tests/recording/windows_destination_identity_msvc -B build-fixed -A x64
+          if ($LASTEXITCODE) {throw "configure"}
+          cmake --build build-fixed --config Release
+          if ($LASTEXITCODE) {throw "build"}
+          ctest --test-dir build-fixed -C Release -V --output-on-failure
+          if ($LASTEXITCODE) {throw "native ancestor fence regression"}
