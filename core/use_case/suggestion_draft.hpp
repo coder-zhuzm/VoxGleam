@@ -92,13 +92,18 @@ public:
         target_.recording=recording;
         target_.streaming=streaming;
     }
+    // The comparison is the full applied draft against dry, not the last
+    // edited field against its old value. No audio or file inspection here.
+    [[nodiscard]] bool hasProcessingAgainstDry() const noexcept {
+        return dsp::valid(target_.params) && !dsp::sameEffectiveSettings(target_.params,dsp::Params{});
+    }
     void cancelAudition() noexcept { pending_.reset(); published_.reset(); }
 
     // Only a separate local "Render offline comparison" event may pass consent.
     // A paste or parameter review/apply must not implicitly call this. output
     // must be a NEW directory under the application's private audition root.
     [[nodiscard]] std::optional<Job> authorize(std::filesystem::path output,Consent consent) {
-        if (consent!=Consent::confirmedLocally || !stopped() || !dsp::valid(target_.params) ||
+        if (consent!=Consent::confirmedLocally || !stopped() || !hasProcessingAgainstDry() ||
             target_.params.outputDb!=lockedGain_ || !output.is_absolute() ||
             output.filename().empty() || output.filename()=="." || output.filename()=="..")
             return {};

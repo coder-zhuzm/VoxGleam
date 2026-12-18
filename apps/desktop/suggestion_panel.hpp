@@ -86,6 +86,7 @@ public:
         configureLabel(count_, {}, quiet);
         count_.setJustificationType(juce::Justification::centredRight);
         configureLabel(resultLabel_, tx("参数差异"), quiet);
+        resultLabel_.setComponentID("suggest.diff-caption");
         configureLabel(status_, {}, quiet);
         status_.setComponentID("suggest.status");
         status_.setMinimumHorizontalScale(.76f);
@@ -695,7 +696,9 @@ private:
             add(tx("去齿频率"),a.deEss.hz,b.deEss.hz,"Hz");
             add(tx("去齿衰减"),a.deEss.maxReductionDb,b.deEss.maxReductionDb,"dB");
         }
-        resultLabel_.setText(tx("参数差异")+(rows_.empty()?String{}:String("  ")+String(static_cast<int>(rows_.size()))),
+        const bool storedOnly=ticket && voxgleam::dsp::sameEffectiveSettings(ticket->before,ticket->after);
+        resultLabel_.setText((storedOnly ? tx("仅存储值变化") : tx("参数差异"))+
+                             (rows_.empty()?String{}:String("  ")+String(static_cast<int>(rows_.size()))),
                              juce::dontSendNotification);
         table_.deselectAllRows();
         table_.updateContent();

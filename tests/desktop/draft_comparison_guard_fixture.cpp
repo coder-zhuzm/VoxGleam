@@ -55,16 +55,37 @@ private:
         try {
             expect(++ticks<700,"GUARD fixture timed out");
             switch(step) {
-            case 0:
+            case 0: {
                 if(!pane.isShowing()) return;
+                stage(R"({"schemaVersion":1,"params":{"comp.attackMs":36}})");
+                {
+                    auto* caption=dynamic_cast<Label*>(pane.panel_.findChildWithID("suggest.diff-caption"));
+                    expect(caption && caption->getText().contains(tr("仅存储值变化")),"inactive delta labelled before apply");
+                    apply(); pane.updateButtons();
+                    expect(action("suggest.save").isEnabled() && action("suggest.copy-draft").isEnabled() &&
+                           caption->getText().contains(tr("仅存储值变化")) &&
+                           !pane.render_.isEnabled() && pane.render_.getButtonText()==tr("与原声处理相同"),
+                           "stored-only settings can be saved, not rendered");
+                    pane.chooseFolder(); pane.render(directory);
+                    expect(!pane.chooser_ && !pane.busy_ && !pane.receipt_ &&
+                           !pane.draft_.authorize(nativePath(directory.getChildFile("not-rendered")),Draft::Consent::confirmedLocally) &&
+                           directory.getNumberOfChildFiles(File::findFilesAndDirectories)==0,
+                           "inactive chain opened a chooser, accepted a job, or wrote files");
+                }
                 stage(R"({"schemaVersion":1,"params":{"hpfHz":75}})");
                 apply();
                 pane.updateButtons();
                 expect(pane.render_.isEnabled(),"applied draft eligible");
+                stage(R"({"schemaVersion":1,"params":{"comp.attackMs":42}})");
+                apply(); pane.updateButtons();
+                auto* delta=dynamic_cast<Label*>(pane.panel_.findChildWithID("suggest.diff-caption"));
+                expect(delta && delta->getText().contains(tr("仅存储值变化")) && pane.render_.isEnabled(),
+                       "inactive last edit must not suppress active high-pass vs dry");
                 appliedRevision=pane.draft_.editor().revision;
                 pane.render(directory);
                 expect(pane.busy_,"first real render started");
                 ++step; return;
+            }
             case 1:
                 if(pane.busy_) return;
                 expect(pane.receipt_ && pane.receipt_->revision()==appliedRevision,"first render receipt");
