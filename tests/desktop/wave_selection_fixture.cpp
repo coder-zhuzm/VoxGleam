@@ -30,21 +30,70 @@ private:
         check(work.start==range.first && work.end==range.second && work.wave.displayedRange()==range,why);
     }
     // Coordinates are pixels after the graph inset; 5 px per second.
-    void drag(int from,int to,Wave::Range wanted,bool shift=false) {
+    void drag(int from,int to,Wave::Range wanted,bool shift=false,
+              const char* why="preview includes clamp; timer never commits the edit") {
         auto& wave=work.wave;
         const Wave::Range old{work.start,work.end};
         wave.mouseDown(event(from,from,shift));
         wave.mouseDrag(event(from,to,shift));
         work.timerCallback();
         check(wave.displayedRange()==wanted && old==Wave::Range{work.start,work.end},
-              "preview includes clamp; timer never commits the edit");
+              why);
         wave.mouseUp(event(from,to,shift));
         exact(wanted,"release must match visible range");
+    }
+    void offsetGrip() {
+        auto& wave=work.wave;
+        const auto fixedFirst=20*rate+17; // retain subpixel source frames
+        const auto originalEnd=80*rate;
+        const auto pixel=rate/5;
+        work.changeRange(fixedFirst,originalEnd);
+        drag(396,397,{fixedFirst,originalEnd+pixel},false,
+             "right grip moved against a one-pixel drag from inside the handle");
+        drag(405,404,{fixedFirst,originalEnd}); // grab outside the updated right edge
+        drag(104,103,{fixedFirst-pixel,originalEnd}); // left grip, grab inside
+        drag(95,96,{fixedFirst,originalEnd}); // left grip, grab outside
+        wave.mouseDown(event(396,396));
+        wave.mouseUp(event(396,396));
+        exact({fixedFirst,originalEnd},"handle click jumped without a drag");
+
+        work.changeRange(2*rate,60*rate);
+        drag(6,-30,{0,60*rate}); // grip offset cannot block reaching file start
+        work.changeRange(30*rate,178*rate);
+        drag(894,940,{30*rate,180*rate}); // or file end
+        work.changeRange(25*rate,55*rate);
+        drag(129,500,{55*rate-rate/2,55*rate});
+        work.changeRange(25*rate,55*rate);
+        drag(271,80,{25*rate,25*rate+rate/2});
+
+        // Exercise real Workbench transport state and callback processing,
+        // using only in-memory audio. No device is opened or enumerated.
+        work.changeRange(fixedFirst,originalEnd);
+        std::array<float,32> samples{},rendered{};
+        auto& player=work.output.player;
+        const voxgleam::playback::Clip clip{samples.data(),samples.size()};
+        check(player.prepare(&clip,1,rate),"synthetic playback prepare failed");
+        player.setPlaying(true);
+        wave.mouseDown(event(396,396));
+        wave.mouseDrag(event(396,397));
+        float* channels[]={rendered.data()};
+        player.render(channels,1,8);
+        work.timerCallback();
+        check(player.isPlaying() && player.position()==8 &&
+              Wave::Range{work.start,work.end}==Wave::Range{fixedFirst,originalEnd} &&
+              wave.displayedRange()==Wave::Range{fixedFirst,originalEnd+pixel},
+              "playback refresh lost a live >45-second drag or committed it early");
+        wave.mouseUp(event(396,398)); // macOS may coalesce the final move
+        exact({fixedFirst,originalEnd+2*pixel},"release disagreed with the final grip delta");
+        check(!player.isPlaying() && !work.output.opened(),"editing must invalidate playback on commit");
+        work.changeRange(0,180*rate,false);
+        std::cout<<"PASS off-center grips, stationary frames, min/file clamps, click and synthetic playback during drag\n";
     }
     void exercise() {
         auto& wave=work.wave;
         wave.setBounds(0,0,916,192);
         exact({0,180*rate},"full 180s default");
+        offsetGrip();
         drag(100,200,{20*rate,40*rate});
         drag(200,250,{20*rate,50*rate}); // right handle, not [40,50)
         drag(250,251,{20*rate,50*rate+rate/5});
@@ -74,8 +123,8 @@ private:
         wave.mouseUp(event(405,375));
         exact({51*rate,81*rate},"late release after lock ignored");
         work.changeRange(51*rate+17,81*rate-39);
-        drag(405,400,{51*rate+17,80*rate}); // preserve off-grid first frame
-        drag(330,335,{52*rate+17,81*rate});
+        drag(405,400,{51*rate+17,80*rate-39}); // preserve both off-grid frames instead of snapping the active edge
+        drag(330,335,{52*rate+17,81*rate-39});
         drag(405,900,{52*rate+17,180*rate});
     }
     void timerCallback() override {
