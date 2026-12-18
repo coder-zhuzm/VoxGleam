@@ -40,11 +40,6 @@ struct MacAnalysisOutput {
 }
 #include "apps/desktop/main.cpp"
 
-// Test-only: do not enumerate the runner’s devices when constructing the rack.
-namespace voxgleam::rack {
-Inventory readEndpointInventory(std::stop_token) { return {}; }
-}
-
 namespace desktop {
 struct ProjectOpenFixture {
     static void run() {

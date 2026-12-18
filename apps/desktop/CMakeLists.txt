@@ -392,3 +392,7 @@ target_include_directories(vg_mac_ad_host_fixture PRIVATE "${PROJECT_SOURCE_DIR}
 target_compile_features(vg_mac_ad_host_fixture PRIVATE cxx_std_20)
 target_compile_definitions(vg_mac_ad_host_fixture PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=0)
 target_link_libraries(vg_mac_ad_host_fixture PRIVATE juce::juce_gui_basics juce::juce_audio_formats ${CMAKE_DL_LIBS} ${VOX_DESKTOP_CORE_AUDIO} ${VOX_DESKTOP_CORE_FOUNDATION})
+
+# Test branch only: satisfy the rack's inventory dependency without touching devices.
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/fixture_inventory.cpp" "#include \"core/rack/endpoint_inventory.hpp\"\nnamespace voxgleam::rack { Inventory readEndpointInventory(std::stop_token) noexcept { return {}; } }\n")
+target_sources(vg_mac_ad_host_fixture PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fixture_inventory.cpp")
