@@ -762,6 +762,13 @@ public:
         suggestionButton.setTitle(tr("在本地草稿中审阅参数建议"));
         suggestionButton.onClick=[this]{ openDraft(); };
         wave.startSelection=[this]{ closeDraft(); };
+        addAndMakeVisible(undoRange);
+        undoRange.setTooltip(tr("撤销最近一次波形选区调整；不会恢复旧的盲听结果。"));
+        undoRange.onClick=[this] {
+            if (!canUndoRange()) return;
+            const auto previous=rangeUndo->frames;
+            changeRange(previous.first,previous.second,false);
+        };
         tab.onClick = [this] { showRack(false); };
         rackTab.onClick = [this] { showRack(true); };
 #if VOXGLEAM_DESKTOP_SMOKE
@@ -788,7 +795,7 @@ public:
         goal.onChange = [this] { invalidate(); statusText(tr("目标已更改，需重新生成盲听。")); update(); };
         channel.addItem(tr("左声道"), 1); channel.addItem(tr("右声道"), 2);
         channel.setTextWhenNothingSelected(tr("选择声道…"));
-        channel.onChange = [this] { invalidate(); statusText(tr("已切换声道，请生成新的盲听。")); update(); };
+        channel.onChange = [this] { rangeUndo.reset(); invalidate(); statusText(tr("已切换声道，请生成新的盲听。")); update(); };
         open.onClick = [this] { pick(false, false); };
         openProject.onClick = [this] { chooseProject(false); };
         saveProject.onClick = [this] { chooseProject(true); };
@@ -978,7 +985,9 @@ public:
         right.removeFromBottom(4);
         diag.setBounds(right);
         auto center = r.reduced(7, 9);
-        duration.setBounds(center.removeFromBottom(25));
+        auto rangeRow=center.removeFromBottom(25);
+        undoRange.setBounds(rangeRow.removeFromRight(84).reduced(2,1));
+        duration.setBounds(rangeRow);
         wave.setBounds(center);
         demoButton.setBounds(center.withSizeKeepingCentre(144,32).translated(0,36));
     }
@@ -1549,14 +1558,26 @@ private:
             if (picked.isDirectory() && !self.interactionsLocked() && !self.rackVisible) self.startExport(picked);
         });
     }
-    void changeRange(uint64_t first, uint64_t last) {
+    struct RangeUndo { Wave::Range frames; int channelId; };
+    std::optional<RangeUndo> rangeUndo;
+    bool canUndoRange() const {
+        return !rackVisible && !interactionsLocked() && canSaveProject() && rangeUndo &&
+               rangeUndo->channelId==channel.getSelectedId();
+    }
+    void changeRange(uint64_t first, uint64_t last, bool remember=true) {
         if (!source || interactionsLocked()) return;
         const auto& i = source->info;
         if (last>i.totalFrames || last<=first || last-first>uint64_t(i.sampleRate)*api::maxSelectionSeconds ||
             last-first<std::min<uint64_t>(i.sampleRate/2,i.totalFrames)) {
             statusText(tr("选区超出范围。")); return;
         }
-        start = first; end = last; invalidate(); statusText(tr("选区已更新。")); update();
+        if (first==start && last==end) return;
+        if (remember) rangeUndo=RangeUndo{{start,end},channel.getSelectedId()};
+        else rangeUndo.reset();
+        start=first; end=last;
+        invalidate(); // An old vote or rendered candidate never follows a range edit.
+        statusText(remember ? tr("选区已更新。") : tr("已撤销选区调整。"));
+        update();
     }
     void revealSession(bool noPreference) {
         if (interactionsLocked() || !clipsReady || revealed || !session.isDirectory()) return;
@@ -1635,6 +1656,7 @@ private:
                analyze{tr("分析与盲听")}, cancel{tr("取消")}, exportFolder{tr("打开结果")},
                refresh{tr("刷新输出设备")}, play{tr("播放")}, stop{tr("归零")}, loop{tr("循环")},
                reveal{tr("选择并揭晓")}, noVote{tr("无偏好")}, tab{tr("分析")};
+    TextButton undoRange{tr("撤销选区")};
     TextButton openProject{tr("打开工程")}, saveProject{tr("保存工程")}, rackTab{tr("机架")};
     // The visible recorder has no production lease and this build cannot
     // start either transport. Switch to requireOwners before binding them.
@@ -1821,6 +1843,8 @@ void Workbench::update() {
     analyze.setEnabled(!locked && canSaveProject());
     openProject.setEnabled(!locked);
     saveProject.setEnabled(!locked && canSaveProject());
+    undoRange.setVisible(!rackVisible && hasSource);
+    undoRange.setEnabled(canUndoRange());
     wave.locked = locked || !channelReady;
     if (wave.locked || !hasSource || wave.a!=start || wave.b!=end) wave.cancelDrag();
     wave.channel = channelReady ? (stereo ? channel.getSelectedId() - 1 : 0) : -1;
@@ -1970,7 +1994,7 @@ void Workbench::load(const File& input,const File& demoFolder) {
     if (!wav(input)) { statusText(tr("请选择可读取的 WAV 文件。")); return; }
     if (worker.joinable()) worker.join();
     activeProject.clear(); savedEdits.reset();
-    invalidate(); source.reset(); start = end = 0;
+    rangeUndo.reset(); invalidate(); source.reset(); start = end = 0;
     dry = input; channel.setSelectedId(0, dontSendNotification); if (room == dry) room = File();
     const auto gen = ++generation;
     demoLoading=demoFolder!=File();
@@ -2388,6 +2412,7 @@ void Workbench::loadCheckedProject(const Switch& op) {
                 safe->finishSwitch(op,tr("试听输出尚未断开，未切换工程。")); return;
             }
 #endif
+            if (apply) safe->rangeUndo.reset(); // A different source or reopened project starts fresh.
             if (apply && op->replacingDry) {
                 // Keep the old project and its preview until the replacement commits.
                 safe->invalidate();

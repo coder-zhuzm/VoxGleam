@@ -34,6 +34,8 @@
 
 - **Windows 确切输入行与授权试验：**独立配置从 WinRT 列表显式选择麦克风，同名设备、换回原行或刷新后旧点击不触发授权。[Windows Server 2022 x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50225524964/job/154902998834)验证同一 EXE 链接与假端口实窗。不开真实系统授权、不接设备录音，不改变普通版和之前冻结的试验说明。
 
+- **分析页撤销选区：**「撤销选区」恢复同一文件和声道的上一个精确起止帧，不恢复旧试听、不会改写原 WAV。[macOS 27 Apple Silicon 原生工作台](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50236899541/job/154939938268)对照旧版后，以合成双声道 WAV 验证拖动松手和按钮撤销。未单独原生验证 Windows，未发安装包。
+
 ### Windows 便携 ZIP 与麦克风许可夹具
 
 - Windows 常规 ZIP 的打包和下载验包都核查程序与计量 DLL 的普通及延迟导入；诊断暂存可报告外部 VC++ 依赖，但不能因此生成常规 ZIP。原运行库版的两份真实二进制被拦；已交付的静态 VC++ 版两份二进制通过重新暂存、只在本地生成常规 ZIP、解包前重扫。未重新打包发布或修改已交付版本。[维护流程](acceptance/D8-reproducible-archive.md)
