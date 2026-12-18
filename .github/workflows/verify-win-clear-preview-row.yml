@@ -1,0 +1,50 @@
+name: Verify manual Windows input preview deselection
+on:
+  push:
+    branches: [verify/win-clear-preview-row-v2-20261218]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 17dfcfd81463644c129db6d641d6a226d78303f0
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Build exact opt-in Windows app; exercise only fake device page
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function checked([string]$cmd,[string[]]$argv) { & $cmd @argv; if ($LASTEXITCODE) { throw "$cmd failed ($LASTEXITCODE)" } }
+          if ((git rev-parse HEAD) -ne '17dfcfd81463644c129db6d641d6a226d78303f0') { throw 'unexpected checkout' }
+          Write-Host "VG_CANONICAL_SOURCE=$(git rev-parse HEAD)"
+          $root=$env:RUNNER_TEMP
+          function repo([string]$name,[string]$url,[string]$sha) {
+            $dir=Join-Path $root $name
+            checked git @('init','--quiet',$dir)
+            checked git @('-C',$dir,'fetch','--quiet','--depth=1','--no-tags',$url,$sha)
+            checked git @('-C',$dir,'checkout','--quiet','--detach','FETCH_HEAD')
+            if ((git -C $dir rev-parse HEAD) -ne $sha) { throw 'dependency pin mismatch' }
+          }
+          repo juce https://github.com/juce-framework/JUCE.git d6181bde38d858c283c3b7bf699ce6340c050b5d
+          repo libebur https://github.com/jiixyj/libebur128.git 67b33abe1558160ed76ada1322329b0e9e058b02
+          $cm=@('-G','Visual Studio 17 2022','-A','x64','-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded')
+          checked cmake (@('-S',"$root/libebur",'-B',"$root/mb",'-DCMAKE_POLICY_DEFAULT_CMP0091=NEW','-DCMAKE_POLICY_VERSION_MINIMUM=3.5','-DBUILD_SHARED_LIBS=ON','-DENABLE_TESTS=OFF')+$cm)
+          checked cmake @('--build',"$root/mb",'--config','Release','--target','ebur128','--parallel','3')
+          checked cmake @('--install',"$root/mb",'--config','Release','--prefix',"$root/mi")
+          checked cmake (@('-S','.','-B',"$root/build",'-DBUILD_TESTING=ON','-DVOXGLEAM_BUILD_DESKTOP=ON',"-DVOXGLEAM_JUCE_SOURCE_DIR=$root/juce","-DVOXGLEAM_DESKTOP_EBUR128_DLL=$root/mi/bin/ebur128.dll",'-DVOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER=ON','-DVOXGLEAM_ENABLE_WINDOWS_MIC_CONSENT_HOST=ON','-DVOXGLEAM_ENABLE_WINDOWS_CAPTURE_INTERFACE_PREVIEW=ON','-DVOXGLEAM_ENABLE_WINDOWS_EXACT_CONSENT_ROW=ON','-DVOXGLEAM_BUILD_WINDOWS_CONSENT_HOST_FIXTURE=ON','-DVOXGLEAM_BUILD_VST3=OFF','-DVOXGLEAM_ENABLE_DESKTOP_SMOKE=OFF')+$cm)
+          $path='apps/desktop/win_capture_interface_preview.hpp'
+          checked git @('restore','--source','f58cfea40bdb90f6e31f5723ebcc4f8648f73b3a','--',$path)
+          checked cmake @('--build',"$root/build",'--config','Release','--target','VGConsentHostFixture','--parallel','4')
+          $fixture="$root/build/apps/desktop/Release/VGConsentHostFixture.exe"
+          $old=(& $fixture 2>&1 | Out-String); $rc=$LASTEXITCODE
+          Write-Host "Baseline exit $rc $old"
+          if ($rc -ne 1 -or $old -notmatch 'FAIL winCapturePreview.clear') { throw 'baseline did not show missing clear control' }
+          checked git @('restore','--source','HEAD','--',$path)
+          checked git @('diff','--exit-code')
+          checked cmake @('--build',"$root/build",'--config','Release','--target','VoxGleamDesktop','VGConsentHostFixture','--parallel','4')
+          checked $fixture @()
+          Write-Host 'PASS exact input preview clear preserves catalog, withdraws old click, and makes no permission request on clear/reselect; synthetic provider only.'
