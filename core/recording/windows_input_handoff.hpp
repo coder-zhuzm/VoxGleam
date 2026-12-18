@@ -174,12 +174,17 @@ public:
         std::optional<Offer> exact;
         {
             std::scoped_lock lock(mutex_);
-            if (!eligible()) return false;
+            if (checkingSubmit_ || !eligible()) return false;
             exact=offer_;
+            checkingSubmit_=true;
+            observedSubmitRevision_=0;
         }
         const auto fresh=permission(*exact);
         std::scoped_lock lock(mutex_);
-        if (!eligible() || !verifies(*offer_,fresh)) return false;
+        if (!current(id)) return false;
+        checkingSubmit_=false;
+        if (!eligible() || !verifies(*offer_,fresh) ||
+            (observedSubmitRevision_ && observedSubmitRevision_!=fresh.policyRevision)) return false;
         permissionRevision_=fresh.policyRevision; // pin through the callback
         return true;
     }
@@ -464,7 +469,10 @@ public:
         {
             std::scoped_lock lock(mutex_);
             if (!current(id)) return;
-            const bool invalid=!verifies(*offer_,observation) ||
+            const bool conflictingRead=checkingSubmit_ && observedSubmitRevision_ &&
+                                       observedSubmitRevision_!=observation.policyRevision;
+            if (checkingSubmit_) observedSubmitRevision_=observation.policyRevision;
+            const bool invalid=conflictingRead || !verifies(*offer_,observation) ||
                 (permissionRevision_ && permissionRevision_!=observation.policyRevision);
             if (invalid) {
                 cancelled_=true;
@@ -548,7 +556,8 @@ private:
     void finishLocked() noexcept {
         withdrawRetained();
         offer_.reset(); relay_.reset(); cookie_=0; permissionRevision_=0; cancelled_=false; phase_=Phase::idle;
-        owner_.reset(); reviewed_.reset(); launchChoice_.reset(); action_=view_=0;
+        owner_.reset(); reviewed_.reset(); launchChoice_.reset(); action_=view_=observedSubmitRevision_=0;
+        checkingSubmit_=false;
     }
     void retireReply(Id id,Cookie c,bool retired) {
         std::scoped_lock lock(mutex_);
@@ -568,7 +577,10 @@ private:
     std::optional<raw::Choice> launchChoice_;
     Actor owner_;
     std::shared_ptr<std::atomic<Access>> relay_;
-    bool cancelled_{};
+    // A policy event may arrive while the nonprompting provider read is
+    // outside the lock. Do not pin a stale result returned after that event.
+    Id observedSubmitRevision_{};
+    bool cancelled_{},checkingSubmit_{};
     Phase phase_{Phase::idle};
     Finish last_{Finish::none};
 };

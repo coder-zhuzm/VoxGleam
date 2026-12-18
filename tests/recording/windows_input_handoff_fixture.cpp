@@ -16,10 +16,17 @@ struct Source final:PermissionSource {
     std::atomic<Access> current{Access::unknown};
     std::atomic<Id> revision{1},wrong{},wrongRow{};
     Broker* cancelOnRead{};
+    Broker* changeOnRead{};
     Evidence read(const Offer& request) noexcept override {
         if (auto* revoke=std::exchange(cancelOnRead,nullptr)) revoke->cancel(request.nonce);
-        return {request.nonce+wrong.load(),request.input.catalog,request.input.incarnation+wrongRow.load(),
-                revision.load(),current.load()};
+        const Evidence snapshot{request.nonce+wrong.load(),request.input.catalog,request.input.incarnation+wrongRow.load(),
+                                revision.load(),current.load()};
+        if (auto* changed=std::exchange(changeOnRead,nullptr)) {
+            auto notified=snapshot;
+            notified.policyRevision=++revision;
+            changed->observe(request.nonce,notified);
+        }
+        return snapshot;
     }
 };
 struct Cookies final:CookieOwner {
@@ -71,6 +78,7 @@ int main() try {
     policy->wrongRow=1; deniedSubmit("wrong row reached submission"); policy->wrongRow=0;
     policy->revision=0; deniedSubmit("unversioned consent reached submission"); policy->revision=1;
     policy->cancelOnRead=&bridge; deniedSubmit("cancel during recheck reached submission");
+    policy->changeOnRead=&bridge; deniedSubmit("stale read overrode a newer allowed notification");
     {
         act::InterfaceDirectory gone(selected);
         id=bridge.begin(*gone.choose(1),input,true);
