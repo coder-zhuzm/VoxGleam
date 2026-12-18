@@ -1,0 +1,27 @@
+name: Windows microphone explicit consent candidate
+on:
+  push:
+    branches: ['dev/windows-mic-explicit-consent-20261218']
+permissions:
+  contents: read
+jobs:
+  fixture:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Windows'
+        run: cmake -S tests/recording/windows_mic_consent_candidate -B build -G "Visual Studio 17 2022" -A x64 -DVOXGLEAM_COMPILE_WINDOWS_MIC_CONSENT_CANDIDATE=ON
+      - if: runner.os != 'Windows'
+        run: cmake -S tests/recording/windows_mic_consent_candidate -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --config Release --parallel 2
+      - run: ctest --test-dir build -C Release --no-tests=error --output-on-failure -V
+      - run: cmake -S tests/windows_mic_permission_fixture -B old -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build old --config Release --parallel 2
+      - run: ctest --test-dir old -C Release --no-tests=error --output-on-failure
