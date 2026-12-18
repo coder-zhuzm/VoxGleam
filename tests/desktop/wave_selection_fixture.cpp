@@ -6,18 +6,48 @@
 #include "apps/desktop/main.cpp"
 
 namespace desktop {
-struct ProjectOpenFixture : private Timer {
+struct ProjectOpenFixture {
     explicit ProjectOpenFixture(const File& dir)
         : file(dir.getChildFile("synthetic.wav")), projectFile(dir.getChildFile("wave.vgproject")) {
         check(dir.isDirectory() && fs::is_empty(nativePath(dir)), "need an empty test directory");
         api::detail::write_wav(nativePath(file),rate,std::vector<float>(180*rate,0.01f));
         revision=api::inspectWav(nativePath(file)).revision;
-        work.load(file);
-        startTimer(10);
     }
-    int result=1;
+
+    void run() {
+        Workbench reopened;
+        DocumentWindow window("Waveform selection fixture",Colours::black,0);
+        window.setContentNonOwned(&work,false);
+        window.setBounds(50,50,1090,640);
+        window.setVisible(true);
+        work.load(file);
+        waitFor([&]{ return work.source && !work.interactionsLocked(); },"180s WAV did not load");
+        exercise();
+        check(work.saveProjectTo(projectFile),"save failed");
+        waitFor([&]{ return !work.interactionsLocked() && projectFile.existsAsFile(); },"project save failed");
+        check(project::read(projectFile).range==api::SampleRange{52*rate+17,128*rate-17},
+              "saved exact project frames");
+        // A fresh Workbench actually reopens the manifest, rather than
+        // interpreting the already-open-project fast path as a restore.
+        window.setContentNonOwned(&reopened,false);
+        reopened.restoreProject(projectFile);
+        waitFor([&]{ return reopened.source && !reopened.interactionsLocked(); },"project reopen failed");
+        const Wave::Range expected{52*rate+17,180*rate};
+        check(Wave::Range{reopened.start,reopened.end}==expected && reopened.wave.displayedRange()==expected,
+              "reopened project lost exact range frames");
+        check(api::inspectWav(nativePath(file)).revision==revision && !work.output.opened() && !reopened.output.opened(),
+              "source revision or output changed");
+        window.clearContentComponent();
+        std::cout<<"PASS 180s WAV: edges, move, clamp, preview, seek, release, cancel, lock, project\n";
+    }
 private:
     static void check(bool ok,const char* why) { if (!ok) throw std::runtime_error(why); }
+    template<typename F> static void waitFor(F ready,const char* why) {
+        const auto until=Time::getMillisecondCounterHiRes()+15000.;
+        while(!ready() && Time::getMillisecondCounterHiRes()<until)
+            MessageManager::getInstance()->runDispatchLoopUntil(10);
+        check(ready(),why);
+    }
     static constexpr uint64_t rate=48000;
     static constexpr uint64_t limitSeconds=180;
     MouseEvent event(int down,int px,bool shift=false) {
@@ -127,45 +157,18 @@ private:
         drag(330,335,{52*rate+17,81*rate-39});
         drag(405,900,{52*rate+17,180*rate});
     }
-    void timerCallback() override {
-        try {
-            check(++ticks<1500,"worker timeout");
-            if (work.interactionsLocked()) return;
-            switch (step++) {
-            case 0:
-                check(work.source.has_value(),"scan failed");
-                exercise();
-                check(work.saveProjectTo(projectFile),"save failed");
-                return;
-            case 1:
-                check(project::read(projectFile).range==api::SampleRange{52*rate+17,128*rate-17},
-                      "saved exact project frames");
-                work.restoreProject(projectFile);
-                return;
-            case 2:
-                exact({52*rate+17,180*rate},"same project reopened");
-                check(api::inspectWav(nativePath(file)).revision==revision && !work.output.opened(),
-                      "source revision or output changed");
-                std::cout<<"PASS 180s WAV: edges, move, clamp, preview, seek, release, cancel, lock, project\n";
-                result=0;
-                break;
-            }
-        } catch (const std::exception& ex) { std::cerr<<"FAIL "<<ex.what()<<std::endl; }
-        stopTimer(); MessageManager::getInstance()->stopDispatchLoop();
-    }
     const File file,projectFile;
     api::SourceRevision revision;
     Workbench work;
-    int step{},ticks{};
 };
 }
 int main(int argc,char** argv) try {
     if (argc!=2) return 2;
     juce::ScopedJuceInitialiser_GUI gui;
     desktop::ProjectOpenFixture fixture(juce::File::getCurrentWorkingDirectory().getChildFile(argv[1]));
-    juce::MessageManager::getInstance()->runDispatchLoop();
-    return fixture.result;
+    fixture.run();
+    return 0;
 } catch (const std::exception& ex) {
     std::cerr<<"FAIL "<<ex.what()<<std::endl;
-    return 2;
+    return 1;
 }
