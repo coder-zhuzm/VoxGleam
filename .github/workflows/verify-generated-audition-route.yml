@@ -1,0 +1,79 @@
+name: Production-generated A–D native desktop playback proof
+on:
+  push:
+    branches: ['verify/generated-audition-route-20261219']
+permissions:
+  contents: read
+jobs:
+  native-audition:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [xcode-27, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 'c6cb9bdc46baeb9b0ce5f59b9063e9b3146048b4'
+          persist-credentials: false
+      - name: Fix source, test target and dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 'c6cb9bdc46baeb9b0ce5f59b9063e9b3146048b4'
+          juce="$RUNNER_TEMP/vox-juce"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          meter="$RUNNER_TEMP/vox-ebur"
+          git init -q "$meter"
+          git -C "$meter" fetch -q --depth 1 --no-tags https://github.com/jiixyj/libebur128.git 67b33abe1558160ed76ada1322329b0e9e058b02
+          git -C "$meter" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$meter" rev-parse HEAD)" = 67b33abe1558160ed76ada1322329b0e9e058b02
+          cat >> apps/desktop/CMakeLists.txt <<'CMAKE'
+          add_executable(vg_generated_audition "${PROJECT_SOURCE_DIR}/tests/desktop/generated_audition_route_fixture.cpp")
+          target_compile_features(vg_generated_audition PRIVATE cxx_std_20)
+          target_include_directories(vg_generated_audition PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+          target_compile_definitions(vg_generated_audition PRIVATE
+            JUCE_MODAL_LOOPS_PERMITTED=1 VOXGLEAM_DESKTOP_SMOKE=0 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+            JUCE_JACK=0 JUCE_DIRECTSOUND=0 JUCE_ASIO=0 JUCE_USE_MP3AUDIOFORMAT=0 JUCE_USE_OGGVORBIS=0 JUCE_USE_FLAC=0)
+          target_link_libraries(vg_generated_audition PRIVATE juce::juce_gui_basics juce::juce_audio_formats)
+          if(WIN32)
+            target_compile_options(vg_generated_audition PRIVATE /utf-8)
+            target_link_libraries(vg_generated_audition PRIVATE juce::juce_audio_devices ole32 uuid)
+          else()
+            target_sources(vg_generated_audition PRIVATE "${PROJECT_SOURCE_DIR}/core/rack/endpoint_inventory_macos.cpp")
+            target_link_libraries(vg_generated_audition PRIVATE ${VOX_DESKTOP_CORE_AUDIO} ${VOX_DESKTOP_CORE_FOUNDATION} ${CMAKE_DL_LIBS})
+          endif()
+          CMAKE
+      - name: Build and exercise Apple Silicon Workbench without an output device
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S "$RUNNER_TEMP/vox-ebur" -B meter-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED_LIBS=ON -DENABLE_TESTS=OFF
+          cmake --build meter-build --target ebur128 --parallel 2
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT=ON \
+            "-DVOXGLEAM_JUCE_SOURCE_DIR=$RUNNER_TEMP/vox-juce"
+          cmake --build build --target vg_generated_audition --parallel 3
+          test -e "$PWD/meter-build/libebur128.1.dylib"
+          d="$(mktemp -d "$RUNNER_TEMP/vg-generated-audition.XXXXXXXX")"
+          DYLD_LIBRARY_PATH="$PWD/meter-build" build/apps/desktop/vg_generated_audition "$d"
+      - name: Build and exercise Windows x64 Workbench without an output device
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S "$RUNNER_TEMP/vox-ebur" -B meter-build -G "Visual Studio 17 2022" -A x64 \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED_LIBS=ON -DENABLE_TESTS=OFF
+          cmake --build meter-build --config Release --target ebur128 --parallel 2
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 \
+            -DVOXGLEAM_BUILD_DESKTOP=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$RUNNER_TEMP/vox-juce"
+          cmake --build build --config Release --target vg_generated_audition --parallel 3
+          dll="$(find meter-build -iname 'ebur128.dll' -print -quit)"
+          test -f "$dll"
+          cp "$dll" build/apps/desktop/Release/ebur128.dll
+          d="$(mktemp -d "$RUNNER_TEMP/vg-generated-audition.XXXXXXXX")"
+          build/apps/desktop/Release/vg_generated_audition.exe "$d"
