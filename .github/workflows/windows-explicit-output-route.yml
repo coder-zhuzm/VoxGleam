@@ -1,0 +1,31 @@
+name: Native Windows explicit output route
+on:
+  push:
+    branches: ['dev/win-output-unambiguous-route-20261218']
+permissions:
+  contents: read
+jobs:
+  windows-output:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build production WASAPI path and test choice rules without hardware
+        shell: bash
+        run: |
+          set -euo pipefail
+          juce="$RUNNER_TEMP/JUCE"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          # Verification-only extra target in the disposable runner checkout.
+          cat >> CMakeLists.txt <<'VGTEST'
+          add_executable(vg_explicit_output_fixture tests/desktop/windows_output_choice_test.cpp)
+          target_compile_features(vg_explicit_output_fixture PRIVATE cxx_std_20)
+          target_include_directories(vg_explicit_output_fixture PRIVATE "${PROJECT_SOURCE_DIR}")
+          add_test(NAME vg_explicit_output_fixture COMMAND vg_explicit_output_fixture)
+          VGTEST
+          cmake -S . -B native -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON -DVOXGLEAM_BUILD_DESKTOP=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          cmake --build native --config Release --target VoxGleamDesktop vg_explicit_output_fixture --parallel 3
+          ctest --test-dir native -C Release -R '^vg_explicit_output_fixture$' --no-tests=error --output-on-failure -V

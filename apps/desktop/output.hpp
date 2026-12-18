@@ -2,6 +2,7 @@
 #include "session.hpp"
 #if JUCE_WINDOWS
 #include <juce_audio_devices/juce_audio_devices.h>
+#include "windows_output_choice.hpp"
 #endif
 #include "core/playback/aligned_player.hpp"
 #if JUCE_WINDOWS && defined(VOXGLEAM_ENABLE_WINDOWS_ANALYSIS_QUIESCENCE_RECEIPT) && VOXGLEAM_ENABLE_WINDOWS_ANALYSIS_QUIESCENCE_RECEIPT
@@ -20,27 +21,48 @@ public:
         close();
         if (type) type->removeListener(this);
         type.reset(AudioIODeviceType::createAudioIODeviceType_WASAPI(WASAPIDeviceMode::shared));
+        scannedOutputs.clear();
+        stale = false; // Do not clear an invalidation delivered after the scan.
         if (type) {
-            type->scanForDevices();
             type->addListener(this);
+            type->scanForDevices();
+            scannedOutputs=type->getDeviceNames(false);
         }
-        stale = false;
     }
     bool deviceListStale() const { return stale.load(); }
-    StringArray devices() const { return type && !stale.load() ? type->getDeviceNames(false) : StringArray{}; }
+    StringArray devices() const {
+        StringArray selectable;
+        if (!type || stale.load()) return selectable;
+        // A JUCE WASAPI presentation name is a lookup key, not an endpoint ID.
+        // Never offer an ambiguous lookup (e.g. a literal numbered-name collision).
+        for (const auto& name : scannedOutputs)
+            if (windowsOutput::uniqueRow(scannedOutputs,name)>=0) selectable.add(name);
+        return selectable;
+    }
     String backend() const { return type ? type->getTypeName() : "Audio"; }
     String open(const String& name, const ClipSet& clips) {
         close();
-        if (!type || stale.load() || name.isEmpty() || !devices().contains(name))
-            return tr("请选择明确的试听输出设备。");
+        const int row=windowsOutput::uniqueRow(scannedOutputs,name);
+        if (!type || stale.load() || row<0 || type->getDeviceNames(false)!=scannedOutputs)
+            return tr("输出设备列表已变化或名称不唯一。请刷新后重新选择。");
+        if (clips.count<1 || clips.count>4 || clips.length<1)
+            return tr("试听音轨未对齐。");
         device.reset(type->createDevice(name, {}));
         if (!device) return tr("无法打开选择的输出设备。");
+        // For the pinned JUCE WASAPI backend, getIndexOfDevice looks up the
+        // created object's endpoint ID rather than looking up its display name.
+        const auto sameOutput=[&] {
+            return windowsOutput::confirmed(row,type->getIndexOfDevice(device.get(),false),
+                type->getDeviceNames(false)==scannedOutputs,stale.load() || lost.load());
+        };
+        if (!sameOutput()) { close(); return tr("所选输出已变化。请刷新后重新选择。"); }
         BigInteger outputs;
         const int n = jmin(2, device->getOutputChannelNames().size());
         if (n < 1) { close(); return tr("设备没有可用的输出通道。"); }
         outputs.setRange(0, n, true);
         auto error = device->open({}, outputs, clips.rate, 0);
         if (error.isNotEmpty()) { close(); return error; }
+        if (!sameOutput()) { close(); return tr("所选输出已变化。请刷新后重新选择。"); }
         if (device->getActiveInputChannels().countNumberOfSetBits() != 0 ||
             device->getCurrentSampleRate() != clips.rate ||
             device->getActiveOutputChannels().countNumberOfSetBits() == 0) {
@@ -58,12 +80,11 @@ public:
             close(); return tr("试听音轨未对齐。");
         }
         expectedRate = clips.rate;
-        lost = false;
 #if defined(VOXGLEAM_OBSERVE_WIN_ANALYSIS_OUTPUT_)
         observed_.begin(device.get(),static_cast<unsigned>(device->getActiveOutputChannels().countNumberOfSetBits()));
 #endif
         device->start(this);
-        if (!device->isPlaying() || lost.load()) {
+        if (!device->isPlaying() || !sameOutput()) {
             close(); return tr("试听输出未启动。请重新选择设备。");
         }
 #if defined(VOXGLEAM_OBSERVE_WIN_ANALYSIS_OUTPUT_)
@@ -131,7 +152,7 @@ private:
             return; // Before touching even the lost/input-fault buffer path.
         }
 #endif
-        if (lost.load() || in != 0) {
+        if (stale.load() || lost.load() || in != 0) {
             for (int c=0; c<channels; ++c)
                 if (outputs[c]) FloatVectorOperations::clear(outputs[c], frames);
             if (in != 0) lost = true;
@@ -146,6 +167,7 @@ private:
         player.render(outputs, static_cast<size_t>(channels), static_cast<size_t>(frames));
 #endif
     }
+    StringArray scannedOutputs; // Replaced only on an explicit message-thread refresh.
     std::unique_ptr<AudioIODeviceType> type;
     std::unique_ptr<AudioIODevice> device;
     double expectedRate{};
