@@ -16,6 +16,8 @@
 
 - **Mac 应用内试听：**聚焦匿名 A–D 按钮时可用左右键切换可用试听轨，不调用播放或揭晓、不重置播放头。[Apple Silicon](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50203539953/job/154830406635)通过合体候选构建与工作台按键路由用例；未操作物理键盘或用音频设备实听，未打包。
 
+- **Windows 试听输出防误选：**[MSVC x64 Release 桌面构建和合成回归](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50203610815/job/154830644599)通过。重名有歧义、扫描结果变化或可能误开输入时拒绝启动，不改用默认设备。未用实际耳机、扬声器或拔插验收。
+
 ### Windows 便携 ZIP 与麦克风许可夹具
 
 - Windows 常规 ZIP 的打包和下载验包都核查程序与计量 DLL 的普通及延迟导入；诊断暂存可报告外部 VC++ 依赖，但不能因此生成常规 ZIP。原运行库版的两份真实二进制被拦；已交付的静态 VC++ 版两份二进制通过重新暂存、只在本地生成常规 ZIP、解包前重扫。未重新打包发布或修改已交付版本。[维护流程](acceptance/D8-reproducible-archive.md)
