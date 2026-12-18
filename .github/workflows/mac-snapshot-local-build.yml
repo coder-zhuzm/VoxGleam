@@ -1,0 +1,53 @@
+name: Mac snapshot local build receipt
+on:
+  push:
+    branches: ['review/mac-snapshot-local-build-20261218']
+permissions:
+  contents: read
+jobs:
+  exact-local-recipe:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run the unchanged local recipe without launching the app
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/sw_vers
+          d="$GITHUB_WORKSPACE/ops-review/mac-snapshot-local-build"
+          /usr/bin/shasum -a 256 "$d/build-voxgleam-mac-trial.sh" "$d/prepare_local_bundle.py"
+          /bin/bash -n "$d/build-voxgleam-mac-trial.sh"
+          export HOME="$(/usr/bin/mktemp -d "$RUNNER_TEMP/vg-recipe-home.XXXXXXXX")"
+          if /bin/bash "$d/build-voxgleam-mac-trial.sh" --launch; then
+            echo 'FAIL recipe accepted a launch argument' >&2
+            exit 1
+          fi
+          test -z "$(find "$HOME" -mindepth 1 -print -quit)"
+          /bin/bash "$d/build-voxgleam-mac-trial.sh" --build-only
+          trial=("$HOME"/VoxGleam-rack-capture-snapshot-local.*)
+          test "${#trial[@]}" = 1
+          app="${trial[0]}/VoxGleam Rack Capture Test.app"
+          /usr/bin/codesign --verify --deep --strict "$app"
+          test "$(/usr/bin/lipo -archs "$app/Contents/MacOS/VoxGleam Rack Capture Test")" = arm64
+          python3 -I -B - "${trial[0]}" <<'PY'
+          import json, sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          for name in ("unsigned-audit.json", "sealed-audit.json"):
+              a = json.loads((p / name).read_text())
+              assert a["profile"] == "local-rack-capture-test"
+              assert a["bundleId"] == "app.voxgleam.desktop.rack-capture-test"
+              assert a["runtime"] == "not_started" and a["distribution"] == "blocked"
+              assert set(a["hashes"]) == {
+                   "Contents/Info.plist", "Contents/MacOS/VoxGleam Rack Capture Test",
+                   "Contents/Frameworks/libebur128.1.dylib",
+              }
+          cache = (p / "desktop-build/CMakeCache.txt").read_text().splitlines()
+          for opt in ("VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP", "VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL",
+                      "VOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT", "VOXGLEAM_MAC_BUNDLED_METER"):
+              assert f"{opt}:BOOL=ON" in cache
+          print("PASS unchanged local recipe, exact profile, arm64 seal, bundled meter, no launch")
+          PY
