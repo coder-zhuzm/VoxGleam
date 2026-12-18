@@ -85,6 +85,23 @@ private:
     std::shared_ptr<const Mark> mark_;
 };
 
+// Deliberately distinct from the first RequestAccessAsync click. A receipt
+// from this second gesture is just a local application-level observation,
+// not a device lease, cookie, path, or authority to activate/record.
+class LocalReviewGesture final {
+public:
+    LocalReviewGesture(const LocalReviewGesture&)=default;
+    LocalReviewGesture& operator=(const LocalReviewGesture&)=default;
+private:
+    friend class Ledger;
+    struct Mark {};
+    explicit LocalReviewGesture(std::shared_ptr<const Mark> mark) noexcept:mark_(std::move(mark)) {}
+    std::shared_ptr<const Mark> mark_;
+};
+enum class LocalReviewResult { stale, unavailable, appAllowedNow };
+struct NativeLocalReviewAccess;
+struct LocalReviewFixture;
+
 // Developer-only policy owner. There is intentionally no PermissionSource
 // or production recording binding. Same-thread calls against an explicit current view.
 // UI must replace generations (including monitor/policy and visibility) on
@@ -177,18 +194,47 @@ public:
     // This one observation is NOT Evidence, not an endpoint lease, and not
     // reusable for a later call. The candidate does not drive recording.
     [[nodiscard]] bool observedAllowedNow(Context scope) noexcept {
-        if (!owner() || insidePort_ || stopped_ || pending_ || !context_ || *context_!=scope || !approved_) return false;
+        return observedAllowed(scope,[](const Port&,Context) noexcept {return true;});
+    }
+
+    // Internal input of a native diagnostic's distinct explicit review action.
+    // It neither creates a new request nor extends its approval lifetime.
+    [[nodiscard]] std::optional<LocalReviewGesture> explicitLocalReviewPress(Context scope,bool directUserAction) {
+        if(!owner() || insidePort_ || !directUserAction || stopped_ || pending_ || context_!=scope ||
+           !approved_ || !young(*approved_,approvalAge) || !port_->monitorCurrent()) return {};
+        review_=std::make_shared<LocalReviewGesture::Mark>();
+        reviewPressedAt_=now_();
+        return LocalReviewGesture(review_);
+    }
+    void cancelLocalReview() noexcept {if(owner()) review_.reset();}
+private:
+    friend struct NativeLocalReviewAccess;
+    friend struct LocalReviewFixture;
+
+    template<class Bound> [[nodiscard]] LocalReviewResult consumeLocalReview(const LocalReviewGesture& action,
+                                                       Context scope,Bound&& bound) noexcept {
+        if(!owner() || insidePort_ || !review_ || action.mark_!=review_) return LocalReviewResult::stale;
+        review_.reset(); // no reuse, even on context mismatch or native refusal
+        const auto pressed=reviewPressedAt_;
+        if(context_!=scope || !young(pressed,StartWindow::age)) return LocalReviewResult::stale;
+        const bool allowed=observedAllowed(scope,bound);
+        if(!allowed) return LocalReviewResult::unavailable;
+        return young(pressed,StartWindow::age)?LocalReviewResult::appAllowedNow:LocalReviewResult::stale;
+    }
+    template<class Bound> [[nodiscard]] bool observedAllowed(Context scope,Bound&& exactOwner) noexcept {
+        if(!owner() || insidePort_ || stopped_ || pending_ || context_!=scope || !approved_) return false;
         CallFrame frame(insidePort_);
         const auto live=port_;
         const auto unchanged=fence_;
-        if (!young(*approved_,approvalAge) || !live->monitorCurrent()) {invalidate();return false;}
+        if(!young(*approved_,approvalAge) || !live->monitorCurrent()) {invalidate();return false;}
+        if(!exactOwner(*live,scope) || fence_!=unchanged) return false;
         const auto status=live->check();
-        if (fence_!=unchanged) return false; // e.g. a reentrant STA message hid the view
-        if (status==Access::allowed && young(*approved_,approvalAge) && live->monitorCurrent()) return true;
-        invalidate(); // a later apparent recovery cannot synthesize consent
+        if(fence_!=unchanged) return false; // e.g. the STA message hid this view
+        if(status==Access::allowed && young(*approved_,approvalAge) && live->monitorCurrent() &&
+           exactOwner(*live,scope) && fence_==unchanged) return true;
+        if(fence_==unchanged) invalidate(); // never overwrite a different view's reentrant change
         return false;
     }
-private:
     struct Pending {Context scope;Time started;bool eligible;};
     struct CallFrame {
         explicit CallFrame(bool& flag) noexcept :target(flag),previous(std::exchange(flag,true)) {}
@@ -208,6 +254,7 @@ private:
         if (fence_!=std::numeric_limits<Id>::max()) ++fence_;
         else stopped_=true;
         gesture_.reset();
+        review_.reset();
         approved_.reset();
         if (pending_) pending_->eligible=false;
         else port_.reset();
@@ -216,7 +263,8 @@ private:
     const std::thread::id thread_;
     std::optional<Context> context_;
     std::shared_ptr<const Gesture::Mark> gesture_;
-    Time pressedAt_{};
+    Time pressedAt_{},reviewPressedAt_{};
+    std::shared_ptr<const LocalReviewGesture::Mark> review_;
     std::shared_ptr<Port> port_;
     std::optional<Pending> pending_;
     std::optional<Time> approved_;
@@ -228,5 +276,10 @@ private:
 // Private developer-only SDK target or explicitly opt-in host. Handle is its current
 // top-level GUI window and may never come from another process or thread.
 [[nodiscard]] std::unique_ptr<Port> developerPort(void* ownerHwnd);
+#if defined(VOXGLEAM_COMPILE_WINDOWS_MIC_CONSENT_LOCAL_REVIEW_FIXTURE)
+// Same native app/user/WASAPI-free observation only. A generic injected
+// Port will be refused before the real state or Windows APIs are read.
+[[nodiscard]] LocalReviewResult completeNativeLocalReview(Ledger&,const LocalReviewGesture&,Context) noexcept;
+#endif
 #endif
 }

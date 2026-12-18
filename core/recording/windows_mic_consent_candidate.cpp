@@ -100,6 +100,29 @@ public:
         } catch (...) {return Access::unknown;}
     }
 
+#if defined(VOXGLEAM_COMPILE_WINDOWS_MIC_CONSENT_LOCAL_REVIEW_FIXTURE)
+    [[nodiscard]] bool exactLocalReviewOwner(Context scope) const noexcept {
+        if (!scope.complete() || scope.application!=process_ ||
+            scope.window!=static_cast<Id>(reinterpret_cast<std::uintptr_t>(window_)) || !foreground()) return false;
+        HANDLE token{};
+        // Re-prove process logon identity. Never substitute the thread user
+        // or accept an impersonated owner, even with matching view/row.
+        if (OpenThreadToken(GetCurrentThread(),TOKEN_QUERY,TRUE,&token)) {
+            CloseHandle(token);
+            return false;
+        }
+        if (GetLastError()!=ERROR_NO_TOKEN || !OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)) return false;
+        TOKEN_STATISTICS stats{};
+        DWORD returned{};
+        const auto ok=GetTokenInformation(token,TokenStatistics,&stats,sizeof(stats),&returned);
+        CloseHandle(token);
+        if (!ok || returned<sizeof(stats)) return false;
+        const auto logon=(static_cast<Id>(static_cast<DWORD>(stats.AuthenticationId.HighPart))<<32) |
+                          stats.AuthenticationId.LowPart;
+        return scope.user==logon && foreground();
+    }
+#endif
+
 private:
     [[nodiscard]] bool sameSta() const noexcept {
         if (GetCurrentThreadId()!=thread_ || GetCurrentProcessId()!=process_) return false;
@@ -124,6 +147,22 @@ private:
     bool used_{},subscribed_{},ownsPending_{},terminalAllowed_{};
 };
 }
+
+#if defined(VOXGLEAM_COMPILE_WINDOWS_MIC_CONSENT_LOCAL_REVIEW_FIXTURE)
+struct NativeLocalReviewAccess {
+    static LocalReviewResult finish(Ledger& ledger,const LocalReviewGesture& gesture,Context scope) noexcept {
+        return ledger.consumeLocalReview(gesture,scope,[](const Port& port,Context exact) noexcept {
+            // No generic/test port, view label, HRESULT, or different native
+            // capability object can reach the second real app-level check.
+            const auto* actual=dynamic_cast<const NativePort*>(&port);
+            return actual && actual->exactLocalReviewOwner(exact);
+        });
+    }
+};
+LocalReviewResult completeNativeLocalReview(Ledger& ledger,const LocalReviewGesture& gesture,Context scope) noexcept {
+    return NativeLocalReviewAccess::finish(ledger,gesture,scope);
+}
+#endif
 
 std::unique_ptr<Port> developerPort(void* ownerHwnd) {
     if (!ownerHwnd) return {};
