@@ -52,6 +52,8 @@ void verify(unsigned rate) {
     check(!suggestAuditionFocus(dry,dry,rate),"identical pair yielded a window");
     auto pureGain=dry; for (auto& v:pureGain) v*=.7943282f;
     check(!suggestAuditionFocus(dry,pureGain,rate),"pure gain yielded a window");
+    for (auto& v:pureGain) v=-v;
+    check(!suggestAuditionFocus(dry,pureGain,rate),"signed pure gain yielded a window");
     auto uniform=dry; addBand(uniform,rate,0,12,.012f);
     check(!suggestAuditionFocus(dry,uniform,rate),"near-uniform shape-change forced a special window");
     auto faint=dry; addBand(faint,rate,6.125,8.125,.00045f);
@@ -59,6 +61,21 @@ void verify(unsigned rate) {
     auto silenceAtEnd=dry; std::fill(silenceAtEnd.begin()+6*rate,silenceAtEnd.end(),0.f);
     auto noisyTail=silenceAtEnd; addBand(noisyTail,rate,6.125,8.125,.25f);
     check(!suggestAuditionFocus(silenceAtEnd,noisyTail,rate),"difference outside joint activity yielded a window");
+    auto sparse=dry, sparseOther=dry;
+    // Six near-full-scale click samples in each 50 ms block, for three
+    // seconds of otherwise silent audio. High block RMS alone is not
+    // enough to call this a supported three-second comparison.
+    for (std::size_t i=6*rate;i<9*rate;++i) {
+        const auto time=double(i)/rate;
+        const bool click=(i%(rate/20))<6;
+        const auto first=click?float(.99*std::sin(2*std::numbers::pi*7800.*time)):0.f;
+        const auto change=click && time>=6.125 && time<8.125
+            ?float(.3*std::sin(2*std::numbers::pi*3300.*time)):0.f;
+        sparse[i]=first;
+        sparseOther[i]=std::clamp(first+change,-1.f,1.f);
+    }
+    check(!suggestAuditionFocus(sparse,sparseOther,rate),"sparse clicks falsely yielded a window");
+    check(!suggestAuditionFocus(sparseOther,sparse,rate),"sparse clicks in reverse pair falsely yielded a window");
     auto shortVoice=silenceAtEnd;
     std::fill(shortVoice.begin()+rate/2,shortVoice.end(),0.f);
     auto shortVariant=shortVoice; addBand(shortVariant,rate,0,.5,.06f);
