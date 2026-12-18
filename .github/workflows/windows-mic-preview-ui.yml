@@ -35,10 +35,21 @@ jobs:
           persist-credentials: false
       - run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libasound2-dev libfreetype-dev libfontconfig1-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxcomposite-dev libgl1-mesa-dev xvfb xauth
+          sudo apt-get install -y -qq libasound2-dev libfreetype-dev libfontconfig1-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxcomposite-dev libgl1-mesa-dev xvfb xauth openbox x11-utils
           git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git JUCE
           test "$(git -C JUCE rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_WINDOWS_CAPTURE_PREVIEW_FIXTURE=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$PWD/JUCE"
           cmake --build build --target VGWindowsCapturePreviewFixture vg_windows_input_refresh_async vg_windows_input_row_lifetime --parallel 3
           ctest --test-dir build -C Release -R "^vg_windows_input_(refresh_async|row_lifetime)$" --no-tests=error --output-on-failure -V
-          xvfb-run -a build/apps/desktop/VGWindowsCapturePreviewFixture
+          xvfb-run -a bash -euc '
+            openbox >/tmp/vg-openbox.log 2>&1 &
+            wm=$!
+            trap "kill $wm 2>/dev/null || true" EXIT
+            ready=0
+            for i in $(seq 1 50); do
+              if xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q "window id"; then ready=1; break; fi
+              sleep 0.1
+            done
+            test "$ready" = 1
+            build/apps/desktop/VGWindowsCapturePreviewFixture
+          '
