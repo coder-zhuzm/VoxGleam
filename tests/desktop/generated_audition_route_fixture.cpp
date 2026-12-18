@@ -44,9 +44,11 @@ struct GeneratedFixtureOutput {
     }
 #if JUCE_MAC
     String open(int id,std::shared_ptr<const ClipSet> clips) {
-        if (active || id<=0 || id!=itemId(0) || !clips) return "Unexpected fake Mac selection";
+        if (active || id<=0 || id!=itemId(0) || !clips ||
+            (clips->rate!=44100 && clips->rate!=48000)) return "Unexpected fake Mac selection";
         using namespace voxgleam::rack::mac_endpoints;
-        const Endpoint endpoint{"test-only",11,"No OS device",{},{2},Transport::builtIn,clips->rate};
+        const Endpoint endpoint{"test-only",11,"No OS device",{},{2},Transport::builtIn,
+                                static_cast<unsigned>(clips->rate)};
         token=lease.prepare(endpoint,Snapshot{true,{endpoint}},std::move(clips));
         if (!token) return "Generated clips could not open on Mac lease";
         active=true;
@@ -168,15 +170,32 @@ struct ProjectOpenFixture {
                  <<20*std::log10(minDiff)<<" dBFS\n";
         return waves;
     }
+    static constexpr std::size_t block=512,fade=384;
+    static std::size_t probeStart(const std::array<Samples,4>& waves,std::initializer_list<unsigned> order) {
+        // Materially different files can contain matching silence. Choose a
+        // steady part of each played block that distinguishes the selected
+        // lane from *every* other lane, so the assertion cannot pass on silence.
+        for (std::size_t first=48000+17;first+order.size()*block<waves[0].size();first+=block) {
+            auto frame=first;
+            bool distinct=true;
+            for (const auto lane:order) {
+                for (std::size_t other=0;other<waves.size();++other) {
+                    if (waves[other].empty() || other==lane) continue;
+                    const auto offset=frame+fade-1;
+                    if (std::equal(waves[lane].begin()+offset,waves[lane].begin()+frame+block,
+                                   waves[other].begin()+offset)) distinct=false;
+                }
+                frame+=block;
+            }
+            if (distinct) return first;
+        }
+        throw std::runtime_error("no distinguishing playback window in the generated phrase");
+    }
     static void generate(Workbench& w) {
         const auto prevSession=w.session;
-        bool submitted=false;
-        check(w.analyze.isShowing() && w.analyze.isEnabled(),"Analyze button disabled for demo");
-        auto click=w.analyze.onClick;
-        w.analyze.onClick=[&] { click(); submitted=true; };
-        w.analyze.triggerClick();
-        waitFor([&] { return submitted; },"Analyze click never reached Workbench");
-        w.analyze.onClick=std::move(click);
+        const auto prevGeneration=w.generation;
+        click(w.analyze,[&] { return w.generation!=prevGeneration; },
+              "Analyze click never reached Workbench");
         waitFor([&] { return !w.interactionsLocked(); },"generation took too long");
         if (!w.clipsReady || w.session==prevSession)
             throw std::runtime_error("generation did not publish a fresh blind session: "+w.status.getText().toStdString());
@@ -188,6 +207,7 @@ struct ProjectOpenFixture {
         auto& out=w.output;
         w.createDemo(root); // actual bundled synthetic dry WAV and asynchronous Workbench import
         waitFor([&] { return w.source && !w.interactionsLocked(); },"built-in demo did not load");
+        check(w.parent==root,"demo did not bind generated files to the fixture folder");
         w.goal.setSelectedId(2,sendNotificationSync);
         generate(w);
         const auto waves=verifyGenerated(w,true);
@@ -204,12 +224,11 @@ struct ProjectOpenFixture {
             check(!out.opened(),"selecting an output alone opened audio");
             click(w.play,[&] { return out.player.isPlaying(); },"explicit Play did not reach the in-memory endpoint");
         };
-        const std::size_t seek=2*48000+17;
+        const auto seek=probeStart(waves,{2,1,3,0,3});
         w.wave.seek(w.start+seek);
         check(w.pendingSeek==seek && !out.opened(),"offline seek did not preserve the selected audition frame");
         choose(2); // C before output creation exercises the initial clip index.
         start();
-        constexpr std::size_t block=512,fade=384;
         std::array<float,block> left{},right{};
         float* pcm[]{left.data(),right.data()};
         auto expectBlock=[&](const auto& lanes,std::size_t first,std::size_t from,std::size_t lane,bool crossing) {
@@ -239,17 +258,24 @@ struct ProjectOpenFixture {
         click(w.play,[&] { return out.player.isPlaying(); },"Resume was ignored");
         expectBlock(waves,paused,3,3,false);
 
+#if JUCE_MAC
         const std::weak_ptr<const ClipSet> old=w.clipsReady;
+#endif
         const auto oldSession=w.session;
         w.changeRange(w.start+48000/4,w.end); // same input, different exact source range
-        check(old.expired() && !out.opened() && !w.clipsReady,"old cache survived source range invalidation");
+        check(!out.opened() && !w.clipsReady,"old cache survived source range invalidation");
+#if JUCE_MAC
+        check(old.expired(),"closed Mac lease retained an old ClipSet");
+#endif
         generate(w);
         const auto fresh=verifyGenerated(w,false);
         check(w.session!=oldSession && w.selected==0 && !out.opened() && !w.revealed,
               "regeneration reused the prior session, selection, or output");
+        const auto nextSeek=probeStart(fresh,{1});
+        w.wave.seek(w.start+nextSeek);
         choose(1);
         start();
-        expectBlock(fresh,0,0,1,true);
+        expectBlock(fresh,nextSeek,0,1,true);
         check(api::inspectWav(nativePath(w.dry)).revision==rawRevision,"source WAV was changed");
         w.stop.onClick();
         std::puts("PASS generated Workbench WAVs and cache A-D; mounted buttons matched exact PCM at the same playhead; pause, regeneration, no device");

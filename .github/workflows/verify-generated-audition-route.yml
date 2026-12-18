@@ -15,13 +15,13 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 'c6cb9bdc46baeb9b0ce5f59b9063e9b3146048b4'
+          ref: '37e739544423b19622aa4d62c6227fae1e3f4e14'
           persist-credentials: false
       - name: Fix source, test target and dependencies
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 'c6cb9bdc46baeb9b0ce5f59b9063e9b3146048b4'
+          test "$(git rev-parse HEAD)" = '37e739544423b19622aa4d62c6227fae1e3f4e14'
           juce="$RUNNER_TEMP/vox-juce"
           git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
           test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
@@ -72,7 +72,7 @@ jobs:
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64 \
             -DVOXGLEAM_BUILD_DESKTOP=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$RUNNER_TEMP/vox-juce"
           cmake --build build --config Release --target vg_generated_audition --parallel 3
-          dll="$(find meter-build -iname 'ebur128.dll' -print -quit)"
+          dll="$(find meter-build -iname '*ebur128*.dll' -print -quit)"
           test -f "$dll"
           cp "$dll" build/apps/desktop/Release/ebur128.dll
           d="$(mktemp -d "$RUNNER_TEMP/vg-generated-audition.XXXXXXXX")"
