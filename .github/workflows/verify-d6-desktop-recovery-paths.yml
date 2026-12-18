@@ -1,0 +1,37 @@
+name: D6 desktop explicit recovery path handoff
+on:
+  push:
+    branches: ['verify/d6-desktop-recovery-paths-20261218']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: xcode-27
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 'fb7b7b7c14094ee0ba07f5f2b7872b50ef00bfaa'
+          persist-credentials: false
+      - name: Build and exercise the isolated GUI fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 'fb7b7b7c14094ee0ba07f5f2b7872b50ef00bfaa'
+          work="$RUNNER_TEMP/d6-handoff"
+          mkdir "$work"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$work/juce"
+          test "$(git -C "$work/juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cat > "$work/CMakeLists.txt" <<'CMAKE'
+          cmake_minimum_required(VERSION 3.22)
+          project(D6HandoffProof LANGUAGES C CXX)
+          add_subdirectory(juce)
+          add_executable(recovery_panel "$ENV{GITHUB_WORKSPACE}/tests/desktop/recovery_handoff_panel_fixture.cpp")
+          target_compile_features(recovery_panel PRIVATE cxx_std_20)
+          target_include_directories(recovery_panel PRIVATE "$ENV{GITHUB_WORKSPACE}")
+          target_compile_definitions(recovery_panel PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+          target_link_libraries(recovery_panel PRIVATE juce::juce_gui_basics)
+          CMAKE
+          cmake -S "$work" -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
+          cmake --build "$work/build" --target recovery_panel --parallel 3
+          "$work/build/recovery_panel"
