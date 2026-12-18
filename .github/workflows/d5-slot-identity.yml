@@ -1,0 +1,30 @@
+name: D5 Read-only slot identity Workbench
+on:
+  push:
+    branches: ['verify/d5-slot-identity-20261218']
+permissions:
+  contents: read
+jobs:
+  native-slot-identity:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build desktop and exercise the real scene rack identity control
+        run: |
+          set -euo pipefail
+          juce="$RUNNER_TEMP/vox-juce"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cat >> apps/desktop/CMakeLists.txt <<'CM'
+          add_executable(vg_scene_slot_identity "${PROJECT_SOURCE_DIR}/tests/desktop/scene_slot_identity_fixture.cpp")
+          target_compile_features(vg_scene_slot_identity PRIVATE cxx_std_20)
+          target_include_directories(vg_scene_slot_identity PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+          target_compile_definitions(vg_scene_slot_identity PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+          target_link_libraries(vg_scene_slot_identity PRIVATE juce::juce_gui_basics)
+          CM
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DVOXGLEAM_BUILD_DESKTOP=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          cmake --build build --target vg_scene_slot_identity VoxGleamDesktop --parallel 3
+          build/apps/desktop/vg_scene_slot_identity
