@@ -23,6 +23,7 @@ permissions:
   contents: read
 jobs:
   portable:
+    if: ${{ github.repository == 'coder-zhuzm/VoxGleam' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') }}
     runs-on: windows-2022
     timeout-minutes: 25
     steps:

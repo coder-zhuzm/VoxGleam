@@ -138,8 +138,8 @@ $notice+=[Environment]::NewLine+'许可证保存在内层 ZIP 的 licenses/。�
 Set-Content -LiteralPath (Join-Path $packet 'TRYOUT.zh-CN.md') -Value $notice -Encoding utf8
 $expected=@($leaf,'TRYOUT.zh-CN.md','SHA256SUMS.txt') | Sort-Object
 $actual=@(Get-ChildItem -LiteralPath $packet -Force)
-$delta=@(Compare-Object -ReferenceObject $expected -DifferenceObject @($actual.Name | Sort-Object))
-if (@($actual | Where-Object PSIsContainer).Count -ne 0 -or $delta.Count -ne 0) {
+if (@($actual | Where-Object PSIsContainer).Count -ne 0 -or
+    @((Compare-Object $expected @($actual.Name | Sort-Object))).Count -ne 0) {
   throw 'Only the validated portable ZIP and two documentation files may enter artifact staging.'
 }
 Write-Host "PORTABLE_TEST_SHA256 $zipHash $leaf"
