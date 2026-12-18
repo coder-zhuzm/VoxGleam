@@ -1,0 +1,35 @@
+name: Native Windows handle-relative raw stage
+on:
+  push:
+    branches: [verify/windows-raw-stage-combined-20261218]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: a28bfd449e863b4a536e913613a86706d20c7c5f
+          persist-credentials: false
+      - name: Exercise exact source on local temporary NTFS only
+        shell: pwsh
+        run: |
+          $pin = 'a28bfd449e863b4a536e913613a86706d20c7c5f'
+          if ((git rev-parse HEAD) -ne $pin) { throw 'Source mismatch' }
+          Write-Host "VG_CANONICAL_SOURCE=$pin"
+          cmake -S tests/windows_raw_stage -B "$env:RUNNER_TEMP/vg-windows-raw-stage" -G "Visual Studio 17 2022" -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build "$env:RUNNER_TEMP/vg-windows-raw-stage" --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir "$env:RUNNER_TEMP/vg-windows-raw-stage" -C Release --output-on-failure -V
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Keep exact installed ancestor identity fixture green
+        shell: pwsh
+        run: |
+          cmake -S tests/recording/windows_destination_identity_msvc -B "$env:RUNNER_TEMP/vg-windows-identity" -G "Visual Studio 17 2022" -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build "$env:RUNNER_TEMP/vg-windows-identity" --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir "$env:RUNNER_TEMP/vg-windows-identity" -C Release --output-on-failure -V
