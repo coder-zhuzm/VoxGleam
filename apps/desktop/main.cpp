@@ -225,6 +225,19 @@ private:
         const auto px=static_cast<uint64_t>(jlimit(r.getX(),r.getRight(),x)-r.getX());
         return (source->info.totalFrames*px + width/2)/width;
     }
+    uint64_t resizedFrame(uint64_t edge, int x) const {
+        const auto r=graphBounds();
+        const auto total=source->info.totalFrames;
+        const auto delta=static_cast<int64_t>(x)-downX;
+        if (delta<0 && x<=r.getX()) return 0;
+        if (delta>0 && x>=r.getRight()) return total;
+        const auto width=static_cast<uint64_t>(std::max(1,r.getWidth()));
+        // The entire handle margin can be grabbed. Shift the exact endpoint
+        // by the drag distance so off-centre grabs don't jump to the cursor.
+        const auto pixels=std::min<uint64_t>(static_cast<uint64_t>(std::abs(delta)),width);
+        const auto frames=(total*pixels+width/2)/width;
+        return delta<0 ? edge-std::min(edge,frames) : edge+std::min(total-edge,frames);
+    }
     Mode hitTestAt(const MouseEvent& e) const {
         if (!source || locked || channel<0 || !source->info.totalFrames || graphBounds().isEmpty() ||
             !graphBounds().expanded(5,0).contains(e.getPosition())) return Mode::none;
@@ -238,12 +251,12 @@ private:
         if (mode==Mode::none) return;
         if (locked || !source) { cancelDrag(); return; }
         const bool resize=mode==Mode::left || mode==Mode::right;
-        if (!dragging && std::abs(x-downX)<(resize ? 1 : 3)) return;
+        if (!dragging && std::abs(static_cast<int64_t>(x)-downX)<(resize ? 1 : 3)) return;
         dragging=true;
         const uint64_t total=source->info.totalFrames;
         const uint64_t minLength=std::min<uint64_t>(source->info.sampleRate/2,total);
         const uint64_t maxLength=std::min(limit(),total);
-        const auto at=frameAt(x);
+        const auto at=resize ? resizedFrame(mode==Mode::left ? a : b,x) : frameAt(x);
         // Same half-open frame range for live paint and commit. Never round
         // the stationary edge (or a moved selection's length) through pixels.
         if (mode==Mode::move) {
