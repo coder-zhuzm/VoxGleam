@@ -1,0 +1,32 @@
+name: Mac output selection and explicit Play ordering
+on:
+  push:
+    branches: ['verify/mac-output-choice-order-20261218']
+permissions:
+  contents: read
+jobs:
+  mac-output-choice:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: |
+          set -euo pipefail
+          juce="$RUNNER_TEMP/vg-JUCE"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          # Prove the regression against unchanged product code, then verify the fix.
+          cp apps/desktop/main.cpp "$RUNNER_TEMP/main.fixed.cpp"
+          git show eab2cfc4dafdd41be08ffbe8fb7d3c6e0f801f89:apps/desktop/main.cpp > apps/desktop/main.cpp
+          cmake --build build --target vg_mac_ad_host_fixture --parallel 3
+          if build/apps/desktop/vg_mac_ad_host_fixture >"$RUNNER_TEMP/control.log" 2>&1; then
+            echo "Expected the old implementation to disconnect the new selection"; exit 1
+          fi
+          grep -F 'FAIL late selection notification disconnected the explicitly played route' "$RUNNER_TEMP/control.log"
+          cp "$RUNNER_TEMP/main.fixed.cpp" apps/desktop/main.cpp
+          cmake --build build --target vg_mac_ad_host_fixture VoxGleamDesktop --parallel 3
+          build/apps/desktop/vg_mac_ad_host_fixture

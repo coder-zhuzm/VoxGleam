@@ -385,3 +385,14 @@ if(VOXGLEAM_BUILD_DRAFT_COMPARISON_FIXTURE)
   target_link_libraries(vg_draft_comparison_guard PRIVATE
     juce::juce_gui_basics juce::juce_audio_formats ${CMAKE_DL_LIBS})
 endif()
+
+# Verification branch only: synthetic Mac output, no AUHAL linkage.
+add_executable(vg_mac_ad_host_fixture "${PROJECT_SOURCE_DIR}/tests/desktop/mac_analysis_host_fixture.cpp")
+target_include_directories(vg_mac_ad_host_fixture PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+target_compile_features(vg_mac_ad_host_fixture PRIVATE cxx_std_20)
+target_compile_definitions(vg_mac_ad_host_fixture PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=0)
+target_link_libraries(vg_mac_ad_host_fixture PRIVATE juce::juce_gui_basics juce::juce_audio_formats ${CMAKE_DL_LIBS} ${VOX_DESKTOP_CORE_AUDIO} ${VOX_DESKTOP_CORE_FOUNDATION})
+
+# Test branch only: satisfy the rack's inventory dependency without touching devices.
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/fixture_inventory.cpp" "#include \"core/rack/endpoint_inventory.hpp\"\nnamespace voxgleam::rack { Inventory readEndpointInventory(std::stop_token) noexcept { return {}; } }\n")
+target_sources(vg_mac_ad_host_fixture PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fixture_inventory.cpp")

@@ -64,10 +64,22 @@ struct ProjectOpenFixture {
         work.play.onClick();
         check(out.scans==1 && !out.opens && !work.devices.getSelectedId(),"play without choice opened a unit");
         const auto choose=[&] { work.devices.setSelectedId(out.itemId(1),sendNotificationSync); };
-        choose();
-        check(!out.opens,"selection alone opened audio");
+        // A ComboBox stores its ID immediately, but delivers onChange later.
+        // Play while the real JUCE notification is still queued.
+        int notices=0;
+        auto onChoice=work.devices.onChange;
+        work.devices.onChange=[&] { ++notices; onChoice(); };
+        work.devices.setSelectedId(out.itemId(1),sendNotificationAsync);
+        check(!notices && !out.opens,"selection alone opened audio");
         work.play.onClick();
         check(out.last==102 && out.opens==1 && out.opened() && out.player.isPlaying(),"wrong endpoint");
+        for (int i=0; i<50 && !notices; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
+        check(notices==1,"queued device selection was not delivered");
+        check(out.last==102 && out.opens==1 && out.opened() && out.player.isPlaying(),
+              "late selection notification disconnected the explicitly played route");
+        work.devices.onChange=std::move(onChoice);
+        std::puts("PASS delayed JUCE device selection preserves explicit Play on the same item ID");
         std::array<float,512> samples{};
         float* rendered[]={samples.data()};
         for (std::size_t lane=0;lane<4;++lane) {
@@ -117,6 +129,8 @@ struct ProjectOpenFixture {
         check(work.macReleaseBlocked && !work.quitAttempt && out.opened(),"quit ignored held route");
         const auto called=out.opens;
         out.failClose=false;
+        work.devices.onChange(); // a late menu notice is not permission to retry a failed release
+        check(out.opened() && work.macReleaseBlocked,"late device notification retried quarantined close");
         work.timerCallback();
         check(out.opened(),"timer retried pending release without user intent");
         work.disconnectListen.onClick();

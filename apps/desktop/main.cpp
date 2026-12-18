@@ -839,7 +839,10 @@ public:
 #endif
 #if VG_MAC_ANALYSIS
         devices.onChange = [this] {
-            if (!releaseMacOutput()) return;
+            // JUCE may deliver the selection after Play opened that exact item.
+            // Do not disconnect the new route, or retry a quarantined close.
+            if (macReleaseBlocked) return;
+            if (output.opened() && openedItem!=devices.getSelectedId() && !releaseMacOutput()) return;
             update(); // a choice is not a play command
         };
         play.onClick = [this] { playPause(); };
