@@ -19,6 +19,7 @@ struct ProjectOpenFixture : private Timer {
         project::Project first;
         first.dryPath="fixture.wav"; first.dryRevision=project::token(info.revision);
         first.range={0,info.totalFrames};
+        checkProjectFolderAlias(wav,first);
         project::save(a,first);
         second=first;
         second.range.startFrame=2400; second.range.frameCount-=2400; second.goal="clarity";
@@ -41,6 +42,41 @@ struct ProjectOpenFixture : private Timer {
 private:
     static void require(bool condition,const char* evidence) {
         if (!condition) throw std::runtime_error(evidence);
+    }
+    void checkProjectFolderAlias(const File& wav,project::Project sample) {
+        const auto lab=nativePath(root);
+        const auto base=lab/"physical"/"project";
+        const auto alias=lab/"logical";
+        fs::create_directories(base/"audio");
+        fs::copy_file(nativePath(wav),base/"audio"/"dry.wav");
+        fs::copy_file(nativePath(wav),base/"audio"/"room.wav");
+        fs::create_directory_symlink(lab/"physical",alias);
+        const auto manifest=asFile(base/"take.vgproject");
+        const auto fromPicker=[&](const fs::path& tail) {
+            return asFile(alias/"project"/tail);
+        };
+        sample.dryPath=project::relative(manifest,fromPicker("audio/dry.wav"));
+        sample.roomPath=project::relative(manifest,fromPicker("audio/room.wav"));
+        require(sample.dryPath=="audio/dry.wav" && sample.roomPath=="audio/room.wav",
+                "directory alias above project must not leak into portable paths");
+        sample.dryRevision=project::token(api::inspectWav(base/"audio"/"dry.wav").revision);
+        sample.roomRevision=project::token(api::inspectWav(base/"audio"/"room.wav").revision);
+        project::save(manifest,sample);
+        const auto reopened=project::inspect(fromPicker("take.vgproject"),{});
+        require(reopened.manifest.dryPath==sample.dryPath && reopened.manifest.roomPath==sample.roomPath &&
+                fs::equivalent(nativePath(reopened.files.dry),base/"audio"/"dry.wav") &&
+                fs::equivalent(nativePath(reopened.files.room),base/"audio"/"room.wav"),
+                "reopened alias-based project must bind to its original sources");
+        fs::create_symlink(nativePath(wav),base/"outside.wav");
+        fs::create_directory_symlink(base/"audio",base/"linked-audio");
+        fs::create_directory_symlink(base,base/"nested-root");
+        const auto refused=[&](const File& f) {
+            try { (void)project::relative(manifest,f); } catch (const project::Invalid&) { return true; }
+            return false;
+        };
+        require(refused(fromPicker("outside.wav")) && refused(fromPicker("linked-audio/dry.wav")) &&
+                refused(fromPicker("nested-root/audio/dry.wav")) && refused(wav),
+                "aliases above project may not legalise in-project links or outside audio");
     }
     static void write(const File& file,const String& data) {
         std::ofstream f(nativePath(file),std::ios::binary|std::ios::trunc);
