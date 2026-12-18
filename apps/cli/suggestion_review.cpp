@@ -27,7 +27,7 @@ constexpr std::string_view verifyFlag="--verify-saved-tone-stdin";
 constexpr std::string_view baseFlag="--baseline";
 constexpr std::string_view neutral="neutral-v1";
 constexpr std::string_view snapshot="saved-tone-v1";
-constexpr std::string_view formatFlag="--format", explainName="explain-v1";
+constexpr std::string_view formatFlag="--format", explainName="explain-v1", processingName="explain-v2";
 enum Exit { success=0, usageError=2, badInput=3, rejected=4, writeFailed=5 };
 
 void usage(std::FILE* file) {
@@ -38,7 +38,7 @@ void usage(std::FILE* file) {
                "       voxgleam-suggestion-review --verify-saved-tone-stdin"
                " < saved-tone.json\n"
                "Pair: a complete saved v1 tone JSON followed by one v1 proposal.\n"
-               "Add --format explain-v1 to a review operation for an explanation and next step.\n"
+               "Add --format explain-v1 for an explanation, or explain-v2 to flag settings-only changes.\n"
                "Read-only, offline parameter diff; no project or Apply authority.\n",file);
 }
 struct Stamp {
@@ -216,12 +216,14 @@ struct Explanation {
     review::Problem problem{};
 };
 std::string explain(const dsp::Params& before,const dsp::Params& after,std::string_view baseline,
-                    const Explanation& info) {
+                    const Explanation& info,bool includeProcessing) {
     const bool preview=info.outcome==ExplainOutcome::preview;
     const bool unchanged=info.outcome==ExplainOutcome::unchanged;
+    const bool settingsOnly=includeProcessing && preview && dsp::sameEffectiveSettings(before,after);
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out<<"{\"schemaVersion\":1,\"kind\":\"offline-suggestion-explanation\",\"baseline\":\""<<baseline
+    out<<"{\"schemaVersion\":"<<(includeProcessing?2:1)
+       <<",\"kind\":\"offline-suggestion-explanation\",\"baseline\":\""<<baseline
        <<"\",\"projectBound\":false,\"applied\":false,\"applicable\":false,\"status\":\""
        <<(preview?"preview":unchanged?"unchanged":"rejected")
        <<"\",\"validation\":{\"code\":\""<<info.code<<"\",\"input\":\""
@@ -243,10 +245,20 @@ std::string explain(const dsp::Params& before,const dsp::Params& after,std::stri
     }
     out<<"},\"changes\":";
     writeChanges(out,before,preview?after:before);
+    if (includeProcessing) {
+        const char* effect=preview ? (settingsOnly?"settings_only":"effective_settings_changed")
+                                   : unchanged?"unchanged":"not_evaluated";
+        out<<",\"processing\":{\"comparison\":\""<<effect<<"\",\"audibilityTested\":false}";
+    }
     out<<",\"nextStep\":{\"action\":\""
-       <<(preview?"review_original_in_workbench":unchanged?"nothing_to_apply":"correct_input_and_preview_again")
+       <<(settingsOnly?"keep_as_draft_if_intended":preview?"review_original_in_workbench"
+          :unchanged?"nothing_to_apply":"correct_input_and_preview_again")
        <<"\"";
-    if (preview)
+    if (settingsOnly)
+        out<<",\"message\":\"No effective processing setting changes against the selected baseline. "
+             "Keep the original suggestion only if you intended to save these values for later. "
+             "Review it against the actual Workbench draft before applying.\"";
+    else if (preview)
         out<<",\"question\":\"After checking the original suggestion against your current offline draft, do you want to apply those changes?\"";
     out<<"}}\n";
     return out.str();
@@ -277,8 +289,9 @@ int verifySavedTone(std::string_view bytes) {
 
 int main(int argc,char** argv) try {
     if (argc==2 && std::string_view(argv[1])=="--help") { usage(stdout); return success; }
-    const bool explainMode=argc==6 && std::string_view(argv[4])==formatFlag &&
-                           std::string_view(argv[5])==explainName;
+    const bool formatProvided=argc==6 && std::string_view(argv[4])==formatFlag;
+    const bool includeProcessing=formatProvided && std::string_view(argv[5])==processingName;
+    const bool explainMode=includeProcessing || (formatProvided && std::string_view(argv[5])==explainName);
     const auto has=[&](std::string_view operation,std::string_view mode) noexcept {
         return (argc==4 || explainMode) && std::string_view(argv[1])==operation &&
             std::string_view(argv[2])==baseFlag && std::string_view(argv[3])==mode;
@@ -313,7 +326,7 @@ int main(int argc,char** argv) try {
     dsp::Params baseline{};
     const auto baselineName=pair ? snapshot : neutral;
     const auto reportRejection=[&](const Explanation& hints) {
-        if (explainMode) return emit(explain(baseline,baseline,baselineName,hints))?rejected:writeFailed;
+        if (explainMode) return emit(explain(baseline,baseline,baselineName,hints,includeProcessing))?rejected:writeFailed;
         std::fprintf(stderr,"Review refused: %s.\n",hints.code);
         return rejected;
     };
@@ -339,7 +352,7 @@ int main(int argc,char** argv) try {
     const auto staged=reader.stage(proposal);
     if (staged.error==review::Error::noChange) {
         return emit(explainMode ? explain(baseline,baseline,baselineName,
-                         {ExplainOutcome::unchanged,"no_change","proposal_matches_selected_baseline"})
+                         {ExplainOutcome::unchanged,"no_change","proposal_matches_selected_baseline"},includeProcessing)
                                 : changes(baseline,baseline,baselineName))?success:writeFailed;
     }
     if (staged.error!=review::Error::ok || !staged.preview) {
@@ -351,7 +364,7 @@ int main(int argc,char** argv) try {
     }
     const auto& before=staged.preview->before;
     const auto& after=staged.preview->after;
-    return emit(explainMode ? explain(before,after,baselineName,{ExplainOutcome::preview,"ok",nullptr})
+    return emit(explainMode ? explain(before,after,baselineName,{ExplainOutcome::preview,"ok",nullptr},includeProcessing)
                             : changes(before,after,baselineName))?success:writeFailed;
 } catch(...) {
     std::fputs("Review failed; nothing applied.\n",stderr);

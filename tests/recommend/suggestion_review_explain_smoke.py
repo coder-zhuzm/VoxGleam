@@ -9,6 +9,7 @@ EXE = Path(sys.argv[1]).resolve(strict=True)
 NEUTRAL = ("--review-saved-stdin", "--baseline", "neutral-v1")
 PAIRED = ("--review-paired-stdin", "--baseline", "saved-tone-v1")
 EXPLAIN = ("--format", "explain-v1")
+PROCESSING = ("--format", "explain-v2")
 PRIVATE = "private-synthetic-comment"
 FENCE = b"\x60" * 3
 TONE = {"hpfHz": 75, "eq[0].hz": 1000, "eq[0].q": 1, "eq[0].db": -1.25,
@@ -131,6 +132,37 @@ def test(folder: Path):
     ):
         r = run(data, args, status, offset=pos)
         assert not r.stdout and r.stderr
+
+    def processing(payload, effect, mode=NEUTRAL, expected=0):
+        legacy, _ = review(payload, expected,
+                           "rejected" if expected else "unchanged" if effect == "unchanged" else "preview", mode)
+        raw = run(payload, (*mode, *PROCESSING), expected)
+        assert not raw.stderr and len(raw.stdout.splitlines()) == 1
+        report = json.loads(raw.stdout)
+        assert report.pop("processing") == {"comparison": effect, "audibilityTested": False}
+        assert report["schemaVersion"] == 2
+        if effect == "settings_only":
+            followup = report.pop("nextStep")
+            assert followup["action"] == "keep_as_draft_if_intended" and "question" not in followup
+            assert "selected baseline" in followup["message"]
+            legacy.pop("nextStep")
+        assert {**report, "schemaVersion": 1} == legacy
+        return raw.stdout
+
+    # Neutral controls may be edited yet have no effect until enabled. In
+    # paired mode the same control can actually change effective processing.
+    inactive = v1(**{"eq[1].hz": 5500, "eq[1].q": 0.6, "comp.attackMs": 36, "deEss.hz": 9300})
+    settings_report = processing(inactive, "settings_only")
+    processing(base + b"\n" + inactive, "effective_settings_changed", PAIRED)
+    processing(base + b"\n" + v1(**{"eq[1].hz": 5500, "deEss.hz": 9300}), "settings_only", PAIRED)
+    processing(v1(**{"comp.ratio": 2}), "effective_settings_changed")
+    processing(v1(**{"eq[1].hz": 5500, "eq[1].db": 2}), "effective_settings_changed")
+    processing(v1(**{"deEss.maxReductionDb": 2}), "effective_settings_changed")
+    processing(v1(hpfHz=None), "unchanged")
+    processing(base + b"\n" + v1(**{"comp.ratio": 33}), "not_evaluated", PAIRED, 4)
+    processing(settings_report, "not_evaluated", expected=4)
+    run(change, (*NEUTRAL, *PROCESSING, "--apply"), 2)
+
     rejected_pipe = subprocess.run([EXE, *NEUTRAL, *EXPLAIN], input=change, cwd=folder,
                                    capture_output=True, timeout=8)
     assert rejected_pipe.returncode == 3 and not rejected_pipe.stdout

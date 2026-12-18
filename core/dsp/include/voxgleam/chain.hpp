@@ -152,6 +152,13 @@ struct Bank {
 };
 } // namespace detail
 
+// Pure comparison of the validated settings that this Chain would use.
+// False is not proof that any given excerpt sounds different. Equal settings
+// only model the same rate/input and the same initial processing state.
+[[nodiscard]] inline bool sameEffectiveSettings(const Params& a,const Params& b) noexcept {
+    return valid(a) && valid(b) && detail::canonical(a)==detail::canonical(b);
+}
+
 class Chain {
 public:
     // Never silently reconfigure on invalid settings. Starts at unity bypass.

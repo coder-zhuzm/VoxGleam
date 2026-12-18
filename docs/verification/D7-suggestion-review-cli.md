@@ -54,6 +54,18 @@ Linux supplemental evidence: compile the existing CLI target with C++20 (or dire
 
 The smoke checks actual redirected files, framing, prior neutral output, exact snapshot diffs, no-op, refusals, unchanged fixture files, and a non-importable result. An additional first-party JUCE acceptance file was passed unchanged as CLI baseline for the synthetic 75 → 97 case. macOS/Windows native execution remains separate.
 
+## Tell stored changes apart from processing changes
+
+Add `--format explain-v2` to either review command. For example, on the neutral baseline, changing compressor attack from 15 to 36 ms while its ratio remains 1:1 is a valid stored change; it does not change the processing settings. The same attack change **against a saved baseline with the compressor engaged** can change the processing settings. This check also handles zero-gain EQ bands and de-essing with zero maximum reduction.
+
+Version 2 retains the exact numerical diff and adds a `processing` object:
+
+- `comparison: settings_only`: only inactive controls changed. Keep the original suggestion as a draft if that was intended; no need to apply it expecting a sound change against this baseline.
+- `comparison: effective_settings_changed`: the DSP would use different settings than the selected baseline. A quiet or unsuitable excerpt can still sound the same.
+- `comparison: unchanged` or `not_evaluated`: no numerical change or validation refused, respectively.
+
+All report `audibilityTested: false`. This compares the DSP settings that would be used under the same initial conditions, not sound on a specific WAV, a live project, or an original-versus-draft A/B result. It does not open any audio. The default report, `explain-v1`, and `--verify-saved-tone-stdin` retain their existing contracts. Version 2 is still not importable or applicable.
+
 ## Concentrated verification after testing resumes
 Use the existing optional CMake target voxgleam-suggestion-review (enable VOXGLEAM_BUILD_LOCAL_REVIEW_TOOLS). It needs no JUCE/audio device beyond the header-only parameter validator. Combine native checks with the next Windows/macOS batch.
 

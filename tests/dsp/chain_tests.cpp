@@ -120,6 +120,45 @@ void identityAndBlocks(unsigned rate) {
     CHECK(x==restarted);
 }
 
+void effectiveSettings(unsigned rate) {
+    // Retain active filtering in both chains while changing only bypassed
+    // controls. This isn't the all-neutral pass-through smoke above.
+    Params before;
+    before.hpfHz=75;
+    before.eq[0]={280.,1.2,-2.};
+    auto staged=before;
+    staged.eq[1]={6200.,2.5,0.};
+    staged.comp={-42.,1.,.5,19.};
+    staged.deEss={8900.,0.};
+    CHECK(before!=staged && sameEffectiveSettings(before,staged));
+
+    auto original=sine(rate,280.);
+    const auto upper=sine(rate,8900.);
+    for (std::size_t i=0;i<original.size();++i) original[i]+=upper[i];
+    auto expected=original, actual=original;
+    Chain a,b;
+    CHECK(a.prepare(rate,before) && b.prepare(rate,staged));
+    a.process(expected.data(),expected.size());
+    b.process(actual.data(),actual.size());
+    for (std::size_t i=0;i<actual.size();++i)
+        CHECK(std::bit_cast<unsigned>(actual[i])==std::bit_cast<unsigned>(expected[i]));
+
+    // Enabling one formerly bypassed block or changing an active block
+    // invalidates equality even if some specific real clips might not differ.
+    auto eq=staged; eq.eq[1].db=2.;
+    auto comp=staged; comp.comp.ratio=2.;
+    auto deEss=staged; deEss.deEss.maxReductionDb=2.;
+    auto gain=staged; gain.outputDb=-1.;
+    for (const auto& enabled : {eq,comp,deEss,gain}) {
+        CHECK(!sameEffectiveSettings(before,enabled));
+        auto changed=original;
+        CHECK(b.prepare(rate,enabled)); b.process(changed.data(),changed.size());
+        CHECK(changed!=expected);
+    }
+    auto invalid=before; invalid.comp.attackMs=-.5;
+    CHECK(!sameEffectiveSettings(invalid,invalid));
+}
+
 void spectrum(unsigned rate) {
     Params p;
     p.hpfHz = 80.;
@@ -227,6 +266,7 @@ int main() {
     validation();
     for (unsigned rate : {44100u,48000u}) {
         identityAndBlocks(rate);
+        effectiveSettings(rate);
         spectrum(rate);
         compressor(rate);
         transitions(rate);
