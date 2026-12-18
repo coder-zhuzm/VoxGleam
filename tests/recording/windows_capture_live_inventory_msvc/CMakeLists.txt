@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.22)
+project(VoxGleamWindowsCaptureLiveInventoryProof LANGUAGES CXX)
+if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+  message(FATAL_ERROR "Use native Windows x64 MSVC with WinRT SDK headers")
+endif()
+include(CTest)
+add_executable(vg_windows_capture_live_inventory fixture.cpp
+  "../../../core/recording/windows_capture_live_inventory_windows.cpp")
+target_compile_features(vg_windows_capture_live_inventory PRIVATE cxx_std_20)
+target_include_directories(vg_windows_capture_live_inventory PRIVATE "../../..")
+target_compile_definitions(vg_windows_capture_live_inventory PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX
+  VOXGLEAM_COMPILE_WINDOWS_LIVE_CAPTURE_WATCH_FIXTURE=1)
+target_compile_options(vg_windows_capture_live_inventory PRIVATE /W4 /utf-8 /permissive-)
+target_link_libraries(vg_windows_capture_live_inventory PRIVATE windowsapp runtimeobject ole32)
+add_test(NAME vg_windows_capture_live_inventory COMMAND vg_windows_capture_live_inventory)
+set_tests_properties(vg_windows_capture_live_inventory PROPERTIES TIMEOUT 15)
