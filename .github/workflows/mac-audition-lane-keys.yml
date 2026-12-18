@@ -1,0 +1,31 @@
+name: Mac anonymous lane navigation
+on:
+  push:
+    branches: ['dev/mac-audition-lane-keys-20261218']
+permissions:
+  contents: read
+jobs:
+  keys:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build opt-in Mac application and verify Workbench input routing
+        shell: bash
+        run: |
+          set -euo pipefail
+          juce="$RUNNER_TEMP/vg-juce"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cat >> apps/desktop/CMakeLists.txt <<'CMAKE'
+          add_executable(vg_mac_audition_lane_keys "${PROJECT_SOURCE_DIR}/tests/desktop/mac_audition_lane_keys.cpp" "${PROJECT_SOURCE_DIR}/core/rack/endpoint_inventory_macos.cpp")
+          target_include_directories(vg_mac_audition_lane_keys PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+          target_compile_features(vg_mac_audition_lane_keys PRIVATE cxx_std_20)
+          target_compile_definitions(vg_mac_audition_lane_keys PRIVATE VOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=0)
+          target_link_libraries(vg_mac_audition_lane_keys PRIVATE juce::juce_gui_basics juce::juce_audio_formats ${CMAKE_DL_LIBS} ${VOX_AUDITION_AUDIO_UNIT} ${VOX_AUDITION_AUDIO_TOOLBOX} ${VOX_DESKTOP_CORE_AUDIO} ${VOX_DESKTOP_CORE_FOUNDATION})
+          CMAKE
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP=ON -DVOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          cmake --build build --target VoxGleamDesktop vg_mac_audition_lane_keys --parallel 3
+          build/apps/desktop/vg_mac_audition_lane_keys
