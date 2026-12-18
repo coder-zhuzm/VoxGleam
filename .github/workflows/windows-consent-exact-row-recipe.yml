@@ -1,0 +1,47 @@
+name: Reproduce Windows exact-row local consent build
+on:
+  push:
+    branches: ['dev/windows-consent-exact-row-recipe-20261218'
+    paths: ['ops-review/windows-consent-local-build/build-win-consent.ps1', '.github/workflows/windows-consent-exact-row-recipe.yml']]
+permissions:
+  contents: read
+jobs:
+  source-recipe:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Hash exact raw bytes and run the source-build recipe without launching the EXE
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $homeTmp=Join-Path $env:RUNNER_TEMP ('consent recipe ' + [guid]::NewGuid().ToString('N').Substring(0,8))
+          $null=New-Item -ItemType Directory -Path $homeTmp
+          $script=Join-Path $homeTmp 'build-win-consent.ps1'
+          $uri="https://raw.githubusercontent.com/coder-zhuzm/VoxGleam/$env:GITHUB_SHA/ops-review/windows-consent-local-build/build-win-consent.ps1"
+          Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $script
+          $rawHash=(Get-FileHash -LiteralPath $script -Algorithm SHA256).Hash
+          if ($rawHash -ne 'DC74EAD8299A87792498E4876EA53ECD47F5D27017ACDCA551319C1381A1394B') { throw 'Raw bytes checksum mismatch.' }
+          $p='ops-review/windows-consent-local-build/build-win-consent.ps1'
+          $expectedBlob=git rev-parse "HEAD:$p"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $actualBlob=git hash-object --no-filters -- $script
+          if ($LASTEXITCODE -or $expectedBlob -ne $actualBlob) { throw 'Fetched raw bytes do not match the checkout blob.' }
+          Write-Host "RECIPE_RAW_SHA256 $rawHash GIT_BLOB $actualBlob"
+          $env:TEMP=$homeTmp
+          $env:TMP=$homeTmp
+          try { & $script -Launch; throw 'Unexpected argument accepted.' }
+          catch [System.Management.Automation.ParameterBindingException] { }
+          if (@(Get-ChildItem -LiteralPath $homeTmp -Directory -Filter 'vg-consent-*').Count) { throw 'Unknown argument created output.' }
+          & $script -BuildOnly
+          $r=@(Get-ChildItem -LiteralPath $homeTmp -Directory -Filter 'vg-consent-*')
+          if ($r.Count -ne 1) { throw 'Did not produce exactly one fresh directory.' }
+          $receipt=Get-Content -LiteralPath (Join-Path $r[0].FullName 'build-receipt.json') -Raw | ConvertFrom-Json
+          if ($receipt.source -ne 'b81412513a661913012462e288a2a3c9c2ac6d8a' -or $receipt.exeSha256 -notmatch '^[A-F0-9]{64}) { throw 'Unexpected receipt.' }
+          if (@(Get-Process -Name 'VoxGleam' -ErrorAction SilentlyContinue).Count) { throw 'Unexpected running target.' }
+          Write-Host 'PASS unchanged Windows x64 source recipe, pinned inputs, local meter, native consent and exact capture selector in same EXE; no launch, permission or recording'
+ -or $receipt.profile -ne 'windows-x64-local-exact-row-consent-no-recording' -or $receipt.checks -notcontains 'native consent and exact capture selector in same target link map' -or $receipt.notTested -notcontains 'actual permission') { throw 'Unexpected receipt.' }
+          if (@(Get-Process -Name 'VoxGleam' -ErrorAction SilentlyContinue).Count) { throw 'Unexpected running target.' }
+          Write-Host 'PASS unchanged Windows x64 source recipe, pinned inputs, local meter, native consent in same EXE; no launch, permission or recording'
