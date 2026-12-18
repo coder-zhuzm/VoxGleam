@@ -1,0 +1,37 @@
+name: D7 paired baseline native CLI proof
+
+on:
+  push:
+    branches: ['verify/d7-paired-baseline-native-proof-20261218']
+
+permissions:
+  contents: read
+
+jobs:
+  d7-paired:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - name: Check out exact product candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 4358cfa7c8f6ebc177bb0f512b1c2dc25e050df0
+          persist-credentials: false
+      - name: Compile and exercise exact redirected-stdin CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "4358cfa7c8f6ebc177bb0f512b1c2dc25e050df0"
+          test -z "$(git status --porcelain)"
+          git show -s --format='Product SHA: %H' HEAD
+          uname -sm
+          c++ --version
+          python3 --version
+          c++ -std=c++20 -Wall -Wextra -Wpedantic -I. -Icore/dsp/include apps/cli/suggestion_review.cpp -o "$RUNNER_TEMP/voxgleam-suggestion-review"
+          python3 tests/recommend/suggestion_review_explain_smoke.py "$RUNNER_TEMP/voxgleam-suggestion-review"
+          python3 tests/recommend/suggestion_review_saved_smoke.py "$RUNNER_TEMP/voxgleam-suggestion-review"
+          test -z "$(git status --porcelain)"
