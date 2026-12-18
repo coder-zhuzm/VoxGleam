@@ -43,6 +43,8 @@ public:
             button(r.up,t("↑"),slot+t("上移"),id+".up",[this,i]{ move(i,-1); });
             button(r.down,t("↓"),slot+t("下移"),id+".down",[this,i]{ move(i,1); });
             button(r.remove,t("移除"),slot+t("从机架配置移除此槽"),id+".remove",[this,i]{ remove(i); });
+            button(r.inspect,t("详情"),slot+t("查看此槽保存的精确插件身份和核验状态"),
+                   id+".identity",[this,i]{ inspectSlot(i); });
         }
         addAndMakeVisible(scene_);
         scene_.setComponentID("rackscene.scene");
@@ -85,6 +87,9 @@ public:
         refresh();
     }
 
+    ~SceneRackPanel() override { dismissSlotInfo(); }
+    void visibilityChanged() override { if (!isShowing()) dismissSlotInfo(); }
+
     [[nodiscard]] bool hasUncommittedEdits() const {return name_.getText().isNotEmpty();}
     std::function<void(std::size_t)> onRepairUser;
     [[nodiscard]] std::uint64_t selectionEpoch() const noexcept { return selectionEpoch_; }
@@ -104,7 +109,7 @@ public:
     void setInventory(std::vector<Known> approved) {
         // Invalidate any menu shown against a prior snapshot before its
         // callback can bind a now-unrelated index/identity.
-        ++inventoryEpoch_;
+        invalidateInteraction();
         known_=std::move(approved);
         inventory_.clear();
         for (const auto& item:known_) inventory_.push_back(item.candidate);
@@ -123,9 +128,12 @@ public:
             known_[positions[i]].displayName=std::move(labels[i]);
         refresh();
     }
-    void invalidateInteraction() noexcept { ++inventoryEpoch_; }
-    void syncActivity() {
+    void invalidateInteraction() {
+        dismissSlotInfo();
         ++inventoryEpoch_;
+    }
+    void syncActivity() {
+        invalidateInteraction();
         if (lastLocked_ && !editor_.locked()) {
             note_=t("配置已解锁");
             fault_=false;
@@ -133,7 +141,7 @@ public:
         refresh();
     }
     void syncSnapshot() {
-        ++inventoryEpoch_;
+        invalidateInteraction();
         active_=t("工作配置");
         rebuildScenes(1);
         refresh();
@@ -182,6 +190,7 @@ public:
             tool(row.remove,43);
             tool(row.down,30);
             tool(row.up,30);
+            tool(row.inspect,44);
             auto shared=b.removeFromRight(50);
             row.add.setBounds(shared);
             row.bypass.setBounds(shared);
@@ -226,9 +235,53 @@ private:
     };
     struct SlotRow {
         juce::Label index,name,tag;
-        KeyButton add,bypass,up,down,remove;
+        KeyButton add,bypass,up,down,remove,inspect;
     };
     static juce::String t(const char* utf8) { return juce::String::fromUTF8(utf8); }
+    class SlotIdentityView final : public juce::Component {
+    public:
+        SlotIdentityView(int width,const juce::String& reason,const rackScene::PluginKey& key) {
+            caption_.setComponentID("rackscene.slot-identity-reason");
+            caption_.setText(reason,juce::dontSendNotification);
+            caption_.setMinimumHorizontalScale(.85f);
+            addAndMakeVisible(caption_);
+            value_.setComponentID("rackscene.slot-identity-value");
+            value_.setTitle(t("此槽的 UID 和 SHA-256，可选中复制"));
+            value_.setReadOnly(true);
+            value_.setMultiLine(true,true);
+            value_.setScrollbarsShown(false);
+            value_.setFont(juce::Font(juce::FontOptions(12.f)));
+            value_.setText(plugin_labels::exactIdentity(key),false);
+            addAndMakeVisible(value_);
+            setSize(width,108);
+        }
+        void resized() override {
+            auto r=getLocalBounds().reduced(4);
+            caption_.setBounds(r.removeFromTop(27));
+            value_.setBounds(r);
+        }
+    private:
+        juce::Label caption_;
+        juce::TextEditor value_;
+    };
+    void dismissSlotInfo() {
+        if (slotInfo_) {
+            slotInfo_->dismiss();
+            slotInfo_=nullptr;
+        }
+    }
+    void inspectSlot(std::size_t i) {
+        if (!isShowing() || !isEnabled() || !mutableNow()) return;
+        const auto& slot=editor_.snapshot().current.slots[i];
+        if (!slot) return;
+        const auto [code,name]=lookup(slot->key);
+        const auto reason=t("槽 ")+juce::String(static_cast<int>(i+1))+t(" · ")+
+            (code==Error::ok?t("精确身份已核验 · 未加载"):name);
+        dismissSlotInfo();
+        auto content=std::make_unique<SlotIdentityView>(juce::jlimit(280,510,getWidth()-44),reason,slot->key);
+        slotInfo_=&juce::CallOutBox::launchAsynchronously(std::move(content),rows_[i].inspect.getBounds(),this);
+        slotInfo_->setComponentID("rackscene.slot-identity");
+    }
     static juce::String label(const std::u8string& s) { return t(reinterpret_cast<const char*>(s.c_str())); }
     static std::u8string u8(const juce::String& s) {
         return {reinterpret_cast<const char8_t*>(s.toRawUTF8())};
@@ -285,6 +338,8 @@ private:
             row.bypass.setVisible(selected);
             row.add.setEnabled(!locked && !selected && canAdd);
             row.remove.setEnabled(!locked && selected);
+            row.inspect.setVisible(selected);
+            row.inspect.setEnabled(!locked && selected);
             row.up.setEnabled(!locked && selected && i>0);
             row.down.setEnabled(!locked && selected && i+1<rows_.size());
             row.bypass.setEnabled(!locked && selected);
@@ -367,7 +422,7 @@ private:
         const auto next=label(scene.name)+suffix;
         const auto r=editor_.replace(scene.scene,inventory_);
         if (!r) return describe(r);
-        ++inventoryEpoch_;
+        invalidateInteraction();
         active_=next;
         note(t("已召回配置"),false);
     }
@@ -394,7 +449,7 @@ private:
         if (scene_.isShowing()) scene_.grabKeyboardFocus();
     }
     void changed() {
-        ++inventoryEpoch_;
+        invalidateInteraction();
         active_=t("工作配置");
         note(t("机架配置已更新"),false);
     }
@@ -453,6 +508,7 @@ private:
     std::vector<Known> known_;
     std::vector<rackScene::Candidate> inventory_;
     std::array<SlotRow,rackScene::slotCount> rows_;
+    juce::Component::SafePointer<juce::CallOutBox> slotInfo_;
     std::array<juce::Rectangle<int>,rackScene::slotCount> rails_;
     juce::ComboBox scene_;
     juce::TextEditor name_;

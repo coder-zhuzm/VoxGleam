@@ -204,6 +204,10 @@
 - 干净检出 `8877e57`，对应首批主分支后的 50 个 Git 文件与冻结变更清单逐项一致，Linux Release CTest **53/53**。两平台均完成原生桌面构建；[Windows x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49948083706/job/153952759481) 6/6、[macOS 27 Apple Silicon](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49948083706/job/153952760324) 10/10，覆盖场景批准、扫描隔离、分轨恢复、打包预检；Mac 另含伴奏替换和耳返合成回调。未接真实输入／输出设备，未安装第三方插件，未调用外部模型。
 - [Windows 冻结包首次验收](acceptance/windows-x64-first-run.zh-CN.md)只验证离线工作台；Mac 冻结包沿用既有清单。两份验收包不含本批源码，未替换。
 
+## 2026-12-18 · 插件槽位身份详情
+
+- [macOS 27 Apple Silicon 原生桌面与合成控件](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50238817739/job/154946184688)通过。槽位可只读查看并复制完整 UID／SHA-256，区分版本未核验、未许可和身份冲突；不扫描、授权、加载插件，不改场景。Windows/Linux 未单独运行新夹具。
+
 ## 2026-12-17 · 自家 VST3 包的只读身份核对
 
 - 人工明确选择的一个自家 VST3 包，按独立构建的完整成员与 SHA-256 清单复核路径和文件；拒绝硬链接、路径替换、异常成员与链接，不扫描其他目录、不执行、不授予配置或加载权限。它不是代码签名核验或隔离沙箱，尚未接生产扫描入口。

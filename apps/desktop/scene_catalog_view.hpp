@@ -1,5 +1,6 @@
 #pragma once
 #include "core/rack/scene_assembly.hpp"
+#include "apps/desktop/scene_plugin_labels.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <functional>
 
@@ -55,14 +56,8 @@ public:
         if (index<0 || static_cast<std::size_t>(index)>=rows_.size()) return {};
         return rows_[static_cast<std::size_t>(index)];
     }
-    template<std::size_t N>
-    static juce::String hex(const std::array<std::uint8_t,N>& bytes) {
-        juce::String out;
-        for (auto byte:bytes) out+=juce::String::toHexString(static_cast<int>(byte)).paddedLeft('0',2);
-        return out;
-    }
     static juce::String identity(const Key& key) {
-        return "UID: "+hex(key.uid)+"\nSHA-256: "+hex(key.sha256);
+        return plugin_labels::exactIdentity(key);
     }
     void resized() override {
         auto bounds=getLocalBounds();
