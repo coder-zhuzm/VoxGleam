@@ -17,11 +17,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: '33efafd3c009944826065a864e8825e1b8cbb423'
+          ref: 'b0ef1ae27ced8f4b88927288aeeb8a628334b141'
           persist-credentials: false
       - name: Check source revision
         shell: bash
-        run: test "$(git rev-parse HEAD)" = '33efafd3c009944826065a864e8825e1b8cbb423'
+        run: test "$(git rev-parse HEAD)" = 'b0ef1ae27ced8f4b88927288aeeb8a628334b141'
       - name: Compile the real writer fixture (Mac/Linux)
         if: runner.os != 'Windows'
         shell: bash

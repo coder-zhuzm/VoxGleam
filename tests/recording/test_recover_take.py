@@ -480,7 +480,11 @@ class Recovery(unittest.TestCase):
             self.assertFalse(self.output.exists())
             self.assertEqual(self.contents(), before)
             enter("EXPORT")
-            self.assertIn("已另存部分副本", finish())
+            receipt = finish()
+            self.assertIn("已另存部分副本", receipt)
+            pin = sha(before[FILE])
+            self.assertIn(f"checkpointSHA256={pin}", receipt)
+        self.assertEqual(self.invoke("verify", "--expect-checkpoint-sha256", pin)["matchedCheckpointSHA256"], pin)
         self.check_output()
         self.assertEqual(self.contents(), before)
 

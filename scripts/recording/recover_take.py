@@ -466,6 +466,7 @@ def guided(args):
         raise
     require(completed["status"] == "recovered_partial_copy", "unreadable_or_invalid_take")
     print(f"已另存部分副本：{str(destination)!r}。请保留 {MARKER}。")
+    print(f"请单独保存源检查点指纹，供今后核对副本：checkpointSHA256={report['checkpointSHA256']}")
     return 0
 
 
