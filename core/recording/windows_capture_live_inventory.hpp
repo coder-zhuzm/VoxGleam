@@ -13,17 +13,38 @@ using Time=std::chrono::steady_clock::time_point;
 using ReadClock=Time(*)() noexcept;
 
 class WatchEpoch;
+class SelectionKey;
 class Row final {
 public:
     [[nodiscard]] std::wstring_view display() const & noexcept {return item_.display;}
     std::wstring_view display() const &&=delete;
 private:
     friend class WatchEpoch;
+    friend class SelectionKey;
     struct Identity {};
     Row(sel::Item item,std::shared_ptr<const Identity> identity)
         :item_(std::move(item)),identity_(std::move(identity)) {}
     sel::Item item_;
     std::shared_ptr<const Identity> identity_;
+};
+
+// Opaque identity for one row of one watcher only. WatchEpoch may be fed
+// fake rows; only NativeWatch can turn its own key into a NativeSelection.
+class SelectionKey final {
+public:
+    [[nodiscard]] bool live() const noexcept {return target_.active();}
+    [[nodiscard]] bool sameLiveSelection(const SelectionKey& other) const noexcept {
+        return catalog_ && catalog_==other.catalog_ && generation_==other.generation_ &&
+               slot_==other.slot_ && live() && other.live();
+    }
+private:
+    friend class WatchEpoch;
+    SelectionKey(const Row& row,mic::Target target)
+        :catalog_(row.identity_),generation_(row.item_.refreshed),slot_(row.item_.slot),target_(std::move(target)) {}
+    std::shared_ptr<const Row::Identity> catalog_;
+    sel::Revision generation_{};
+    std::size_t slot_{};
+    mic::Target target_;
 };
 
 // One watcher epoch only. Event adapters feed the initial Added rows *from
@@ -93,10 +114,17 @@ public:
         for(const auto& item:catalog_.items()) view.push_back(Row(item,identity_));
         return view;
     }
-    [[nodiscard]] std::optional<mic::Target> choose(const Row& row) const {
+    [[nodiscard]] std::optional<SelectionKey> pin(const Row& row) const {
         const std::scoped_lock lock(mutex_);
         if(phase_!=Phase::ready || row.identity_!=identity_) return {};
-        return catalog_.choose(row.item_.refreshed,row.item_.slot);
+        auto target=catalog_.choose(row.item_.refreshed,row.item_.slot);
+        if(!target) return {};
+        return SelectionKey(row,std::move(*target));
+    }
+    [[nodiscard]] std::optional<mic::Target> choose(const Row& row) const {
+        auto key=pin(row);
+        if(!key || !key->live()) return {};
+        return std::move(key->target_);
     }
 private:
     void expireLocked() noexcept {
@@ -127,11 +155,14 @@ private:
 // cannot produce one. It exposes no path, no handle and no permission token.
 class NativeSelection final {
 public:
-    [[nodiscard]] bool live() const noexcept {return target_.active();}
+    [[nodiscard]] bool live() const noexcept {return exact_.live();}
+    [[nodiscard]] bool sameLiveSelection(const NativeSelection& other) const noexcept {
+        return exact_.sameLiveSelection(other.exact_);
+    }
 private:
     friend class NativeWatch;
-    explicit NativeSelection(mic::Target target) noexcept :target_(std::move(target)) {}
-    mic::Target target_;
+    explicit NativeSelection(SelectionKey exact) noexcept :exact_(std::move(exact)) {}
+    SelectionKey exact_;
 };
 
 class NativeWatch final {

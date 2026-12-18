@@ -104,9 +104,9 @@ std::vector<Row> NativeWatch::rows() const {
 }
 std::optional<NativeSelection> NativeWatch::choose(const Row& row) const {
     if(phase()!=Phase::ready) return {};
-    const auto target=watch_->scope->choose(row);
-    if(!target || !target->active()) return {};
-    return NativeSelection(*target);
+    auto selected=watch_->scope->pin(row);
+    if(!selected || !selected->live()) return {};
+    return NativeSelection(std::move(*selected));
 }
 }
 #endif
