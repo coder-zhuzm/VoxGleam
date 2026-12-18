@@ -38,7 +38,7 @@ constexpr std::uint64_t origin=(std::uint64_t{1}<<35)+100;
 constexpr std::array<float,4> frames{.25f,.5f,.125f,-.5f};
 
 struct Fake final : Port {
-    explicit Fake(Control& c):control(c) {trace.reserve(256);}
+    explicit Fake(Control& c):Port(Synthetic::pathOnlyFixture),control(c) {trace.reserve(256);}
     Control& control;
     AuthorizedIdentity exact{L"capture-exact-fake",confirmed,generation,incarnation,true,true};
     wf::Access grant=wf::Access::allowed;

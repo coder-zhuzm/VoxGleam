@@ -140,6 +140,29 @@ int main() try {
     if (FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) return 1;
     struct Com {~Com(){CoUninitialize();}} com;
     {
+        // Actual Driver/Transport, only a stack fake IAudioClient. The old
+        // code reached GetMixFormat and Initialize despite lacking a
+        // destination handle; make Initialize fail so baseline writes no WAV.
+        Case c;
+        c.client.initializeResult=E_ACCESSDENIED;
+        auto target=c.directory.choose(1);
+        need(target.has_value(),"destination fixture target");
+        const auto destination=std::filesystem::canonical(std::filesystem::current_path())/
+            ("vg-native-unpinned-"+std::to_string(GetCurrentProcessId()));
+        need(in::detail::freshDestination(destination),"expected a fresh test destination");
+        raw::Take writer;
+        in::Transport transport(true);
+        const auto result=transport.run({*target,{51,exact.incarnation,exact.catalog,48000,2,0},
+            destination,exact.authorizationGeneration,true},c.control,*c.port,writer);
+        need(!c.client.reads && !c.client.inits && !c.client.starts && !result.file &&
+             !std::filesystem::exists(destination),"native Start reached Inspect without an anchored writer");
+#ifndef VG_DESTINATION_BASELINE_PROOF
+        need(result.status==in::Status::destinationUnverified,"native Start gave the wrong stop status");
+#endif
+        c.close();
+        std::puts("PASS native path-only Start fails before Inspect, Initialize, Start or file write");
+    }
+    {
         Case c;
         c.inspect();
         c.client.secondPlain=true; // same normalized layout, distinctly different actual descriptor

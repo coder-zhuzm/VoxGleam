@@ -39,7 +39,8 @@ private:
 };
 enum class Traffic { ready, idle, packet, deviceLost, denied, faulty };
 enum class Status { blocked, missingStart, stale, denied, badFormat, driverFailure, noBoundary,
-                    packetFault, permissionLost, revoked, saved, empty, quarantined, writerFailure };
+                    packetFault, permissionLost, revoked, saved, empty, quarantined, writerFailure,
+                    destinationUnverified };
 struct Outcome {
     Status status{Status::blocked};
     std::optional<raw::Finished> file;
@@ -52,6 +53,9 @@ struct Outcome {
 class Port {
 public:
     virtual ~Port()=default;
+    // Selection paths are not durable publication authority. Immutable on
+    // the native port; the exact broker wrapper preserves the source value.
+    [[nodiscard]] bool pathOnlyFixture() const noexcept {return fixture_;}
     [[nodiscard]] virtual AuthorizedIdentity identity() const noexcept=0;
     [[nodiscard]] virtual wf::Access permission() const noexcept=0;
     [[nodiscard]] virtual wf::NativeFormat inspect() noexcept=0;
@@ -61,6 +65,14 @@ public:
     [[nodiscard]] virtual Traffic packet(wf::PacketView&) noexcept=0;
     [[nodiscard]] virtual bool release() noexcept=0;
     [[nodiscard]] virtual raw::Drain closeAndDrain() noexcept=0; // exactly-owned services and event retired
+protected:
+    Port()=default; // native: a verified handle-bound publisher is required
+    enum class Synthetic { pathOnlyFixture };
+    explicit Port(Synthetic) noexcept : fixture_(true) {}
+    Port(const Port& wrapped) noexcept : fixture_(wrapped.fixture_) {}
+    Port& operator=(const Port&)=delete;
+private:
+    const bool fixture_{false};
 };
 
 namespace detail {
@@ -116,6 +128,11 @@ public:
         if (controls.revoked() || controls.stopping()) return {Status::revoked,{},0};
         if (!detail::exact(req,driver.identity())) return {Status::stale,{},0};
         if (driver.permission()!=wf::Access::allowed) return {Status::denied,{},0};
+        // The available writer is pathname-based. Native capture must remain
+        // stopped until the chooser's exact directory can anchor create,
+        // WAV writes, cancellation and final no-replace publish. Never
+        // substitute canonical()/freshDestination() for that authority.
+        if (!driver.pathOnlyFixture()) return {Status::destinationUnverified,{},0};
         if (!detail::freshDestination(req.destination)) return {Status::writerFailure,{},0};
 
         const auto before=driver.inspect(); // on already-owned, authorized client

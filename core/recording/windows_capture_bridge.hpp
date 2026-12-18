@@ -454,7 +454,7 @@ private:
         }
         struct BoundPort final : in::Port {
             BoundPort(Job& j,Port& p,std::shared_ptr<const std::atomic<ho::Access>> a,Backend::Worker& w)
-                :job(j),original(p),relay(std::move(a)),worker(w) {}
+                :in::Port(p),job(j),original(p),relay(std::move(a)),worker(w) {}
             Job& job;
             Port& original;
             std::shared_ptr<const std::atomic<ho::Access>> relay;
