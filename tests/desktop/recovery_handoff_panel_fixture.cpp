@@ -21,8 +21,10 @@ T& control(Panel& panel, const char* id) {
 void click(Panel& panel, const char* id) {
     auto& button = control<juce::TextButton>(panel,id);
     check(button.isShowing() && button.isEnabled(), id);
-    button.triggerClick();
-    juce::MessageManager::getInstance()->runDispatchLoopUntil(80);
+    // Invoke the mounted control's handler synchronously; native click
+    // delivery and integration are covered by the separate Workbench fixture.
+    check(static_cast<bool>(button.onClick),"missing mounted click handler");
+    button.onClick();
 }
 
 void verify() {
@@ -59,8 +61,10 @@ void verify() {
         callbacks[i](file);
     };
     auto editName = [&](const juce::String& name) {
-        control<juce::TextEditor>(*panel,"recovery.outputName").setText(name,true);
-        juce::MessageManager::getInstance()->runDispatchLoopUntil(40);
+        auto& editor = control<juce::TextEditor>(*panel,"recovery.outputName");
+        editor.setText(name,false);
+        check(static_cast<bool>(editor.onTextChange),"missing name editor handler");
+        editor.onTextChange();
     };
     constexpr const char* stagePick = "recovery.pickStage";
     constexpr const char* parentPick = "recovery.pickOutputParent";

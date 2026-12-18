@@ -11,13 +11,13 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: '1fd95a9f312b64341bed141de10a5d5a1005e057'
+          ref: '3212f275d6f82f296ce11e6e0c12657a572f9043'
           persist-credentials: false
       - name: Build and exercise the isolated GUI fixture
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = '1fd95a9f312b64341bed141de10a5d5a1005e057'
+          test "$(git rev-parse HEAD)" = '3212f275d6f82f296ce11e6e0c12657a572f9043'
           work="$RUNNER_TEMP/d6-handoff"
           mkdir "$work"
           git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$work/juce"
