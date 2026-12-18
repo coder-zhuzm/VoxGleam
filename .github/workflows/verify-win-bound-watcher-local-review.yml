@@ -1,0 +1,26 @@
+name: Windows exact watched row and second gesture binding
+on:
+  push:
+    branches: ['verify/win-bound-watcher-local-review-final-20261218']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 4c2fb41adad53c24efedeaede4140abbd2f88afd
+          persist-credentials: false
+      - name: Link native watcher and consent adapters, execute only injected composition
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '4c2fb41adad53c24efedeaede4140abbd2f88afd') {throw "wrong source"}
+          Write-Host "VG_CANONICAL_SOURCE=$(git rev-parse HEAD)"
+          cmake -S tests/recording/windows_capture_bound_review_msvc -B build-bind -A x64
+          if ($LASTEXITCODE) {throw "configure"}
+          cmake --build build-bind --config Release
+          if ($LASTEXITCODE) {throw "build"}
+          ctest --test-dir build-bind -C Release -V --output-on-failure
+          if ($LASTEXITCODE) {throw "mocked composition regression"}
