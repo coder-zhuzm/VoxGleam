@@ -69,8 +69,8 @@ struct ProjectOpenFixture {
         // A no-motion release isn't another edit and must leave history intact.
         const auto stationary=x(5.);
         wave.mouseDown(event(stationary,stationary)); wave.mouseUp(event(stationary,stationary));
-        auto lanes=std::make_shared<ClipSet>();
-        lanes->count=2; lanes->length=128; work.clipsReady=lanes; work.update();
+        auto lanes=std::make_unique<ClipSet>();
+        lanes->count=2; lanes->length=128; work.clipsReady=std::move(lanes); work.update();
         undo()->triggerClick();
         waitFor([&]{return !undo()->isEnabled();},"button did not consume single-step undo");
         check(work.start==previous.first && work.end==previous.second &&
