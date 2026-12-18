@@ -57,5 +57,5 @@ jobs:
           }
           Assert-X64PE $app
           Assert-X64PE $fixture
-          $temp=New-Item -ItemType Directory -LiteralPath $env:RUNNER_TEMP -Name ('vg-range-fixture-' + [guid]::NewGuid())
+          $temp=[IO.Directory]::CreateDirectory((Join-Path $env:RUNNER_TEMP ('vg-range-fixture-' + [guid]::NewGuid())))
           Invoke-Checked $fixture @($temp.FullName)
