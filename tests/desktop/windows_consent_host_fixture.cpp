@@ -1,0 +1,100 @@
+// Exact device-page/gesture controls, fake identity, fake inventory and fake
+// permission port. This binary cannot link or call the native capability port.
+#include "apps/desktop/win_device_picker_panel.hpp"
+#include <chrono>
+#include <cstdio>
+#include <stdexcept>
+
+namespace wa=voxgleam::rack::wasapi;
+namespace c=voxgleam::recording::windows_mic_consent;
+namespace {
+void need(bool v,const char* what){if (!v) throw std::runtime_error(what);}
+struct Counts { unsigned made{},started{},checked{},polls{}; bool done{},live{true}; };
+struct Fake final : c::Port {
+    explicit Fake(std::shared_ptr<Counts> c):counts(std::move(c)){}
+    c::Launch start(const c::StartWindow& w) noexcept override {
+        ++counts->started;return w.claim()?c::Launch::pending:c::Launch::notStarted;
+    }
+    std::optional<c::Terminal> poll() noexcept override {
+        ++counts->polls;
+        if (counts->done) return c::Terminal{c::Access::allowed};
+        return {};
+    }
+    bool monitorCurrent() const noexcept override {return counts->live;}
+    c::Access check() noexcept override {++counts->checked;return c::Access::allowed;}
+    std::shared_ptr<Counts> counts;
+};
+template<class T>
+T& get(juce::Component& root,const char* id) {
+    if (auto* item=root.findChildWithID(id)) if (auto* ctl=dynamic_cast<T*>(item)) return *ctl;
+    for (auto* child:root.getChildren())
+        if (auto* item=child->findChildWithID(id)) if (auto* ctl=dynamic_cast<T*>(item)) return *ctl;
+    throw std::runtime_error(id);
+}
+void pump(int ms=260) {juce::MessageManager::getInstance()->runDispatchLoopUntil(ms);}
+template<class P> void until(P predicate,const char* fail) {
+    const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+    while(!predicate() && std::chrono::steady_clock::now()<end)pump(12);
+    need(predicate(),fail);
+}
+// A deterministic JUCE pointer event is delivered solely to the fixture's
+// injected port; a system mouse or microphone prompt is never exercised.
+void pointer(juce::Button& b,bool down) {
+    auto time=juce::Time::getCurrentTime();
+    const juce::Point<float> point{8,8};
+    juce::MouseEvent e(juce::Desktop::getInstance().getMainMouseSource(),point,
+        juce::ModifierKeys(down?juce::ModifierKeys::leftButtonModifier:0),
+        0,0,0,0,0,&b,&b,time,point,time,1,false);
+    if(down)b.mouseDown(e);else b.mouseUp(e);
+}
+void run() {
+    auto counts=std::make_shared<Counts>();unsigned identityQueries{};
+    std::atomic_uint reads{};
+    desktop::WinDevicePickerPanel page(desktop::WinDevicePickerPanel::Readers{
+        [&](std::stop_token) {
+            ++reads;
+            constexpr wa::ContainerId container{1,2,3,{4}};
+            const std::array rows{
+                wa::RegistryEndpoint{wa::Flow::capture,true,L"fake-target",{},L"Mic",container,false,wa::EndpointKind::microphone},
+                wa::RegistryEndpoint{wa::Flow::playback,true,L"fake-output",{},L"Speaker",container,false,wa::EndpointKind::speakers}};
+            return wa::CatalogRead{{voxgleam::rack::InventoryStatus::ok},wa::EndpointCatalog::fromRegistry(rows)};
+        },{}, {},{
+          [&](void* h){++identityQueries;return desktop::ConsentIdentity{3,5,h?7u:0u};},
+          [counts](void*) {++counts->made;return std::make_unique<Fake>(counts);}
+        }});
+    page.setBounds(50,50,670,250);page.addToDesktop(juce::ComponentPeer::windowHasTitleBar);page.setVisible(true);
+    auto& ask=get<juce::Button>(page,"winConsent.request");
+    auto& status=get<juce::Label>(page,"winConsent.result");
+    auto& refresh=get<juce::Button>(page,"winDevice.refresh");
+    auto& input=get<juce::ComboBox>(page,"winDevice.input");
+    auto& output=get<juce::ComboBox>(page,"winDevice.output");
+    need(!ask.isEnabled() && !reads && !identityQueries && !counts->made,"startup queried Windows");
+    auto select=[&] {
+        refresh.onClick();until([&]{return input.getNumItems()!=0;},"no synthetic catalog");
+        input.setSelectedId(input.getItemId(0),juce::sendNotificationSync);
+        need(ask.isEnabled()&&!output.getSelectedId(),"selecting input opened or selected output");
+    };
+    select();
+    ask.triggerClick();pump();
+    need(!counts->made&&!counts->started,"programmatic click issued request");
+    pointer(ask,true);page.invalidateDeviceInventory();select();pointer(ask,false);
+    need(!counts->made&&!counts->started,"stale press crossed catalog");
+    pointer(ask,true);pointer(ask,false);
+    need(counts->made==1 && counts->started==1 && !ask.isEnabled(),"fresh action did not issue exactly once");
+    counts->done=true;
+    until([&]{return counts->checked>0;},"no same-port current observation");
+    need(status.getText().contains(juce::String::fromUTF8("本次复查允许")),"false negative fake observation");
+    counts->live=false;
+    until([&]{return !status.getText().contains(juce::String::fromUTF8("本次复查允许"));},"stale observation on screen");
+    counts->done=false;counts->live=true;
+    pointer(ask,true);pointer(ask,false);need(counts->started==2,"explicit second action not admitted");
+    const auto checked=counts->checked;
+    page.leave();page.setVisible(false);counts->done=true;pump();page.entered();page.setVisible(true);
+    need(!ask.isEnabled() && counts->checked==checked && !output.getSelectedId(),"late grant carried into new view");
+    need(counts->made==2 && counts->started==2,"navigation automatically requested consent");
+    std::puts("PASS actual picker / foreground-check control (fake): no automatic or triggerClick request; stale press, explicit click, same-object check, revocation and late leave; no device or native permission API");
+}
+}
+int main() try {
+    juce::ScopedJuceInitialiser_GUI gui;run();return 0;
+} catch (const std::exception& e) { std::fprintf(stderr,"FAIL %s\n",e.what());return 1; }

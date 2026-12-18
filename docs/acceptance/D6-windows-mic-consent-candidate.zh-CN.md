@@ -1,6 +1,6 @@
 # Windows 麦克风明示许可 · 开发候选
 
-这不是录音入口，也不是 Windows 已授权。独立目录默认只编译和运行假端口测试。手动启用 `VOXGLEAM_COMPILE_WINDOWS_MIC_CONSENT_CANDIDATE` 只编译 WinRT 对象文件，不把原生端口链接到测试或桌面程序。CI 不调用系统权限 API、不激活设备、不读音频、不涉及用户设备。
+这不是录音入口，也不是 Windows 已授权。独立目录默认只编译和运行假端口测试。手动启用 `VOXGLEAM_COMPILE_WINDOWS_MIC_CONSENT_CANDIDATE` 只编译 WinRT 对象文件，不把原生端口链接到这里的测试或普通桌面构建。[独立前台检查配置](D6-windows-mic-consent-host.zh-CN.md)可另行显式启用，在目标 EXE 链接和托管该端口。CI 不调用系统权限 API、不激活设备、不读音频、不涉及用户设备。
 
 - 由当前可见页面的按钮产生私有、一次性的短时动作凭据。原生端口仅接当前进程内、当前前台根窗口的 STA GUI 线程，并在实际 `RequestAccessAsync()` 前再次消耗同一动作。界面初始化、检测、刷新、定时器或系统回调都不能替代点击。
 - Port 自己保留 `AppCapability.Create("microphone")` 得到的同一个对象和监听。只有该对象实际请求的终态 Allowed，并且随后再次调用它的 `CheckAccess()` 也为 Allowed，才得到一次观察。观察不是 Broker 的 Evidence，也不是设备的许可、授权票或录音能力。

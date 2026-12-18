@@ -225,7 +225,7 @@ private:
 };
 
 #if defined(_WIN32) && defined(VOXGLEAM_COMPILE_WINDOWS_MIC_CONSENT_CANDIDATE)
-// Standalone developer SDK target only. No app caller. Handle is its current
+// Private developer-only SDK target or explicitly opt-in host. Handle is its current
 // top-level GUI window and may never come from another process or thread.
 [[nodiscard]] std::unique_ptr<Port> developerPort(void* ownerHwnd);
 #endif
