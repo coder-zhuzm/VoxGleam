@@ -3,6 +3,7 @@
 #include "core/rack/wasapi_device_picker.hpp"
 #include "apps/desktop/direction_picker_copy.hpp"
 #include "apps/desktop/win_mic_privacy_panel.hpp"
+#include "apps/desktop/win_capture_interface_preview.hpp"
 #include <functional>
 #include <memory>
 #include <thread>
@@ -17,14 +18,19 @@ class WinDevicePickerPanel final : public juce::Component {
     using Read=voxgleam::rack::wasapi::CatalogRead;
 public:
     using Reader=std::function<Read(std::stop_token)>;
-    struct Readers {Reader endpoints; WinMicPrivacyPanel::Reader systemPrivacy;};
+    struct Readers {
+        Reader endpoints;
+        WinMicPrivacyPanel::Reader systemPrivacy;
+        voxgleam::recording::windows_capture::RefreshPorts capturePreview{};
+    };
 #if defined(_WIN32)
     WinDevicePickerPanel() : WinDevicePickerPanel([](std::stop_token stop) {
         return voxgleam::rack::wasapi::readEndpointCatalog({},stop);
     }) {}
 #endif
     explicit WinDevicePickerPanel(Reader reader)
-        : WinDevicePickerPanel(Readers{std::move(reader),WinMicPrivacyPanel::sameExecutableReader()}) {}
+        : WinDevicePickerPanel(Readers{std::move(reader),WinMicPrivacyPanel::sameExecutableReader(),
+                                       nativeCapturePreview()}) {}
     // The same host entry point is used by the isolated fixture, with no
     // native endpoint/permission provider supplied to any synthetic action.
     explicit WinDevicePickerPanel(Readers readers) : reader_(std::move(readers.endpoints)) {
@@ -51,6 +57,10 @@ public:
             privacy_=std::make_unique<WinMicPrivacyPanel>(std::move(readers.systemPrivacy));
             addAndMakeVisible(*privacy_);
         }
+        if (readers.capturePreview.reader && readers.capturePreview.executor) {
+            capturePreview_=std::make_unique<WinCaptureInterfacePreview>(std::move(readers.capturePreview));
+            addAndMakeVisible(*capturePreview_);
+        }
         update();
     }
     ~WinDevicePickerPanel() override { worker_.request_stop(); }
@@ -58,6 +68,7 @@ public:
     // device lost/change receipt. Do not automatically refresh or play.
     void invalidateDeviceInventory() {
         if (privacy_) privacy_->invalidate();
+        if (capturePreview_) capturePreview_->invalidateInventory();
         model_.invalidate();
         worker_.request_stop();
         rebuild();
@@ -86,9 +97,19 @@ public:
         output_.setBounds(top);
         note_.setBounds(getLocalBounds().withTrimmedTop(34).removeFromTop(26));
         if (privacy_) privacy_->setBounds(getLocalBounds().withTrimmedTop(68).removeFromTop(105));
+        if (capturePreview_)
+            capturePreview_->setBounds(getLocalBounds().withTrimmedTop(privacy_?181:68).removeFromTop(86));
     }
 
 private:
+    static voxgleam::recording::windows_capture::RefreshPorts nativeCapturePreview() {
+#if defined(_WIN32) && defined(VOXGLEAM_ENABLE_WINDOWS_CAPTURE_INTERFACE_PREVIEW) && VOXGLEAM_ENABLE_WINDOWS_CAPTURE_INTERFACE_PREVIEW
+        using namespace voxgleam::recording::windows_capture;
+        return {std::make_shared<NativeRefreshReader>(),systemRefreshExecutor()};
+#else
+        return {};
+#endif
+    }
     static juce::String t(const char* s) { return juce::String::fromUTF8(s); }
     void refresh() {
         if (running_ || leaving_ || !reader_) return;
@@ -186,7 +207,9 @@ private:
         // so its own visibility notifications refresh its Check affordance.
         // While a departing inventory waits for acknowledgement this must
         // stay hidden even if the device page remains on screen.
-        if (privacy_) privacy_->setVisible(isShowing() && !leaving_);
+        const bool active=isShowing() && !leaving_;
+        if (privacy_) privacy_->setVisible(active);
+        if (capturePreview_) capturePreview_->ownerVisible(active);
     }
 
     Reader reader_;
@@ -196,6 +219,7 @@ private:
     juce::ComboBox input_,output_;
     juce::Label note_;
     std::unique_ptr<WinMicPrivacyPanel> privacy_;
+    std::unique_ptr<WinCaptureInterfacePreview> capturePreview_;
     bool running_{},leaving_{};
     std::jthread worker_;
 };

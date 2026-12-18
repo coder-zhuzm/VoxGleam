@@ -1,4 +1,4 @@
-#include "core/recording/windows_capture_bridge.hpp"
+#include "core/recording/windows_input_refresh.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
