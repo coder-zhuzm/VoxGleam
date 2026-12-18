@@ -86,7 +86,7 @@ private:
 };
 
 // Developer-only policy owner. There is intentionally no PermissionSource
-// or Workbench binding. Same-thread calls against an explicit current view.
+// or production recording binding. Same-thread calls against an explicit current view.
 // UI must replace generations (including monitor/policy and visibility) on
 // loss/device change/re-entry; after shutdown this ledger cannot re-arm.
 class Ledger final {

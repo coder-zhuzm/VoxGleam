@@ -87,19 +87,28 @@ public:
         auto* p=getPeer();void* window=p?p->getNativeHandle():nullptr;
         auto hold=owner_;
         if (hold->visible==visible && hold->catalog==catalog && hold->row==row && hold->peer==window) return;
-        hold->invalidate();hold->visible=visible;hold->catalog=catalog;hold->row=row;hold->peer=window;
-        render(false,false);
+        // Publish the replacement scope before invalidating. Unsubscribing a
+        // prior WinRT object may reenter this STA and change/destroy the page.
+        juce::Component::SafePointer<WinMicConsentCheck> safe(this);
+        hold->visible=visible;hold->catalog=catalog;hold->row=row;hold->peer=window;
+        hold->invalidate();
+        if (safe) safe->render(false,false);
     }
     void resized() override {
         auto r=getLocalBounds();request_.setBounds(r.removeFromTop(28).removeFromLeft(230));label_.setBounds(r);
     }
 private:
+    void invalidateAndRender(const std::shared_ptr<Owner>& hold) {
+        juce::Component::SafePointer<WinMicConsentCheck> safe(this);
+        hold->invalidate();
+        if (safe) safe->render(false,true);
+    }
     void arm() {
         auto hold=owner_;
         if (!hold->available() || hold->inCall || !ports_.identity) return;
         const auto identity=ports_.identity(hold->peer);
         auto ctx=Owner::make(identity,hold->epoch,hold->catalog,hold->row);
-        if (!ctx.complete()) {hold->invalidate(); render(false,true);return;}
+        if (!ctx.complete()) { invalidateAndRender(hold);return; }
         hold->ledger.enter(ctx);
         hold->bound=ctx;
         try { hold->gesture=hold->ledger.explicitPress(ctx,true); }
@@ -113,7 +122,7 @@ private:
         auto identity=ports_.identity;
         auto factory=ports_.port;
         if (Owner::make(identity(hold->peer),hold->epoch,hold->catalog,hold->row)!=ctx) {
-            hold->invalidate();render(false,true);return;
+            invalidateAndRender(hold);return;
         }
         // Native WinRT calls can pump STA messages, including closing our page.
         // Retain only the independent ledger while on the native call stack.

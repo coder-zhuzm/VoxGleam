@@ -9,11 +9,14 @@ namespace wa=voxgleam::rack::wasapi;
 namespace c=voxgleam::recording::windows_mic_consent;
 namespace {
 void need(bool v,const char* what){if (!v) throw std::runtime_error(what);}
-struct Counts { unsigned made{},started{},checked{},polls{}; bool done{},live{true}; };
+struct Counts { unsigned made{},started{},checked{},polls{}; bool done{},live{true}; std::function<void()> duringStart; };
 struct Fake final : c::Port {
     explicit Fake(std::shared_ptr<Counts> c):counts(std::move(c)){}
     c::Launch start(const c::StartWindow& w) noexcept override {
-        ++counts->started;return w.claim()?c::Launch::pending:c::Launch::notStarted;
+        ++counts->started;
+        if (!w.claim()) return c::Launch::notStarted;
+        if (counts->duringStart) counts->duringStart();
+        return c::Launch::pending;
     }
     std::optional<c::Terminal> poll() noexcept override {
         ++counts->polls;
@@ -45,12 +48,13 @@ void pointer(juce::Button& b,bool down) {
     juce::MouseEvent e(juce::Desktop::getInstance().getMainMouseSource(),point,
         juce::ModifierKeys(down?juce::ModifierKeys::leftButtonModifier:0),
         0,0,0,0,0,&b,&b,time,point,time,1,false);
-    if(down)b.mouseDown(e);else b.mouseUp(e);
+    auto& target=static_cast<juce::Component&>(b);
+    if(down)target.mouseDown(e);else target.mouseUp(e);
 }
 void run() {
     auto counts=std::make_shared<Counts>();unsigned identityQueries{};
     std::atomic_uint reads{};
-    desktop::WinDevicePickerPanel page(desktop::WinDevicePickerPanel::Readers{
+    auto pageOwner=std::make_unique<desktop::WinDevicePickerPanel>(desktop::WinDevicePickerPanel::Readers{
         [&](std::stop_token) {
             ++reads;
             constexpr wa::ContainerId container{1,2,3,{4}};
@@ -62,6 +66,7 @@ void run() {
           [&](void* h){++identityQueries;return desktop::ConsentIdentity{3,5,h?7u:0u};},
           [counts](void*) {++counts->made;return std::make_unique<Fake>(counts);}
         }});
+    auto& page=*pageOwner;
     page.setBounds(50,50,670,250);page.addToDesktop(juce::ComponentPeer::windowHasTitleBar);page.setVisible(true);
     auto& ask=get<juce::Button>(page,"winConsent.request");
     auto& status=get<juce::Label>(page,"winConsent.result");
@@ -92,7 +97,14 @@ void run() {
     page.leave();page.setVisible(false);counts->done=true;pump();page.entered();page.setVisible(true);
     need(!ask.isEnabled() && counts->checked==checked && !output.getSelectedId(),"late grant carried into new view");
     need(counts->made==2 && counts->started==2,"navigation automatically requested consent");
-    std::puts("PASS actual picker / foreground-check control (fake): no automatic or triggerClick request; stale press, explicit click, same-object check, revocation and late leave; no device or native permission API");
+    // The native start can pump the STA and synchronously close the window.
+    // The ledger stays alive only through that stack, with no result delivered.
+    select();counts->done=false;
+    counts->duringStart=[&pageOwner]{pageOwner.reset();};
+    const auto beforeShutdown=counts->checked;
+    pointer(ask,true);pointer(ask,false);pump();
+    need(!pageOwner && counts->started==3 && counts->checked==beforeShutdown,"reentrant shutdown accepted or replayed");
+    std::puts("PASS actual picker / foreground-check control (fake): no automatic or triggerClick request; stale press, explicit click, same-object check, revocation, late leave and reentrant shutdown; no device or native permission API");
 }
 }
 int main() try {
