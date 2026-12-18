@@ -170,6 +170,27 @@ struct ProjectOpenFixture {
                  <<20*std::log10(minDiff)<<" dBFS\n";
         return waves;
     }
+    static constexpr std::size_t block=512,fade=384;
+    static std::size_t probeStart(const std::array<Samples,4>& waves,std::initializer_list<unsigned> order) {
+        // Materially different files can contain matching silence. Choose a
+        // steady part of each played block that distinguishes the selected
+        // lane from *every* other lane, so the assertion cannot pass on silence.
+        for (std::size_t first=48000+17;first+order.size()*block<waves[0].size();first+=block) {
+            auto frame=first;
+            bool distinct=true;
+            for (const auto lane:order) {
+                for (std::size_t other=0;other<waves.size();++other) {
+                    if (waves[other].empty() || other==lane) continue;
+                    const auto offset=frame+fade-1;
+                    if (std::equal(waves[lane].begin()+offset,waves[lane].begin()+frame+block,
+                                   waves[other].begin()+offset)) distinct=false;
+                }
+                frame+=block;
+            }
+            if (distinct) return first;
+        }
+        throw std::runtime_error("no distinguishing playback window in the generated phrase");
+    }
     static void generate(Workbench& w) {
         const auto prevSession=w.session;
         const auto prevGeneration=w.generation;
@@ -203,12 +224,11 @@ struct ProjectOpenFixture {
             check(!out.opened(),"selecting an output alone opened audio");
             click(w.play,[&] { return out.player.isPlaying(); },"explicit Play did not reach the in-memory endpoint");
         };
-        const std::size_t seek=2*48000+17;
+        const auto seek=probeStart(waves,{2,1,3,0,3});
         w.wave.seek(w.start+seek);
         check(w.pendingSeek==seek && !out.opened(),"offline seek did not preserve the selected audition frame");
         choose(2); // C before output creation exercises the initial clip index.
         start();
-        constexpr std::size_t block=512,fade=384;
         std::array<float,block> left{},right{};
         float* pcm[]{left.data(),right.data()};
         auto expectBlock=[&](const auto& lanes,std::size_t first,std::size_t from,std::size_t lane,bool crossing) {
@@ -251,9 +271,11 @@ struct ProjectOpenFixture {
         const auto fresh=verifyGenerated(w,false);
         check(w.session!=oldSession && w.selected==0 && !out.opened() && !w.revealed,
               "regeneration reused the prior session, selection, or output");
+        const auto nextSeek=probeStart(fresh,{1});
+        w.wave.seek(w.start+nextSeek);
         choose(1);
         start();
-        expectBlock(fresh,0,0,1,true);
+        expectBlock(fresh,nextSeek,0,1,true);
         check(api::inspectWav(nativePath(w.dry)).revision==rawRevision,"source WAV was changed");
         w.stop.onClick();
         std::puts("PASS generated Workbench WAVs and cache A-D; mounted buttons matched exact PCM at the same playhead; pause, regeneration, no device");
