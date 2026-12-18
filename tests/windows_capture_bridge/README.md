@@ -51,3 +51,13 @@ generic host's legacy picker contract needs separate future UI controls
 for identity, optional format, explicit channel and Record. Windows API
 format metadata and app privacy diagnostics still cannot supply the
 independently trusted same-attempt permission/revocation lease.
+
+## Reviewed JUCE host fixture
+
+`apps/desktop/windows_reviewed_capture_host.hpp` provides an opt-in injectable host, not a desktop mount or SDK permission provider. It requires a real Bridge in retained-review mode, the dedicated asynchronous refresh ports, an explicit local directory chooser, and the existing exclusive Workbench lease. The application must keep the owner alive while `mayRelease()` is false. Missing or stale evidence does not bypass Bridge guards. The recorded fixture uses a synthetic exact client, consent, input and lease with an actual JUCE window and the actual Bridge/RAW writer. It makes no OS privacy/device claim.
+
+```powershell
+cmake -S tests/windows_capture_bridge/reviewed_host_fixture -B build-host -DVOXGLEAM_JUCE_SOURCE_DIR=c:/path/to/pinned-JUCE
+cmake --build build-host --config Release
+ctest --test-dir build-host -C Release --output-on-failure
+```
