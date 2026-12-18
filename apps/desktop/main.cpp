@@ -30,6 +30,7 @@
 #endif
 #include "project.hpp"
 #include "suggestion_panel.hpp"
+#include "recovery_handoff_panel.hpp"
 #include "trial_feature_panel.hpp"
 #include "core/use_case/suggestion_draft.hpp"
 #include "core/use_case/export_choice.hpp"
@@ -759,26 +760,15 @@ public:
         addAndMakeVisible(suggestionButton);
         addAndMakeVisible(recoveryGuide);
         recoveryGuide.setComponentID("analysis.takeRecovery");
-        recoveryGuide.setTooltip(tr("查看中断录音的离线恢复步骤；不扫描文件。"));
+        recoveryGuide.setTooltip(tr("准备中断录音的原目录和副本位置；不扫描或写入文件。"));
         recoveryGuide.onClick=[this] {
             if (!offlineQuitScope() || interactionsLocked()) return;
             recoveryGuideOpen=!recoveryGuideOpen;
             update();
-            if (recoveryGuideOpen) recoveryText.grabKeyboardFocus();
+            if (recoveryGuideOpen) recoveryPanel.focusFirst();
         };
-        addChildComponent(recoveryText);
-        recoveryText.setComponentID("analysis.takeRecovery.instructions");
-        recoveryText.setName(tr("中断录音恢复步骤"));
-        recoveryText.setMultiLine(true);
-        recoveryText.setReadOnly(true);
-        recoveryText.setScrollbarsShown(true);
-        recoveryText.setText(tr("尚未校验录音\n\n仅适用于有正式检查点的中断分轨录音，不适用于普通 WAV。请先确认原录音和写盘均已停止。\n\n在同版本 VoxGleam 源码根目录打开终端，运行以下命令（需要 Python 3）：\n\n")
-#if JUCE_WINDOWS
-            + "py -3 -B scripts/recording/recover_take.py guided"
-#else
-            + "python3 -B scripts/recording/recover_take.py guided"
-#endif
-            + tr("\n\n按终端提示输入原中断目录和新的 -recovered 目标目录。核对时长与音轨；只有输入 EXPORT 才另存部分副本。回车取消。原录音不会被覆盖。"),false);
+        addChildComponent(recoveryPanel);
+        recoveryPanel.setComponentID("analysis.takeRecovery.panel");
         addAndMakeVisible(demoButton);
         demoButton.setName(demoButton.getButtonText());
         demoButton.onClick=[this] { pickDemo(); };
@@ -1017,7 +1007,7 @@ public:
         recoveryGuide.setBounds(guides.reduced(1,0));
         right.removeFromBottom(4);
         diag.setBounds(right);
-        recoveryText.setBounds(right);
+        recoveryPanel.setBounds(right);
         auto center = r.reduced(7, 9);
         auto rangeRow=center.removeFromBottom(25);
         undoRange.setBounds(rangeRow.removeFromRight(84).reduced(2,1));
@@ -1713,7 +1703,7 @@ private:
                refresh{tr("刷新输出设备")}, play{tr("播放")}, stop{tr("归零")}, loop{tr("循环")},
                reveal{tr("选择并揭晓")}, noVote{tr("无偏好")}, tab{tr("分析")};
     TextButton recoveryGuide{tr("中断恢复")};
-    TextEditor recoveryText;
+    desktop::RecoveryHandoffPanel recoveryPanel;
     bool recoveryGuideOpen{};
     TextButton undoRange{tr("撤销选区")};
     TextButton openProject{tr("打开工程")}, saveProject{tr("保存工程")}, rackTab{tr("机架")};
@@ -1896,7 +1886,8 @@ void Workbench::update() {
     if (!canShowGuide) recoveryGuideOpen=false;
     recoveryGuide.setEnabled(canShowGuide);
     recoveryGuide.setButtonText(recoveryGuideOpen ? tr("返回诊断") : tr("中断恢复"));
-    recoveryText.setVisible(recoveryGuideOpen);
+    recoveryPanel.setHandoffActive(recoveryGuideOpen);
+    recoveryPanel.setVisible(recoveryGuideOpen);
     diag.setVisible(!rackVisible && !recoveryGuideOpen);
     demoButton.setVisible(demoEmpty());
     demoButton.setEnabled(!locked && demoEmpty());
