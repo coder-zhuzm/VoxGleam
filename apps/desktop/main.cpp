@@ -881,7 +881,15 @@ public:
             update();
         };
 #else
+#if JUCE_WINDOWS
+        devices.onChange = [this] {
+            // Selection can notify after an explicit Play already opened this row.
+            if (output.opened() && winOpenedItem!=devices.getSelectedId()) stopOutput();
+            update(); // choosing a row alone never opens an endpoint
+        };
+#else
         devices.onChange = [this] { stopOutput(); update(); };
+#endif
         play.onClick = [this] { playPause(); };
         stop.onClick = [this] { output.player.setPlaying(false); output.player.seek(0); pendingSeek = 0; };
 #endif
@@ -1458,6 +1466,14 @@ private:
             // A menu change can precede its asynchronous JUCE onChange.
             releaseMacOutput(); update(); return;
         }
+#elif JUCE_WINDOWS
+        if (output.opened() && winOpenedItem!=devices.getSelectedId()) {
+            // A still-pending ComboBox callback must not send Play to the old speaker.
+            stopOutput();
+            if (devices.getSelectedId()<=0) { update(); return; }
+            // WASAPI close is synchronous. Honor this Play on the explicit new
+            // row; open() revalidates its scan before starting any stream.
+        }
 #endif
         if (devices.getSelectedId() <= 0) {
             enumerate();
@@ -1478,6 +1494,9 @@ private:
                 devices.setSelectedId(0, dontSendNotification);
                 statusText(error); return;
             }
+#if JUCE_WINDOWS
+            winOpenedItem=devices.getSelectedId(); // valid only while this exact open is held
+#endif
 #endif
             output.player.select(selected);
             output.player.setLooping(loop.getToggleState());
@@ -1712,6 +1731,7 @@ private:
     bool macReleaseBlocked{};
     int openedItem{};
 #elif JUCE_WINDOWS
+    int winOpenedItem{};
     TextButton copyListen{tr("复制试听目录路径")}, disconnectListen{tr("断开试听输出")};
 #else
     Label playbackMode;
