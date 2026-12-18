@@ -67,7 +67,9 @@ void verify() {
     constexpr const char* copySource = "recovery.copyStage";
     constexpr const char* copyTarget = "recovery.copyOutput";
     check(!enabled(parentPick) && !enabled(copySource) && !enabled(copyTarget), "empty state offers paths");
-    check(control<juce::TextEditor>(*panel,"recovery.instructions").getHeight() >= 90, "minimum column clips instructions");
+    auto& instructions = control<juce::TextEditor>(*panel,"analysis.takeRecovery.instructions");
+    check(instructions.getHeight() >= 90 && instructions.isReadOnly() && instructions.getText().contains("EXPORT"),
+          "minimum column clips or loses read-only instructions");
     click(*panel,"recovery.copyCommand");
 #if JUCE_WINDOWS
     check(clips[0] == "py -3 -B scripts/recording/recover_take.py guided", "unexpected Windows command");
