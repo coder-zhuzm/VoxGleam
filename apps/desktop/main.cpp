@@ -1463,8 +1463,19 @@ private:
 #if VG_MAC_ANALYSIS
         if (!isolatedAnalysisOwner() || macReleaseBlocked) return;
         if (output.opened() && openedItem!=devices.getSelectedId()) {
-            // A menu change can precede its asynchronous JUCE onChange.
-            releaseMacOutput(); update(); return;
+            // A menu change can precede its asynchronous JUCE onChange. Only
+            // this explicit click may start the new row, after confirmed release.
+            const auto requested=devices.getSelectedId();
+            const bool invalidated=output.deviceListStale() || output.failed();
+            if (!releaseMacOutput()) return;
+            if (invalidated || output.deviceListStale()) {
+                devices.clear(dontSendNotification);
+                statusText(tr("试听输出已变化。请重新选择。"));
+                update(); return;
+            }
+            if (requested<=0 || devices.getSelectedId()!=requested || !clipsReady ||
+                interactionsLocked() || !isolatedAnalysisOwner()) { update(); return; }
+            // open() below validates that this exact ID still matches the live endpoint.
         }
 #elif JUCE_WINDOWS
         if (output.opened() && winOpenedItem!=devices.getSelectedId()) {

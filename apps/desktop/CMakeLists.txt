@@ -428,3 +428,22 @@ if(VOXGLEAM_BUILD_WIN_OUTPUT_SELECTION_FIXTURE)
     endforeach()
   endif()
 endif()
+
+option(VOXGLEAM_BUILD_MAC_SELECTION_FIXTURE "Build Mac audition selection-order regression (no devices)" OFF)
+if(VOXGLEAM_BUILD_MAC_SELECTION_FIXTURE)
+  if(NOT APPLE OR NOT BUILD_TESTING)
+    message(FATAL_ERROR "Mac selection fixture requires macOS, BUILD_TESTING and a usable GUI session.")
+  endif()
+  add_executable(vg_mac_selection
+    "${PROJECT_SOURCE_DIR}/tests/desktop/mac_analysis_host_fixture.cpp"
+    "${PROJECT_SOURCE_DIR}/core/rack/endpoint_inventory_macos.cpp")
+  target_compile_features(vg_mac_selection PRIVATE cxx_std_20)
+  target_include_directories(vg_mac_selection PRIVATE
+    "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+  target_compile_definitions(vg_mac_selection PRIVATE
+    JUCE_MODAL_LOOPS_PERMITTED=1 VOXGLEAM_DESKTOP_SMOKE=0 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+    JUCE_JACK=0 JUCE_DIRECTSOUND=0 JUCE_ASIO=0 JUCE_USE_MP3AUDIOFORMAT=0 JUCE_USE_OGGVORBIS=0 JUCE_USE_FLAC=0)
+  target_link_libraries(vg_mac_selection PRIVATE juce::juce_gui_basics juce::juce_audio_formats
+    ${VOX_DESKTOP_CORE_AUDIO} ${VOX_DESKTOP_CORE_FOUNDATION} ${CMAKE_DL_LIBS})
+  add_test(NAME vg_mac_selection_window COMMAND vg_mac_selection)
+endif()

@@ -27,7 +27,7 @@ struct MacAnalysisOutput {
     String open(int id,std::shared_ptr<const ClipSet> clips) {
         ++opens;
         last=id;
-        if (reject || id!=itemId(1) || !clips) return "reject";
+        if (active || stale || reject || (id!=itemId(0) && id!=itemId(1)) || !clips) return "reject";
         std::array<voxgleam::playback::Clip,4> lanes{};
         if (clips->count < 1 || clips->count > 4) return "malformed fixture";
         for (int lane=0; lane<clips->count; ++lane)
@@ -42,7 +42,62 @@ struct MacAnalysisOutput {
 
 namespace desktop {
 struct ProjectOpenFixture {
+    static void pendingSwitch() {
+        const auto check=[](bool ok,const char* message) { if (!ok) throw std::runtime_error(message); };
+        Workbench work;
+        auto clips=std::make_shared<ClipSet>();
+        clips->rate=48000; clips->count=1; clips->length=2048;
+        clips->lanes[0].setSize(1,clips->length);
+        juce::FloatVectorOperations::fill(clips->lanes[0].getWritePointer(0),0.125f,clips->length);
+        work.clipsReady=clips; work.enumerate(); work.update();
+        auto& out=work.output;
+        const int a=out.itemId(0), b=out.itemId(1);
+        int notices=0;
+        auto original=work.devices.onChange;
+        work.devices.onChange=[&] { ++notices; original(); };
+        auto drain=[&](int before) {
+            for(int i=0;i<100 && notices==before;++i)
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
+            check(notices>before,"asynchronous selection never delivered");
+        };
+        work.devices.setSelectedId(a,sendNotificationSync); work.play.onClick();
+        check(out.opened() && out.last==a && out.player.isPlaying(),"first item was not playing");
+        float block[64]{}; float* outChannels[]{block};
+        out.player.render(outChannels,1,64); work.play.onClick();
+        const auto frame=out.player.position();
+        check(frame==64 && !out.player.isPlaying(),"paused position not set");
+        int before=notices;
+        work.devices.setSelectedId(b,sendNotificationAsync);
+        check(notices==before && out.opens==1,"selection changed route before explicit Play");
+        work.play.onClick();
+        check(out.opens==2 && out.opened() && out.last==b && out.player.isPlaying(),
+              "first explicit Play did not start newly selected Mac output");
+        out.player.render(outChannels,1,1); // seek is acknowledged by the output callback
+        check(out.player.position()==frame+1 && block[0]==0.125f,"route change restarted the audition from frame zero");
+        drain(before);
+        check(out.opened() && out.opens==2 && out.last==b && out.player.isPlaying(),
+              "late selection notification tore down the right route");
+        // Holding an unconfirmed close is not authorisation to open another unit.
+        out.failClose=true; before=notices;
+        work.devices.setSelectedId(a,sendNotificationAsync); work.play.onClick();
+        check(work.macReleaseBlocked && out.opened() && !out.player.isPlaying() && out.opens==2,
+              "replacement opened after unconfirmed close");
+        drain(before);
+        check(work.macReleaseBlocked && out.opens==2,"notification retried unconfirmed close");
+        out.failClose=false; work.disconnectListen.onClick();
+        check(!out.opened() && !work.macReleaseBlocked && out.opens==2,"disconnect reopened a route");
+        work.enumerate();
+        work.devices.setSelectedId(out.itemId(0),sendNotificationSync); work.play.onClick();
+        before=notices;
+        work.devices.setSelectedId(out.itemId(1),sendNotificationAsync); out.stale=true;
+        work.play.onClick();
+        check(!out.opened() && out.opens==3 && !work.devices.getSelectedId(),"lost endpoint silently rebound");
+        drain(before);
+        work.devices.onChange=std::move(original);
+        std::puts("PASS newly selected Mac output starts on first explicit Play at paused frame; stale and unconfirmed close never hand off");
+    }
     static void run() {
+        pendingSwitch();
         Workbench work;
         work.setSize(880,490);
         const auto check=[](bool ok,const char* message) { if (!ok) throw std::runtime_error(message); };
