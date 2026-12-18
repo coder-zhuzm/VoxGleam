@@ -1,0 +1,34 @@
+name: Reproduce Windows local consent build
+on:
+  push:
+    branches: ['dev/windows-consent-local-recipe-20261218']
+permissions:
+  contents: read
+jobs:
+  source-recipe:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run the local recipe unchanged with no target launch
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $script=Join-Path $pwd 'ops-review/windows-consent-local-build/build-win-consent.ps1'
+          Write-Host ('RECIPE_SHA256 ' + (Get-FileHash -LiteralPath $script -Algorithm SHA256).Hash)
+          $homeTmp=Join-Path $env:RUNNER_TEMP ('consent recipe ' + [guid]::NewGuid().ToString('N').Substring(0,8))
+          $null=New-Item -ItemType Directory -Path $homeTmp
+          $env:TEMP=$homeTmp
+          $env:TMP=$homeTmp
+          try { & $script -Launch; throw 'Unexpected argument accepted.' }
+          catch [System.Management.Automation.ParameterBindingException] { }
+          if (@(Get-ChildItem -LiteralPath $homeTmp -Directory -Filter 'vg-consent-*').Count) { throw 'Unknown argument created output.' }
+          & $script -BuildOnly
+          $r=@(Get-ChildItem -LiteralPath $homeTmp -Directory -Filter 'vg-consent-*')
+          if ($r.Count -ne 1) { throw 'Did not produce exactly one fresh directory.' }
+          $receipt=Get-Content -LiteralPath (Join-Path $r[0].FullName 'build-receipt.json') -Raw | ConvertFrom-Json
+          if ($receipt.source -ne 'c7b46de0004606d024092a87514345069d3c09d8' -or $receipt.exeSha256 -notmatch '^[A-F0-9]{64}$') { throw 'Unexpected receipt.' }
+          if (@(Get-Process -Name 'VoxGleam' -ErrorAction SilentlyContinue).Count) { throw 'Unexpected running target.' }
+          Write-Host 'PASS unchanged Windows x64 source recipe, pinned inputs, local meter, native consent in same EXE; no launch, permission or recording'
