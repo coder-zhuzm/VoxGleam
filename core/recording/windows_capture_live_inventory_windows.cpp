@@ -7,6 +7,7 @@
 #include <objbase.h>
 #include <array>
 #include <stdexcept>
+#include <string_view>
 #include <winrt/Windows.Devices.Enumeration.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Media.Devices.h>
@@ -20,6 +21,16 @@ const Owner& currentOwner() {
     static thread_local const auto identity=std::make_shared<const bool>(true);
     return identity;
 }
+// Redact a provider accidentally putting the native ID into the friendly
+// name before truncating it. The underlying native selection stays exact.
+constexpr std::wstring_view displayCandidate(std::wstring_view name,std::wstring_view exact) noexcept {
+    return !exact.empty() && name.find(exact)==std::wstring_view::npos ? name.substr(0,96) : std::wstring_view{};
+}
+static_assert(displayCandidate(L"Built-in microphone",L"opaque-interface")==L"Built-in microphone");
+static_assert(displayCandidate(L"Microphone "
+    L"01234567890123456789012345678901234567890123456789"
+    L"01234567890123456789012345678901234567890123456789"
+    L"opaque-interface",L"opaque-interface").empty());
 }
 struct NativeWatch::Impl {
     dev::DeviceWatcher watcher{nullptr};
@@ -42,7 +53,9 @@ struct NativeWatch::Impl {
                 const auto id=item.Id();
                 if(id.empty() || id.size()>sel::maxIdUnits) {live->revoke(); return;}
                 const auto name=item.Name();
-                live->added({std::wstring(id.c_str(),id.size()),std::wstring(name.c_str(),std::min<std::size_t>(name.size(),96)),
+                const std::wstring_view exact(id.c_str(),id.size());
+                const auto wanted=displayCandidate({name.c_str(),name.size()},exact);
+                live->added({std::wstring(exact),std::wstring(wanted),
                              item.IsEnabled(),true});
             } catch(...) {live->revoke();}
         });
@@ -79,11 +92,11 @@ struct NativeWatch::Impl {
         scope->revoke(); // stale before WinRT stop/removal may dispatch anything
         if(!watcher) return;
         stopIfActive();
-        if(hooks[0].value) watcher.Added(hooks[0]);
-        if(hooks[1].value) watcher.Updated(hooks[1]);
-        if(hooks[2].value) watcher.Removed(hooks[2]);
-        if(hooks[3].value) watcher.EnumerationCompleted(hooks[3]);
-        if(hooks[4].value) watcher.Stopped(hooks[4]);
+        try {if(hooks[0].value) watcher.Added(hooks[0]);} catch(...) {}
+        try {if(hooks[1].value) watcher.Updated(hooks[1]);} catch(...) {}
+        try {if(hooks[2].value) watcher.Removed(hooks[2]);} catch(...) {}
+        try {if(hooks[3].value) watcher.EnumerationCompleted(hooks[3]);} catch(...) {}
+        try {if(hooks[4].value) watcher.Stopped(hooks[4]);} catch(...) {}
     }
 };
 
