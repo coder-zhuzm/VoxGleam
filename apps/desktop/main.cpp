@@ -1482,6 +1482,20 @@ private:
             // open() below validates that this exact ID still matches the live endpoint.
         }
 #elif JUCE_WINDOWS
+        // A device callback can invalidate the route before our next UI timer.
+        // Match the timer's refusal now, without trying another endpoint.
+        const auto staleList=output.deviceListStale() && devices.getNumItems()>0;
+        if (staleList || (output.opened() && output.failed())) {
+            stopOutput();
+            winOpenedItem=0;
+            if (staleList) devices.clear(dontSendNotification);
+            else devices.setSelectedId(0,dontSendNotification);
+            play.setButtonText(tr("播放"));
+            statusText(staleList ? tr("输出列表已变化。请刷新并手动选择。")
+                                 : tr("输出已断开。请刷新并手动选择设备。"));
+            update();
+            return;
+        }
         if (output.opened() && winOpenedItem!=devices.getSelectedId()) {
             // A still-pending ComboBox callback must not send Play to the old speaker.
             stopOutput();
