@@ -1,0 +1,53 @@
+name: Build a Windows x64 portable test artifact
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact 40-character VoxGleam Git commit SHA
+        required: true
+        type: string
+      confirmed_upload:
+        description: After successful validation, retain the unsigned test artifact for three days
+        required: true
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      source_sha:
+        required: true
+        type: string
+      confirmed_upload:
+        required: true
+        type: boolean
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Build once, test, and verify the exact extracted ZIP
+        shell: pwsh
+        env:
+          VG_SOURCE_SHA: ${{ inputs.source_sha }}
+          VG_EXPECTED_RECIPE: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:VG_SOURCE_SHA -cnotmatch '^[0-9a-f]{40}$') { throw 'Provide a complete, lowercase Git SHA.' }
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:VG_EXPECTED_RECIPE) { throw 'Recipe checkout pin mismatch.' }
+          & ./scripts/windows-portable-test.ps1 -SourceSha $env:VG_SOURCE_SHA -Scratch (Join-Path $env:RUNNER_TEMP 'vg-windows-portable')
+      - name: Upload the unsigned portable test artifact only
+        if: ${{ success() && inputs.confirmed_upload == true }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: VoxGleam-Windows-x64-portable-test-${{ inputs.source_sha }}
+          path: ${{ runner.temp }}/vg-windows-portable/download/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0

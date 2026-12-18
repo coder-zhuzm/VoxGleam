@@ -5,6 +5,7 @@ param(
   [Parameter(Mandatory=$true)][string]$Ebur128,
   [Parameter(Mandatory=$true)][string]$Scratch,
   [switch]$Launch,
+  [switch]$StaticRuntime,
   [switch]$ProjectSmoke,
   [switch]$RackProbe,
   [switch]$Vst3ScanWorker,
@@ -36,6 +37,13 @@ $Build = Join-Path $Scratch 'build'
 $MeterBuild = Join-Path $Scratch 'meter-build'
 $MeterInstall = Join-Path $Scratch 'meter-install'
 $Generator = @('-G', 'Visual Studio 17 2022', '-A', 'x64')
+if ($StaticRuntime) {
+  # Used for both the desktop build and its adjacent libebur128.dll.
+  $Generator += @('-DCMAKE_POLICY_VERSION_MINIMUM=3.5', '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW',
+    '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded',
+    '-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /Brepro /OPT:REF /OPT:ICF',
+    '-DCMAKE_SHARED_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /Brepro /OPT:REF /OPT:ICF')
+}
 if ($DeviceCandidateSuite -and !$WasapiSilentLink) {
   throw 'DeviceCandidateSuite requires the compile-only WASAPI target group.'
 }
