@@ -17,6 +17,8 @@
 #include <utility>
 #include <vector>
 
+namespace voxgleam::recording::windows_raw_stage::detail { class IntegratedDirectoryStage; }
+
 namespace voxgleam::recording::windows_destination_identity {
 
 // A read-only handle chain on local NTFS: one existing non-reparse
@@ -235,6 +237,7 @@ public:
     StagingLease& operator=(const StagingLease&)=delete;
 private:
     friend class Directory;
+    friend class ::voxgleam::recording::windows_raw_stage::detail::IntegratedDirectoryStage;
     StagingLease(detail::Handle h,std::shared_ptr<const detail::StagingScope> scope) noexcept
         :handle_(std::move(h)),scope_(std::move(scope)) {}
     detail::Handle handle_; // deliberately no raw handle, duplication or file-creation surface

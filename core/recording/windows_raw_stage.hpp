@@ -23,6 +23,8 @@ enum class Publish { saved, exists, failed };
 
 namespace detail {
 struct FixtureCommitAccess;
+struct FixtureRawHandleAccess;
+class IntegratedDirectoryStage;
 class Handle final {
 public:
     explicit Handle(HANDLE h=nullptr) noexcept : h_(h) {}
@@ -106,55 +108,12 @@ static_assert(offsetof(NativeRename,name)==offsetof(FILE_RENAME_INFO,FileName));
 // duplicate then pins that directory, and all mutations use held handles.
 // Single serialized writer thread; there is no hardware or desktop caller.
 class StagedFile final {
-    StagedFile(detail::Handle directory,detail::Handle file) noexcept
-        : directory_(std::move(directory)),file_(std::move(file)) {}
+    StagedFile(HANDLE bound,detail::Handle owner,detail::Handle file) noexcept
+        : directoryOwner_(std::move(owner)),directory_(bound),file_(std::move(file)) {}
 public:
     ~StagedFile() { (void)abandon(); }
     StagedFile(const StagedFile&)=delete;
     StagedFile& operator=(const StagedFile&)=delete;
-
-    [[nodiscard]] static std::unique_ptr<StagedFile> open(HANDLE borrowed,
-                                                        OptIn enabled=OptIn::disabled) noexcept {
-        if(enabled!=OptIn::isolatedFixedNtfs || !borrowed || borrowed==INVALID_HANDLE_VALUE) return {};
-        HANDLE same{};
-        if(!DuplicateHandle(GetCurrentProcess(),borrowed,GetCurrentProcess(),&same,
-                            0,FALSE,DUPLICATE_SAME_ACCESS)) return {};
-        detail::Handle directory(same);
-        if(!detail::fixedNtfs(directory.get())) return {};
-        const auto create=detail::ntFunction<detail::NtCreate>("NtCreateFile");
-        if(!create || !detail::ntFunction<detail::NtSet>("NtSetInformationFile")) return {};
-        std::array<unsigned char,16> nonce{};
-        if(BCryptGenRandom(nullptr,nonce.data(),static_cast<ULONG>(nonce.size()),BCRYPT_USE_SYSTEM_PREFERRED_RNG)!=0)
-            return {};
-        constexpr std::wstring_view prefix=L".voxgleam-raw-";
-        constexpr auto length=prefix.size()+2*nonce.size();
-        constexpr std::wstring_view hex=L"0123456789abcdef";
-        std::array<wchar_t,length+1> name{};
-        std::memcpy(name.data(),prefix.data(),prefix.size()*sizeof(wchar_t));
-        for(std::size_t i=0;i<nonce.size();++i) {
-            name[prefix.size()+2*i]=hex[nonce[i]>>4];
-            name[prefix.size()+2*i+1]=hex[nonce[i]&15];
-        }
-        UNICODE_STRING leaf{static_cast<USHORT>(length*sizeof(wchar_t)),
-                            static_cast<USHORT>(name.size()*sizeof(wchar_t)),name.data()};
-        constexpr ULONG caseInsensitive=0x40u, dontReparse=0x1000u; // OBJECT_ATTRIBUTES
-        OBJECT_ATTRIBUTES attributes{sizeof(OBJECT_ATTRIBUTES),directory.get(),&leaf,
-                                     caseInsensitive|dontReparse,nullptr,nullptr};
-        constexpr ULONG newOnly=2u; // NtCreateFile: FILE_CREATE, not open or overwrite
-        constexpr ULONG syncNonAlert=0x20u, nonDirectory=0x40u, openReparsePoint=0x00200000u;
-        IO_STATUS_BLOCK io{};
-        HANDLE result{};
-        const auto status=create(&result,GENERIC_WRITE|FILE_READ_ATTRIBUTES|DELETE|SYNCHRONIZE,
-             &attributes,&io,nullptr,FILE_ATTRIBUTE_NORMAL,0,newOnly,
-             syncNonAlert|nonDirectory|openReparsePoint,nullptr,0);
-        detail::Handle file(result);
-        if(status!=0 || !file) return {}; // refuse unfamiliar status, release any returned handle
-        constexpr ULONG_PTR created=2u; // IO_STATUS_BLOCK: FILE_CREATED
-        if(io.Information!=created) return {}; // no write; unfamiliar disposition is not ownership
-        auto* owner=new(std::nothrow) StagedFile(std::move(directory),std::move(file));
-        if(!owner && file) (void)detail::deleteOnClose(file.get());
-        return std::unique_ptr<StagedFile>(owner);
-    }
 
     // Bounded synchronous writes; short/failed writes permanently veto rename.
     [[nodiscard]] bool append(std::span<const char> bytes) noexcept {
@@ -192,10 +151,61 @@ public:
 
 private:
     friend struct detail::FixtureCommitAccess;
+    friend struct detail::FixtureRawHandleAccess;
+    [[nodiscard]] static std::unique_ptr<StagedFile> openTemporaryInjected(HANDLE borrowed,
+                                                        OptIn enabled=OptIn::disabled) noexcept {
+        if(enabled!=OptIn::isolatedFixedNtfs || !borrowed || borrowed==INVALID_HANDLE_VALUE) return {};
+        HANDLE same{};
+        if(!DuplicateHandle(GetCurrentProcess(),borrowed,GetCurrentProcess(),&same,
+                            0,FALSE,DUPLICATE_SAME_ACCESS)) return {};
+        return openAdmitted(same,detail::Handle(same));
+    }
+
+    friend class detail::IntegratedDirectoryStage;
+    // Standalone fixture owns a duplicate; the reviewed fixture keeps
+    // its opaque typed lease alive and uses ONLY that handle as an alias.
+    [[nodiscard]] static std::unique_ptr<StagedFile> openAdmitted(HANDLE bound,
+                                                          detail::Handle owner=detail::Handle{}) noexcept {
+        if(!detail::fixedNtfs(bound)) return {};
+        const auto create=detail::ntFunction<detail::NtCreate>("NtCreateFile");
+        if(!create || !detail::ntFunction<detail::NtSet>("NtSetInformationFile")) return {};
+        std::array<unsigned char,16> nonce{};
+        if(BCryptGenRandom(nullptr,nonce.data(),static_cast<ULONG>(nonce.size()),BCRYPT_USE_SYSTEM_PREFERRED_RNG)!=0)
+            return {};
+        constexpr std::wstring_view prefix=L".voxgleam-raw-";
+        constexpr auto length=prefix.size()+2*nonce.size();
+        constexpr std::wstring_view hex=L"0123456789abcdef";
+        std::array<wchar_t,length+1> name{};
+        std::memcpy(name.data(),prefix.data(),prefix.size()*sizeof(wchar_t));
+        for(std::size_t i=0;i<nonce.size();++i) {
+            name[prefix.size()+2*i]=hex[nonce[i]>>4];
+            name[prefix.size()+2*i+1]=hex[nonce[i]&15];
+        }
+        UNICODE_STRING leaf{static_cast<USHORT>(length*sizeof(wchar_t)),
+                            static_cast<USHORT>(name.size()*sizeof(wchar_t)),name.data()};
+        constexpr ULONG caseInsensitive=0x40u, dontReparse=0x1000u; // OBJECT_ATTRIBUTES
+        OBJECT_ATTRIBUTES attributes{sizeof(OBJECT_ATTRIBUTES),bound,&leaf,
+                                     caseInsensitive|dontReparse,nullptr,nullptr};
+        constexpr ULONG newOnly=2u; // NtCreateFile: FILE_CREATE, not open or overwrite
+        constexpr ULONG syncNonAlert=0x20u, nonDirectory=0x40u, openReparsePoint=0x00200000u;
+        IO_STATUS_BLOCK io{};
+        HANDLE result{};
+        const auto status=create(&result,GENERIC_WRITE|FILE_READ_ATTRIBUTES|DELETE|SYNCHRONIZE,
+             &attributes,&io,nullptr,FILE_ATTRIBUTE_NORMAL,0,newOnly,
+             syncNonAlert|nonDirectory|openReparsePoint,nullptr,0);
+        detail::Handle file(result);
+        if(status!=0 || !file) return {}; // refuse unfamiliar status, release any returned handle
+        constexpr ULONG_PTR created=2u; // IO_STATUS_BLOCK: FILE_CREATED
+        if(io.Information!=created) return {}; // no write; unfamiliar disposition is not ownership
+        auto* resultOwner=new(std::nothrow) StagedFile(bound,std::move(owner),std::move(file));
+        if(!resultOwner && file) (void)detail::deleteOnClose(file.get());
+        return std::unique_ptr<StagedFile>(resultOwner);
+    }
+
     template<class Admission>
     [[nodiscard]] Publish publishAdmitted(Admission&& admit) noexcept {
         static_assert(noexcept(static_cast<bool>(admit())));
-        if(!ready() || !total_ || !detail::plainDirectory(directory_.get()) ||
+        if(!ready() || !total_ || !detail::plainDirectory(directory_) ||
            !FlushFileBuffers(file_.get())) { (void)fail(); return Publish::failed; }
         constexpr wchar_t name[]=L"raw.wav";
         constexpr auto offset=offsetof(detail::NativeRename,name);
@@ -204,7 +214,7 @@ private:
         alignas(detail::NativeRename) std::byte buffer[size]{};
         auto* info=::new(static_cast<void*>(buffer)) detail::NativeRename{};
         info->replaceIfExists=FALSE;
-        info->root=directory_.get();
+        info->root=directory_;
         info->nameLength=sizeof(name)-sizeof(wchar_t);
         std::memcpy(buffer+offset,name,sizeof(name));
         const auto rename=detail::ntFunction<detail::NtSet>("NtSetInformationFile");
@@ -240,11 +250,25 @@ private:
         return WriteFile(file_.get(),bytes.data(),length,&written,nullptr) && written==length;
     }
 
-    detail::Handle directory_,file_;
+    detail::Handle directoryOwner_; // empty only when paired with the retained DirectoryStage owner
+    HANDLE directory_{};
+    detail::Handle file_;
     std::uint64_t total_{};
     ULONG lastRenameStatus_{};
     bool failed_{},published_{};
 };
+
+#if (defined(VOXGLEAM_TEST_WINDOWS_RAW_STAGE) && VOXGLEAM_TEST_WINDOWS_RAW_STAGE) || \
+    (defined(VOXGLEAM_TEST_WINDOWS_STAGED_RAW_SINK) && VOXGLEAM_TEST_WINDOWS_STAGED_RAW_SINK)
+namespace detail {
+struct FixtureRawHandleAccess final {
+    [[nodiscard]] static std::unique_ptr<StagedFile> open(HANDLE fixture,
+                                                        OptIn enabled=OptIn::disabled) noexcept {
+        return StagedFile::openTemporaryInjected(fixture,enabled);
+    }
+};
+}
+#endif
 
 #if defined(VOXGLEAM_TEST_WINDOWS_STAGED_RAW_SINK) && VOXGLEAM_TEST_WINDOWS_STAGED_RAW_SINK
 namespace detail {

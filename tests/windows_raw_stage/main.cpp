@@ -73,18 +73,18 @@ void run() {
     const auto sample=temp.path/"sample";
     require(fs::create_directory(sample),"fixture directory");
     auto dir=pinForFixtureOnly(sample);
-    require(bool(dir) && !st::StagedFile::open(dir.get()) && names(sample)==0,"default created content");
-    require(!st::StagedFile::open(nullptr,testOpt) && !st::StagedFile::open(INVALID_HANDLE_VALUE,testOpt) &&
+    require(bool(dir) && !st::detail::FixtureRawHandleAccess::open(dir.get()) && names(sample)==0,"default created content");
+    require(!st::detail::FixtureRawHandleAccess::open(nullptr,testOpt) && !st::detail::FixtureRawHandleAccess::open(INVALID_HANDLE_VALUE,testOpt) &&
             !st::detail::guidRootLength(L"\\\\?\\UNC\\example\\share\\file") &&
             !st::detail::guidRootLength(L"\\\\?\\Volume{bad}\\none"),"unverified or remote-shaped input");
     {
         HANDLE a{},b{};
         require(CreatePipe(&a,&b,nullptr,0)!=0,"synthetic pipe creation");
         st::detail::Handle in(a),out(b);
-        require(!st::StagedFile::open(in.get(),testOpt),"non-disk handle admitted");
+        require(!st::detail::FixtureRawHandleAccess::open(in.get(),testOpt),"non-disk handle admitted");
     }
     {
-        auto stage=st::StagedFile::open(dir.get(),testOpt);
+        auto stage=st::detail::FixtureRawHandleAccess::open(dir.get(),testOpt);
         require(bool(stage),"could not create staged file on local fixed NTFS");
         dir.reset(); // file object owns an independent exact directory reference
         fill(*stage);
@@ -97,7 +97,7 @@ void run() {
     auto another=pinForFixtureOnly(sample);
     require(bool(another),"collision fixture pin");
     {
-        auto stage=st::StagedFile::open(another.get(),testOpt);
+        auto stage=st::detail::FixtureRawHandleAccess::open(another.get(),testOpt);
         require(bool(stage),"cannot create collision stage");
         fill(*stage);
         require(stage->publish()==st::Publish::exists && stage->abandon() && names(sample)==1,
@@ -108,11 +108,11 @@ void run() {
         const auto unsuccessful=temp.path/"abort";
         require(fs::create_directory(unsuccessful),"abort fixture");
         const auto handle=pinForFixtureOnly(unsuccessful);
-        auto stage=st::StagedFile::open(handle.get(),testOpt);
+        auto stage=st::detail::FixtureRawHandleAccess::open(handle.get(),testOpt);
         require(bool(stage) && stage->append(data),"abort fixture stage");
         require(!stage->rewritePrefix(pristine) && stage->publish()==st::Publish::failed &&
                 stage->abandon() && names(unsuccessful)==0,"failed stage was published or not abandoned");
-        auto dropped=st::StagedFile::open(handle.get(),testOpt);
+        auto dropped=st::detail::FixtureRawHandleAccess::open(handle.get(),testOpt);
         require(bool(dropped) && dropped->append(data),"destructor fixture stage");
         dropped.reset();
         require(names(unsuccessful)==0,"staging destructor left a name in ordinary abort");
@@ -146,7 +146,7 @@ void run() {
         const auto substitute=exactMoved?take:relocated;
         require(fs::create_directories(substitute),"second directory");
         writeFile(substitute/"raw.wav","untouched-substitute");
-        auto stage=st::StagedFile::open(originalHandle.get(),testOpt);
+        auto stage=st::detail::FixtureRawHandleAccess::open(originalHandle.get(),testOpt);
         require(bool(stage),"held directory could not stage");
         originalHandle.reset();
         fill(*stage);
