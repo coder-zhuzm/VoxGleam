@@ -1,0 +1,74 @@
+name: Current Mac Apple Silicon local trial build receipt
+on:
+  push:
+    branches: ['verify/mac-current-local-build-20261218']
+permissions:
+  contents: read
+jobs:
+  exact-local-recipe:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 32ee6de12a2383bbf136b26d783ebeb10d5315ae
+          persist-credentials: false
+      - name: Build the current source pin with the frozen trial policy; do not launch
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/sw_vers
+          test "$(git rev-parse HEAD)" = '32ee6de12a2383bbf136b26d783ebeb10d5315ae'
+          d="$GITHUB_WORKSPACE/ops-review/mac-snapshot-local-build"
+          (cd "$d"; printf '%s  %s\n' '8137cccdf377756fd4f91ad9d850fe41971eac7a48f71f97ff93090585f0ff3a' build-voxgleam-mac-trial.sh '061df35ece38ba418c66ddaca3485fedab2d15c85488fa6e96b5dafec4de6857' prepare_local_bundle.py | /usr/bin/shasum -a 256 -c -)
+          copy="$RUNNER_TEMP/vox-current-trial"
+          mkdir "$copy"
+          cp "$d/prepare_local_bundle.py" "$copy/prepare_local_bundle.py"
+          python3 -I -B - "$d/build-voxgleam-mac-trial.sh" "$copy/build-voxgleam-mac-trial.sh" <<'PY'
+          import sys
+          from pathlib import Path
+          previous = b"readonly src_pin=bf740c7ea6835019966c77639347c06a87bf9c74"
+          current = b"readonly src_pin=32ee6de12a2383bbf136b26d783ebeb10d5315ae"
+          original, output = map(Path, sys.argv[1:])
+          data = original.read_bytes()
+          assert data.count(previous + b"\n") == 1
+          updated = data.replace(previous + b"\n", current + b"\n")
+          assert updated.replace(current + b"\n", previous + b"\n") == data
+          with output.open("xb") as stream:
+              stream.write(updated)
+          PY
+          d="$copy"
+          /usr/bin/shasum -a 256 "$d/build-voxgleam-mac-trial.sh" "$d/prepare_local_bundle.py"
+          /bin/bash -n "$d/build-voxgleam-mac-trial.sh"
+          export HOME="$(/usr/bin/mktemp -d "$RUNNER_TEMP/vg-recipe-home.XXXXXXXX")"
+          if /bin/bash "$d/build-voxgleam-mac-trial.sh" --launch; then
+            echo 'FAIL recipe accepted a launch argument' >&2
+            exit 1
+          fi
+          test -z "$(find "$HOME" -mindepth 1 -print -quit)"
+          /bin/bash "$d/build-voxgleam-mac-trial.sh" --build-only
+          trial=("$HOME"/VoxGleam-rack-capture-snapshot-local.*)
+          test "${#trial[@]}" = 1
+          /usr/bin/grep -Fx "VoxGleam: 32ee6de12a2383bbf136b26d783ebeb10d5315ae" "${trial[0]}/LOCAL-RACK-CAPTURE-ONLY.txt"
+          app="${trial[0]}/VoxGleam Rack Capture Test.app"
+          /usr/bin/codesign --verify --deep --strict "$app"
+          test "$(/usr/bin/lipo -archs "$app/Contents/MacOS/VoxGleam Rack Capture Test")" = arm64
+          python3 -I -B - "${trial[0]}" <<'PY'
+          import json, sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          for name in ("unsigned-audit.json", "sealed-audit.json"):
+              a = json.loads((p / name).read_text())
+              assert a["profile"] == "local-rack-capture-test"
+              assert a["bundleId"] == "app.voxgleam.desktop.rack-capture-test"
+              assert a["runtime"] == "not_started" and a["distribution"] == "blocked"
+              assert set(a["hashes"]) == {
+                   "Contents/Info.plist", "Contents/MacOS/VoxGleam Rack Capture Test",
+                   "Contents/Frameworks/libebur128.1.dylib",
+              }
+          cache = (p / "desktop-build/CMakeCache.txt").read_text().splitlines()
+          for opt in ("VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP", "VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL",
+                      "VOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT", "VOXGLEAM_MAC_BUNDLED_METER"):
+              assert f"{opt}:BOOL=ON" in cache
+          print("PASS exact current source, isolated arm64 trial identity and ad-hoc seal, bundled meter, no launch or distribution")
+          PY
