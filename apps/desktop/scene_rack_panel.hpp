@@ -64,7 +64,9 @@ public:
         name_.setComponentID("rackscene.name");
         name_.setTitle(t("本会话保存的场景名称"));
         name_.setTextToShowWhenEmpty(t("场景名称"),muted_);
-        name_.setInputRestrictions(static_cast<int>(rackScene::maxNameBytes));
+        // JUCE's input cap is in characters but the archive limit is UTF-8 bytes.
+        // Leave the draft intact, including paste, and validate before saving.
+        name_.setTooltip(t("场景名最多 ")+juce::String(static_cast<int>(rackScene::maxNameBytes))+t(" 个 UTF-8 字节"));
         name_.setSelectAllWhenFocused(true);
         name_.setExplicitFocusOrder(++focus_);
         name_.setColour(TextEditor::backgroundColourId,well_);
@@ -375,9 +377,15 @@ private:
         }
         recover_.setEnabled(!locked && unavailable);
         name_.setEnabled(!locked);
-        save_.setEnabled(!locked && rackScene::detail::validName(u8(name_.getText())));
+        const auto draftName=name_.getText();
+        const bool tooLong=draftName.getNumBytesAsUTF8()>rackScene::maxNameBytes;
+        save_.setEnabled(!locked && !tooLong && rackScene::detail::validName(u8(draftName)));
         if (locked) {
             status_.setText(t("配置已锁定：录音／推流进行中或状态未知"),juce::dontSendNotification);
+            status_.setColour(juce::Label::textColourId,warn_);
+        } else if (tooLong) {
+            status_.setText(t("场景名过长，最多 ")+juce::String(static_cast<int>(rackScene::maxNameBytes))+
+                            t(" 个 UTF-8 字节"),juce::dontSendNotification);
             status_.setColour(juce::Label::textColourId,warn_);
         } else {
             status_.setText(note_.isEmpty()?t("场景只改配置，不启动声音"):note_,juce::dontSendNotification);

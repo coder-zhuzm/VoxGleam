@@ -108,6 +108,48 @@ void run() {
             rs::sameConfiguration(ws.sceneBank().snapshot().current,named.scene),
             "deleting the recalled scene did not preserve working audio configuration");
     std::puts("PASS: deletion preserves unrelated and same-label built-in recall; denied deletion changes nothing; active user deletion preserves settings and clears deleted selection.");
+    auto& status=control<Label>(ws,"rackscene.status");
+    const auto message=t("场景名过长，最多 128 个 UTF-8 字节");
+    const auto putDraft=[&](const String& input){
+        name.setText({},false);
+        // Same insertion path as JUCE paste without using the system clipboard.
+        name.insertTextAtCaret(input);
+        // Deliver the normal text-change callback synchronously in this fixture.
+        name.onTextChange();
+    };
+    String chinese;
+    for(int i=0;i<42;++i) chinese+=t("声");
+    const auto maxAllowed=chinese+"AB", overLimit=maxAllowed+"C";
+    require(maxAllowed.getNumBytesAsUTF8()==128 && overLimit.getNumBytesAsUTF8()==129,"incorrect UTF-8 fixture");
+    putDraft(overLimit);
+    require(name.getText()==overLimit && !saveCopy.isEnabled() && status.getText()==message,
+            "129-byte Chinese draft lacks an actionable feedback message");
+    name.onReturnKey();
+    require(ws.sceneBank().snapshot().users.empty() && name.getText()==overLimit,
+            "Enter stored or truncated the over-limit draft");
+    ws.acceptTransport(rs::TransportOwner::recording,{2,rs::TransportPhase::active});
+    require(name.getText()==overLimit && !saveCopy.isEnabled() && status.getText().contains(t("已锁定")),
+            "transport lock lost the draft or warning");
+    ws.acceptTransport(rs::TransportOwner::recording,{3,rs::TransportPhase::stoppedAndDrained});
+    require(name.getText()==overLimit && !saveCopy.isEnabled() && status.getText()==message,
+            "unlock did not restore the unsaved name and its warning");
+    const auto ascii=String::repeatedString("X",129);
+    putDraft(ascii);
+    require(name.getText()==ascii && !saveCopy.isEnabled() && status.getText()==message,
+            "129-character ASCII paste was silently truncated");
+    putDraft(overLimit);
+    name.setHighlightedRegion({maxAllowed.length(),overLimit.length()});
+    name.insertTextAtCaret({});
+    name.onTextChange();
+    require(name.getText()==maxAllowed && saveCopy.isEnabled() && status.getText()!=message,
+            "shortening to 128 did not immediately restore save");
+    name.onReturnKey();
+    const auto& savedUsers=ws.sceneBank().snapshot().users;
+    const std::u8string expectedName(reinterpret_cast<const char8_t*>(maxAllowed.toRawUTF8()));
+    require(savedUsers.size()==1 && savedUsers[0].name==expectedName && pick.getSelectedId()==5 &&
+            name.getText().isEmpty() && rs::sameConfiguration(savedUsers[0].scene,named.scene),
+            "valid shortened name was not saved byte-for-byte");
+    std::puts("PASS: intact 129-byte Chinese/ASCII paste, UTF-8 limit feedback, draft retained on lock/unlock, exact 128-byte save.");
     window.clearContentComponent();
     std::puts("PASS: named scene -> EQ/gate/sends -> working title; rejected, stale and no-op preserve original; selected row, library and re-recall intact.");
 }
