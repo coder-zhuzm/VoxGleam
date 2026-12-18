@@ -27,7 +27,7 @@ python3 -B scripts/recording/recover_take.py recover --stage "$STOPPED_STAGE" \
 
 ## 另存或移动后，如何认出正确副本
 
-在第一次只读 `inspect` 时，独立保留输出里的 **`checkpointSHA256`**。它标识正式检查点（录音标识、采样范围、轨道及前缀摘要）；`reviewSHA256` 用于导出前确认，不是同一个值。在另一台电脑上也可用先前保留的指纹核对副本，无需访问源目录：
+在第一次只读 `inspect` 时，独立保留输出里的 **`checkpointSHA256`**；使用 `guided` 时，导出成功后的终端回执也会显示这个源检查点指纹。它标识正式检查点（录音标识、采样范围、轨道及前缀摘要）；`reviewSHA256` 用于导出前确认，不是同一个值。在另一台电脑上也可用先前保留的指纹核对副本，无需访问源目录：
 
 ```sh
 python3 -B scripts/recording/recover_take.py verify --output "$COPY" \
