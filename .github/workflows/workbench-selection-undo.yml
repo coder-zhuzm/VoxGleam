@@ -1,0 +1,34 @@
+name: Workbench committed waveform selection undo
+on:
+  push:
+    branches: ['verify/workbench-selection-undo-20261218']
+permissions:
+  contents: read
+jobs:
+  mac-range-undo:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Test original and fixed Workbench with a generated stereo WAV
+        run: |
+          set -euo pipefail
+          juce="$RUNNER_TEMP/vox-juce"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          cp apps/desktop/main.cpp "$RUNNER_TEMP/main.fixed.cpp"
+          git show 0dbc77417243b49ee860d341788c1da1cd3b0060:apps/desktop/main.cpp > apps/desktop/main.cpp
+          cmake --build build --target vg_workbench_range_undo --parallel 3
+          mkdir control-wav fixed-wav
+          if build/apps/desktop/vg_workbench_range_undo control-wav > "$RUNNER_TEMP/control.log" 2>&1; then
+            echo "Control unexpectedly supplied undo"; exit 1
+          fi
+          cat "$RUNNER_TEMP/control.log"
+          grep -F 'FAIL no undo control for a committed waveform selection' "$RUNNER_TEMP/control.log"
+          cp "$RUNNER_TEMP/main.fixed.cpp" apps/desktop/main.cpp
+          cmake --build build --target vg_workbench_range_undo VoxGleamDesktop --parallel 3
+          build/apps/desktop/vg_workbench_range_undo fixed-wav
