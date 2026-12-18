@@ -20,6 +20,8 @@
 
 - **Windows 输入后台刷新接缝：**[Windows Server 2022 与 Ubuntu Release](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50204396162)通过。仅供可选的格式预审流程；专用单槽 Windows 线程池返回的数据须匹配当前请求，取消或离页后丢弃。Windows SDK 已编译链接，未接桌面控件、实际设备、权限或录音。
 
+- **Mac A–D 按钮到音频样本：**[Apple Silicon 工作台夹具](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50204094250/job/154832231619)逐个调用四个按钮，合成输出的 PCM 确实切换，游标不重置，暂停保持静音；设备掉线不回退。这里不等于真实扬声器／耳机听感，未打包。
+
 ### Windows 便携 ZIP 与麦克风许可夹具
 
 - Windows 常规 ZIP 的打包和下载验包都核查程序与计量 DLL 的普通及延迟导入；诊断暂存可报告外部 VC++ 依赖，但不能因此生成常规 ZIP。原运行库版的两份真实二进制被拦；已交付的静态 VC++ 版两份二进制通过重新暂存、只在本地生成常规 ZIP、解包前重扫。未重新打包发布或修改已交付版本。[维护流程](acceptance/D8-reproducible-archive.md)
