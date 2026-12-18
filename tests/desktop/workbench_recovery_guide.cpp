@@ -1,3 +1,5 @@
+// Configure the desktop with -DBUILD_TESTING=ON -DVOXGLEAM_BUILD_WORKBENCH_RECOVERY_FIXTURE=ON.
+// Build vg_workbench_recovery_guide, then ctest -R vg_workbench_recovery_guide_window in a macOS GUI session.
 // Exercise the actual desktop window and navigation; no recorder or sound device.
 #define VOXGLEAM_PROJECT_OPEN_FIXTURE 1
 #include "apps/desktop/session.hpp"
@@ -18,16 +20,22 @@ struct ProjectOpenFixture {
     static void run() {
         MainWindow window;
         auto& work=window.workbench();
-        window.setSize(880,490);
         auto* entry=dynamic_cast<TextButton*>(work.findChildWithID("analysis.takeRecovery"));
         auto* guide=dynamic_cast<TextEditor*>(work.findChildWithID("analysis.takeRecovery.instructions"));
         check(entry && guide && !guide->isShowing(),"real Analysis entry missing or open by default");
         check(!entry->getBounds().isEmpty() && !entry->getBounds().intersects(work.suggestionButton.getBounds()),"overlapping buttons");
+        for (const auto size : {juce::Point<int>{1150,700},juce::Point<int>{880,490}}) {
+            window.setSize(size.x,size.y);
+            check(entry->getWidth()>=88 && entry->getHeight()>=22 && guide->getHeight()>=100 &&
+                  entry->getBounds().getIntersection(guide->getBounds()).isEmpty(),"insufficient usable space");
+        }
         click(*entry);
         auto text=guide->getText();
         check(guide->isShowing() && guide->isReadOnly() && !work.diag.isShowing() &&
               text.contains(tr("尚未校验")) && text.contains("-B scripts/recording/recover_take.py guided") &&
               text.contains("EXPORT"),"missing read-only recovery handoff");
+        guide->moveCaretToEnd(false);
+        check(guide->getCaretPosition()==text.length(),"guide ending inaccessible");
         click(*entry); check(!guide->isShowing() && work.diag.isShowing(),"did not return to diagnosis");
         click(*entry); click(work.rackTab);
         check(!entry->isShowing() && !guide->isShowing() && work.rackVisible,"entry leaked into Rack");

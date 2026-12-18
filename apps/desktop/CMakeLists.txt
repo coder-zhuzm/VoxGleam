@@ -385,3 +385,22 @@ if(VOXGLEAM_BUILD_DRAFT_COMPARISON_FIXTURE)
   target_link_libraries(vg_draft_comparison_guard PRIVATE
     juce::juce_gui_basics juce::juce_audio_formats ${CMAKE_DL_LIBS})
 endif()
+
+option(VOXGLEAM_BUILD_WORKBENCH_RECOVERY_FIXTURE "Build offline recovery-guide window test (macOS)" OFF)
+if(VOXGLEAM_BUILD_WORKBENCH_RECOVERY_FIXTURE)
+  if(NOT APPLE OR NOT BUILD_TESTING)
+    message(FATAL_ERROR "Workbench recovery fixture requires macOS, BUILD_TESTING and a usable GUI session.")
+  endif()
+  add_executable(vg_workbench_recovery_guide
+    "${PROJECT_SOURCE_DIR}/tests/desktop/workbench_recovery_guide.cpp"
+    "${PROJECT_SOURCE_DIR}/core/rack/endpoint_inventory_macos.cpp")
+  target_compile_features(vg_workbench_recovery_guide PRIVATE cxx_std_20)
+  target_include_directories(vg_workbench_recovery_guide PRIVATE
+    "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+  target_compile_definitions(vg_workbench_recovery_guide PRIVATE
+    JUCE_MODAL_LOOPS_PERMITTED=1 VOXGLEAM_DESKTOP_SMOKE=0 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+    JUCE_JACK=0 JUCE_DIRECTSOUND=0 JUCE_ASIO=0 JUCE_USE_MP3AUDIOFORMAT=0 JUCE_USE_OGGVORBIS=0 JUCE_USE_FLAC=0)
+  target_link_libraries(vg_workbench_recovery_guide PRIVATE juce::juce_gui_basics juce::juce_audio_formats
+    ${VOX_DESKTOP_CORE_AUDIO} ${VOX_DESKTOP_CORE_FOUNDATION} ${CMAKE_DL_LIBS})
+  add_test(NAME vg_workbench_recovery_guide_window COMMAND vg_workbench_recovery_guide)
+endif()
