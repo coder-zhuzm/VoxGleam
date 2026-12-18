@@ -1,0 +1,72 @@
+name: Verify Windows output selection ordering
+on:
+  push:
+    branches: ['verify/win-workbench-first-play-20261218']
+permissions:
+  contents: read
+jobs:
+  route:
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [baseline, fixed]
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 05fb25842cc7be439d681cafdff1dc3ebab02195
+          persist-credentials: false
+      - name: Build Workbench and compare real event ordering with synthetic endpoints
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-Checked([string]$Program,[string[]]$Arguments) {
+            & $Program @Arguments
+            if ($LASTEXITCODE -ne 0) { throw "$Program exited $LASTEXITCODE" }
+          }
+          $pin='05fb25842cc7be439d681cafdff1dc3ebab02195'
+          if ((git rev-parse HEAD).Trim() -ne $pin) { throw 'wrong source revision' }
+          Write-Host "VG_CANONICAL_SOURCE=$pin"
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,OSArchitecture | Format-List
+          $baseline=('${{ matrix.revision }}' -eq 'baseline')
+          if ($baseline) {
+            git fetch --no-tags --depth=1 origin dc17ef80294a56e27cd8c948595f92d0fcb06ad0
+            if ($LASTEXITCODE -ne 0) { throw 'cannot fetch isolated baseline' }
+            git checkout dc17ef80294a56e27cd8c948595f92d0fcb06ad0 -- apps/desktop/main.cpp
+            if ($LASTEXITCODE -ne 0) { throw 'cannot select baseline Workbench' }
+          }
+          $juce=Join-Path $env:RUNNER_TEMP 'vg-juce'
+          $jucePin='d6181bde38d858c283c3b7bf699ce6340c050b5d'
+          Invoke-Checked git @('init','-q',$juce)
+          Invoke-Checked git @('-C',$juce,'fetch','-q','--depth','1','https://github.com/juce-framework/JUCE.git',$jucePin)
+          Invoke-Checked git @('-C',$juce,'checkout','-q','--detach','FETCH_HEAD')
+          if ((git -C $juce rev-parse HEAD).Trim() -ne $jucePin) { throw 'JUCE pin mismatch' }
+          $build=Join-Path $env:RUNNER_TEMP 'vg-win-build'
+          Invoke-Checked cmake @('-S','.','-B',$build,'-G','Visual Studio 17 2022','-A','x64','-DCMAKE_POLICY_VERSION_MINIMUM=3.5','-DCMAKE_POLICY_DEFAULT_CMP0091=NEW','-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded','-DBUILD_TESTING=OFF','-DVOXGLEAM_BUILD_DESKTOP=ON','-DVOXGLEAM_BUILD_WIN_OUTPUT_SELECTION_FIXTURE=ON','-DVOXGLEAM_BUILD_VST3=OFF','-DVOXGLEAM_ENABLE_DESKTOP_SMOKE=OFF','-DVOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE=OFF','-DVOXGLEAM_ENABLE_VORBIS_BACKING_PREVIEW=OFF','-DVOXGLEAM_ENABLE_FLAC_BACKING_PREVIEW=OFF',"-DVOXGLEAM_JUCE_SOURCE_DIR=$juce")
+          Invoke-Checked cmake @('--build',$build,'--config','Release','--target','vg_win_selection','VoxGleamDesktop','--parallel','2')
+          $fixture=Join-Path $build 'apps/desktop/Release/vg_win_selection.exe'
+          $app=Join-Path $build 'apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam.exe'
+          function Assert-X64PE([string]$Path) {
+            if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { throw "missing executable: $Path" }
+            $bin=[IO.File]::ReadAllBytes($Path)
+            if ($bin.Length -lt 4096 -or $bin[0] -ne 0x4d -or $bin[1] -ne 0x5a) { throw 'invalid DOS header' }
+            $pe=[BitConverter]::ToInt32($bin,0x3c)
+            if ($pe -lt 64 -or $pe -gt $bin.Length-26 -or [BitConverter]::ToUInt32($bin,$pe) -ne 0x4550 -or [BitConverter]::ToUInt16($bin,$pe+4) -ne 0x8664 -or [BitConverter]::ToUInt16($bin,$pe+24) -ne 0x20b) { throw 'not an x64 PE32+ image' }
+            Write-Host "PASS x64 PE32+ $([IO.Path]::GetFileName($Path))"
+          }
+          Assert-X64PE $app
+          Assert-X64PE $fixture
+          foreach ($case in @('late','mismatch')) {
+            $log=Join-Path $env:RUNNER_TEMP ("$case-result.txt")
+            & $fixture $case *> $log
+            $rc=$LASTEXITCODE
+            $out=Get-Content -LiteralPath $log -Raw
+            Write-Host $out
+            if (!$baseline) { if ($rc -ne 0 -or $out -notmatch "PASS $case Windows Workbench synthetic endpoints") { throw "candidate failed: $case" } }
+            else {
+              $expect=if ($case -eq 'late') {'late notification closed current headset'} else {'Play reused old speaker before change notification'}
+              if ($rc -ne 1 -or $out -notmatch [regex]::Escape("FAIL $expect")) { throw "baseline did not demonstrate expected failure: $case" }
+            }
+          }
+          
