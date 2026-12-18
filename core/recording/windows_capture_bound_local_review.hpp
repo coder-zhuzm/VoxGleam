@@ -52,6 +52,7 @@ public:
     [[nodiscard]] bool submitRequest(const consent::Gesture& click,std::unique_ptr<consent::Port> source) noexcept {
         if(!owner()) return false;
         const auto exact=bound_;
+        if(!exact) return false; // a premature action cannot clear a selected row
         if(!still(exact)) {retire();return false;}
         const auto requested=ledger_.submit(click,exact->scope,std::move(source));
         if(!still(exact)) {retireExpired(exact);return false;}
@@ -66,6 +67,7 @@ public:
     [[nodiscard]] std::optional<consent::LocalReviewGesture> beginReview(bool explicitPress) {
         if(!owner() || !explicitPress) return {};
         const auto exact=bound_;
+        if(!exact) return {};
         if(!still(exact)) {retire();return {};}
         auto result=ledger_.explicitLocalReviewPress(exact->scope,true);
         return still(exact)?result:std::nullopt;
@@ -74,6 +76,7 @@ public:
     [[nodiscard]] consent::LocalReviewResult finishReview(const consent::LocalReviewGesture& click,Reader&& read) noexcept {
         if(!owner()) return consent::LocalReviewResult::stale;
         const auto exact=bound_;
+        if(!exact) return consent::LocalReviewResult::stale;
         if(!still(exact)) {retire();return consent::LocalReviewResult::stale;}
         static_assert(noexcept(read(ledger_,click,exact->scope)));
         const auto observed=read(ledger_,click,exact->scope);

@@ -19,7 +19,7 @@ struct LocalReviewFixture {
 }
 namespace {
 using Model=review::detail::BoundLocalReview<w::SelectionKey>;
-constexpr c::Context exact{7,8,9,10,11,12,13};
+constexpr c::Context testView{7,8,9,10,11,12,13};
 c::Time fakeTime{};
 c::Time now() noexcept {return fakeTime;}
 void need(bool ok,const char* why) {if(!ok) throw std::runtime_error(why);}
@@ -34,7 +34,7 @@ struct Catalog {
         need(rows.size()==2,"two initial fixture rows");
     }
     Model::Visit visit(c::Id generation,std::size_t index=0) {
-        return {exact,generation,watch.pin(rows.at(index)).value()};
+        return {testView,generation,watch.pin(rows.at(index)).value()};
     }
 };
 struct Calls {
