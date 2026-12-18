@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <stdexcept>
+#include <thread>
 
 namespace dst=voxgleam::recording::windows_destination_identity;
 namespace fs=std::filesystem;
@@ -40,11 +41,14 @@ int wmain(int argc,wchar_t** argv) try {
              "pre-existing DELETE handle did not block ancestor acquisition");
     }
     std::optional<dst::FileIdentity> original;
+    std::optional<dst::StagingIntent> oldChoice;
     {
         auto locked=dst::openExisting(leaf.native());
         need(locked.directory.has_value(),"fixture could not retain all ancestor handles");
         original=locked.directory->current();
         need(original.has_value(),"ancestor pin lost leaf identity");
+        oldChoice=locked.directory->approveStaging(dst::StagingApproval::ownerConfirmed);
+        need(oldChoice.has_value(),"temporary original choice did not bind explicit intent");
         const auto renamed=MoveFileExW(parent.c_str(),moved.c_str(),0);
         const auto error=GetLastError();
         need(!renamed && (error==ERROR_SHARING_VIOLATION || error==ERROR_ACCESS_DENIED) &&
@@ -55,6 +59,48 @@ int wmain(int argc,wchar_t** argv) try {
     auto replacement=dst::openExisting(leaf.native());
     need(replacement.directory && replacement.directory->current() &&
          replacement.directory->current()!=original,"replaced ancestor reused old identity");
+    need(!replacement.directory->openStaging(std::move(*oldChoice)).lease,
+         "old intent was reused after its original directory closed and was replaced");
+    need(!retained.approveStaging(dst::StagingApproval::none),"implicit event minted staging intent");
+    {
+        auto wrong=retained.approveStaging(dst::StagingApproval::ownerConfirmed);
+        need(wrong && !another.directory->openStaging(std::move(*wrong)).lease &&
+             !retained.openStaging(std::move(*wrong)).lease,"other directory or replay accepted");
+    }
+    {
+        auto wrongThread=retained.approveStaging(dst::StagingApproval::ownerConfirmed);
+        need(wrongThread.has_value(),"thread fixture could not bind intent");
+        bool opened{};
+        std::jthread foreign([&]{opened=retained.openStaging(std::move(*wrongThread)).lease.has_value();});
+        foreign.join();
+        need(!opened,"another owner opened a staging lease");
+    }
+    {
+        auto revoke=retained.approveStaging(dst::StagingApproval::ownerConfirmed);
+        need(revoke.has_value(),"revocation fixture could not bind intent");
+        retained.revokeStaging();
+        need(!retained.openStaging(std::move(*revoke)).lease,"revoked intent reached reopen");
+    }
+    {
+        auto explicitStart=retained.approveStaging(dst::StagingApproval::ownerConfirmed);
+        need(explicitStart.has_value(),"fresh owner did not get intent");
+        auto open=retained.openStaging(std::move(*explicitStart));
+        need(open.status==dst::StagingStatus::ready && open.lease &&
+             retained.stagingIdentity(*open.lease)==observed,"upgraded same directory did not match full ID");
+        need(!another.directory->stagingIdentity(*open.lease) &&
+             !retained.openStaging(std::move(*explicitStart)).lease,"lease or intent escaped its owner");
+        retained.revokeStaging();
+        need(!retained.stagingIdentity(*open.lease),"revoked lease still reported current");
+    }
+    {
+        auto acl=dst::openExisting((root/L"acl-denied").native());
+        need(acl.directory.has_value(),"ACL denied read lease, fixture did not isolate add-file permission");
+        auto explicitStart=acl.directory->approveStaging(dst::StagingApproval::ownerConfirmed);
+        need(explicitStart.has_value(),"read-only ACL result did not preserve identity");
+        auto denied=acl.directory->openStaging(std::move(*explicitStart));
+        need(denied.status==dst::StagingStatus::accessDenied && !denied.lease && acl.directory->current(),
+             "native ACL deny was bypassed or invalidated read identity");
+    }
     need(dst::openExisting((root/ L"file.txt").native()).status==dst::Status::notDirectory &&
          dst::openExisting((root/ L"absent").native()).status==dst::Status::openFailed,
          "regular file or missing directory misclassified");
@@ -69,6 +115,7 @@ int wmain(int argc,wchar_t** argv) try {
     need(dst::openExisting({hidden,6}).status==dst::Status::unsafeName,"embedded NUL accepted");
     need(retained.current()==observed,"later denied probes changed the selected handle");
     std::puts("PASS rooted NTFS identity: intermediate/final reparse denied, pre-existing DELETE denied, ancestor rename blocked until release, replacement distinct");
+    std::puts("PASS explicit scoped same-ID staging open: no implicit/mismatched/replayed/foreign/revoked authority; real NTFS AddFile ACL denial");
     return 0;
 } catch(const std::exception& e) {
     std::fprintf(stderr,"FAIL %s\n",e.what());

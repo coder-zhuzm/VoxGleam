@@ -124,7 +124,9 @@ using NtOpen=NTSTATUS (NTAPI*)(PHANDLE,ACCESS_MASK,POBJECT_ATTRIBUTES,PIO_STATUS
                               PLARGE_INTEGER,ULONG,ULONG,ULONG,ULONG,PVOID,ULONG);
 inline constexpr ACCESS_MASK readDirectory=FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES|SYNCHRONIZE;
 inline constexpr ULONG sharing=FILE_SHARE_READ|FILE_SHARE_WRITE; // no rename/delete while held
-inline Handle openChild(NtOpen fn,HANDLE verifiedParent,std::wstring_view leaf) noexcept {
+inline Handle openChild(NtOpen fn,HANDLE verifiedParent,std::wstring_view leaf,
+                        ACCESS_MASK requested=readDirectory,NTSTATUS* result=nullptr) noexcept {
+    if(result) *result=0;
     if(!fn || !verifiedParent || !safeComponent(leaf)) return {};
     constexpr ULONG openExistingDisposition=1, synchronousNonAlert=0x20, openReparsePoint=0x200000;
     constexpr ULONG caseInsensitive=0x40; // OBJ_CASE_INSENSITIVE
@@ -137,13 +139,64 @@ inline Handle openChild(NtOpen fn,HANDLE verifiedParent,std::wstring_view leaf) 
     object.Attributes=caseInsensitive;
     IO_STATUS_BLOCK io{};
     HANDLE opened{};
-    const auto status=fn(&opened,readDirectory,&object,&io,nullptr,0,sharing,
+    const auto status=fn(&opened,requested,&object,&io,nullptr,0,sharing,
                          openExistingDisposition,synchronousNonAlert|openReparsePoint,nullptr,0);
+    if(result) *result=status;
     Handle owned(opened==INVALID_HANDLE_VALUE?nullptr:opened);
     if(status!=0 || !owned) return {};
     return owned;
 }
 }
+
+class Directory;
+namespace detail {
+using Owner=std::shared_ptr<const bool>;
+inline const Owner& currentOwner() {
+    // A non-reusable owner token, not a recyclable native thread number.
+    static thread_local const auto cookie=std::make_shared<const bool>(true);
+    return cookie;
+}
+struct StagingScope {
+    Owner owner;
+    FileIdentity destination;
+};
+}
+
+// Internal placeholder for a separately verified owner action. This value
+// alone proves neither a UI click, Windows permission, ACL nor chooser scope.
+// No product UI/recorder is allowed to derive authority from it here.
+enum class StagingApproval { none, ownerConfirmed };
+enum class StagingStatus { ready, stale, accessDenied, unavailable };
+
+class StagingIntent final {
+public:
+    StagingIntent(StagingIntent&&) noexcept=default;
+    StagingIntent& operator=(StagingIntent&&) noexcept=default;
+    StagingIntent(const StagingIntent&)=delete;
+    StagingIntent& operator=(const StagingIntent&)=delete;
+private:
+    friend class Directory;
+    explicit StagingIntent(std::shared_ptr<const detail::StagingScope> scope) noexcept:scope_(std::move(scope)) {}
+    std::shared_ptr<const detail::StagingScope> scope_;
+};
+
+class StagingLease final {
+public:
+    StagingLease(StagingLease&&) noexcept=default;
+    StagingLease& operator=(StagingLease&&) noexcept=default;
+    StagingLease(const StagingLease&)=delete;
+    StagingLease& operator=(const StagingLease&)=delete;
+private:
+    friend class Directory;
+    StagingLease(detail::Handle h,std::shared_ptr<const detail::StagingScope> scope) noexcept
+        :handle_(std::move(h)),scope_(std::move(scope)) {}
+    detail::Handle handle_; // deliberately no raw handle, duplication or file-creation surface
+    std::shared_ptr<const detail::StagingScope> scope_;
+};
+struct StagingOpen {
+    StagingStatus status{StagingStatus::stale};
+    std::optional<StagingLease> lease;
+};
 
 struct OpenResult;
 class Directory final {
@@ -161,11 +214,58 @@ public:
         const auto now=detail::identity(chain_.back().get());
         return now==id_?now:std::nullopt;
     }
+    // Use on the serialized owner only. No write-capable handle is opened
+    // by observing the directory, fetching its ID, or making an intent.
+    [[nodiscard]] std::optional<StagingIntent> approveStaging(StagingApproval approval) noexcept try {
+        if(approval!=StagingApproval::ownerConfirmed || !current()) return {};
+        staging_=std::make_shared<const detail::StagingScope>(detail::StagingScope{detail::currentOwner(),id_});
+        return StagingIntent(staging_);
+    } catch(...) {return {};}
+
+    // Consume once on the same owner that received the explicit action. The
+    // DOS pathname was not saved and cannot be used to reopen the directory.
+    [[nodiscard]] StagingOpen openStaging(StagingIntent&& intent) noexcept try {
+        const auto authorized=std::exchange(intent.scope_,{});
+        if(!matches(authorized)) return {};
+        if(chain_.size()<2 || !current()) {revokeStaging(); return {};}
+        NTSTATUS native{};
+        auto upgraded=detail::openChild(open_,chain_[chain_.size()-2].get(),leaf_,
+                                         detail::readDirectory|FILE_ADD_FILE,&native);
+        if(!upgraded) {
+            revokeStaging();
+            return {static_cast<std::uint32_t>(native)==0xc0000022u?
+                         StagingStatus::accessDenied:StagingStatus::unavailable,{}};
+        }
+        if(!checked(upgraded.get())) {revokeStaging(); return {};}
+        return {StagingStatus::ready,StagingLease(std::move(upgraded),authorized)};
+    } catch(...) {return {};}
+
+    // A receipt, not a writer authorization. The opaque upgraded lease must
+    // stay with the caller. Revocation blocks future checked uses, never
+    // claims to recall a foreign/duplicated HANDLE; this API exposes none.
+    [[nodiscard]] std::optional<FileIdentity> stagingIdentity(const StagingLease& lease) const noexcept try {
+        if(!matches(lease.scope_) || !lease.handle_ || !checked(lease.handle_.get())) return {};
+        return id_;
+    } catch(...) {return {};}
+    void revokeStaging() noexcept {staging_.reset();}
+
 private:
     friend OpenResult openExisting(std::wstring_view) noexcept;
-    Directory(std::vector<detail::Handle> h,FileIdentity id) noexcept : chain_(std::move(h)),id_(id) {}
+    Directory(std::vector<detail::Handle> h,FileIdentity id,detail::NtOpen open,std::wstring leaf) noexcept
+        :chain_(std::move(h)),id_(id),open_(open),leaf_(std::move(leaf)) {}
+    [[nodiscard]] bool matches(const std::shared_ptr<const detail::StagingScope>& scope) const {
+        return scope && staging_ && scope==staging_ && scope->owner==detail::currentOwner() &&
+               scope->destination==id_;
+    }
+    [[nodiscard]] bool checked(HANDLE h) const noexcept {
+        return current() && detail::directoryType(h)==Status::ready &&
+               detail::identity(h)==id_ && current().has_value();
+    }
     std::vector<detail::Handle> chain_;
     FileIdentity id_;
+    detail::NtOpen open_{};
+    std::wstring leaf_;
+    std::shared_ptr<const detail::StagingScope> staging_;
 };
 struct OpenResult {
     Status status{Status::openFailed};
@@ -199,6 +299,7 @@ struct OpenResult {
     chain.reserve(1+static_cast<std::size_t>(std::count(name.begin(),name.end(),L'\\')));
     chain.push_back(std::move(root));
     auto final=*rootIdentity;
+    std::wstring finalComponent(name.substr(name.rfind(L'\\')+1));
     name.remove_prefix(3);
     for(;;) {
         const auto slash=name.find(L'\\');
@@ -215,7 +316,7 @@ struct OpenResult {
         name.remove_prefix(slash+1);
     }
     if(const auto state=detail::actualFixedNtfs(chain.back().get(),false);state!=Status::ready) return {state,{}};
-    Directory observed(std::move(chain),final);
+    Directory observed(std::move(chain),final,open,std::move(finalComponent));
     if(!observed.current()) return {Status::identityUnavailable,{}};
     return {Status::ready,std::move(observed)};
 } catch(...) {return {Status::openFailed,{}};}

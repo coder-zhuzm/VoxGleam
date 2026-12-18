@@ -9,6 +9,14 @@ try {
     New-Item -ItemType File -Path (Join-Path $root 'file.txt') | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $target 'nested'), (Join-Path $root 'move-parent\leaf') | Out-Null
     New-Item -ItemType Junction -Path $junction -Target $target | Out-Null
+    $writeDenied = Join-Path $root 'acl-denied'
+    New-Item -ItemType Directory -Path $writeDenied | Out-Null
+    $acl = [System.IO.Directory]::GetAccessControl($writeDenied)
+    $who = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+    $deny = [System.Security.AccessControl.FileSystemAccessRule]::new(
+        $who, [System.Security.AccessControl.FileSystemRights]::CreateFiles, 'Deny')
+    $acl.AddAccessRule($deny)
+    [System.IO.Directory]::SetAccessControl($writeDenied, $acl)
     & $Fixture $root
     $testExit = $LASTEXITCODE
 } finally {
