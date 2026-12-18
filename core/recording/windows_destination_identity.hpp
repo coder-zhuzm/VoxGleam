@@ -7,7 +7,9 @@
 #include <winternl.h>
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
@@ -160,6 +162,51 @@ struct StagingScope {
     Owner owner;
     FileIdentity destination;
 };
+struct DedicatedScope {
+    Owner owner;
+    FileIdentity destination;
+    std::uint64_t selectionEpoch{};
+};
+enum class DirectoryContents { emptyNow, occupied, unavailable };
+
+// Query the already-held handle only. Each scan restarts its private query
+// cursor. This reads only directory-entry metadata, skips "." and ".." and
+// stops at any other child (including reparse, hidden and system objects).
+// It neither follows children nor promises a snapshot or future emptiness.
+// https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_id_both_dir_info
+inline DirectoryContents contents(HANDLE original) noexcept {
+    constexpr auto nameOffset=offsetof(FILE_ID_BOTH_DIR_INFO,FileName);
+    constexpr auto lengthOffset=offsetof(FILE_ID_BOTH_DIR_INFO,FileNameLength);
+    constexpr auto nextOffset=offsetof(FILE_ID_BOTH_DIR_INFO,NextEntryOffset);
+    // A page is more than sufficient for the only possible ignorable names;
+    // bounded continuation avoids an unending scan on ambiguous responses.
+    for(unsigned page=0;page<4;++page) {
+        alignas(8) std::array<std::byte,4096> buffer{};
+        const auto info=page?FileIdBothDirectoryInfo:FileIdBothDirectoryRestartInfo;
+        if(!GetFileInformationByHandleEx(original,info,buffer.data(),static_cast<DWORD>(buffer.size())))
+            return GetLastError()==ERROR_NO_MORE_FILES?DirectoryContents::emptyNow:DirectoryContents::unavailable;
+        for(std::size_t position=0;position<buffer.size();) {
+            const auto remain=buffer.size()-position;
+            if(remain<nameOffset) return DirectoryContents::unavailable;
+            DWORD length{},next{};
+            std::memcpy(&length,buffer.data()+position+lengthOffset,sizeof(length));
+            std::memcpy(&next,buffer.data()+position+nextOffset,sizeof(next));
+            const auto extent=next?static_cast<std::size_t>(next):remain;
+            if(extent>remain || extent<nameOffset || (next && next%8) ||
+               !length || length%sizeof(wchar_t) || length>extent-nameOffset)
+                return DirectoryContents::unavailable;
+            if(length!=sizeof(wchar_t) && length!=2*sizeof(wchar_t)) return DirectoryContents::occupied;
+            wchar_t shortName[2]{};
+            std::memcpy(shortName,buffer.data()+position+nameOffset,length);
+            if(shortName[0]!=L'.' || (length==2*sizeof(wchar_t) && shortName[1]!=L'.'))
+                return DirectoryContents::occupied;
+            if(!next) break;
+            position+=next;
+            if(position==buffer.size()) return DirectoryContents::unavailable;
+        }
+    }
+    return DirectoryContents::unavailable;
+}
 }
 
 // Internal placeholder for a separately verified owner action. This value
@@ -196,6 +243,28 @@ private:
 struct StagingOpen {
     StagingStatus status{StagingStatus::stale};
     std::optional<StagingLease> lease;
+};
+
+// An internal opt-in observation after an explicit choice of a pre-existing
+// dedicated folder. The choice marker is not operating-system permission,
+// proof of a user ceremony, or authorization to start recording.
+enum class DedicatedChoice { none, ownerConfirmed };
+enum class DedicatedStatus { notReviewed, emptyNow, occupied, unavailable, stale };
+class EmptyFolderReceipt final {
+public:
+    EmptyFolderReceipt(EmptyFolderReceipt&&) noexcept=default;
+    EmptyFolderReceipt& operator=(EmptyFolderReceipt&&) noexcept=default;
+    EmptyFolderReceipt(const EmptyFolderReceipt&)=delete;
+    EmptyFolderReceipt& operator=(const EmptyFolderReceipt&)=delete;
+private:
+    friend class Directory;
+    explicit EmptyFolderReceipt(std::shared_ptr<const detail::DedicatedScope> scope) noexcept
+        :scope_(std::move(scope)) {}
+    std::shared_ptr<const detail::DedicatedScope> scope_;
+};
+struct DedicatedReview {
+    DedicatedStatus status{DedicatedStatus::notReviewed};
+    std::optional<EmptyFolderReceipt> receipt;
 };
 
 struct OpenResult;
@@ -249,6 +318,32 @@ public:
     } catch(...) {return {};}
     void revokeStaging() noexcept {staging_.reset();}
 
+    // Inspect on the serialized owner only. A replacement review, even if
+    // it fails, makes the previous observation unusable.
+    [[nodiscard]] DedicatedReview reviewDedicatedFolder(DedicatedChoice choice,
+                                                         std::uint64_t selectionEpoch) noexcept try {
+        invalidateDedicatedReview();
+        if(choice!=DedicatedChoice::ownerConfirmed || !selectionEpoch) return {};
+        if(!current()) return {DedicatedStatus::stale,{}};
+        const auto observed=detail::contents(chain_.back().get());
+        if(!current()) return {DedicatedStatus::stale,{}};
+        if(observed==detail::DirectoryContents::occupied) return {DedicatedStatus::occupied,{}};
+        if(observed!=detail::DirectoryContents::emptyNow) return {DedicatedStatus::unavailable,{}};
+        dedicated_=std::make_shared<const detail::DedicatedScope>(
+            detail::DedicatedScope{detail::currentOwner(),id_,selectionEpoch});
+        return {DedicatedStatus::emptyNow,EmptyFolderReceipt(dedicated_)};
+    } catch(...) {return {DedicatedStatus::unavailable,{}};}
+
+    // Same reviewed selection and epoch, NOT "still empty". Independent
+    // create-new and final no-replace publication remain required.
+    [[nodiscard]] bool sameReviewedSelection(const EmptyFolderReceipt& receipt,
+                                             std::uint64_t epoch) const noexcept try {
+        const auto& scope=receipt.scope_;
+        return scope && scope==dedicated_ && scope->owner==detail::currentOwner() &&
+               scope->selectionEpoch==epoch && current()==scope->destination;
+    } catch(...) {return false;}
+    void invalidateDedicatedReview() noexcept {dedicated_.reset();}
+
 private:
     friend OpenResult openExisting(std::wstring_view) noexcept;
     Directory(std::vector<detail::Handle> h,FileIdentity id,detail::NtOpen open,std::wstring leaf) noexcept
@@ -266,6 +361,7 @@ private:
     detail::NtOpen open_{};
     std::wstring leaf_;
     std::shared_ptr<const detail::StagingScope> staging_;
+    std::shared_ptr<const detail::DedicatedScope> dedicated_;
 };
 struct OpenResult {
     Status status{Status::openFailed};

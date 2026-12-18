@@ -114,6 +114,49 @@ int wmain(int argc,wchar_t** argv) try {
     const wchar_t hidden[]{L'C',L':',L'\\',L'a',L'\0',L'b'};
     need(dst::openExisting({hidden,6}).status==dst::Status::unsafeName,"embedded NUL accepted");
     need(retained.current()==observed,"later denied probes changed the selected handle");
+    {
+        const auto intended=root/L"dedicated-empty";
+        auto folder=dst::openExisting(intended.native());
+        auto reopened=dst::openExisting(intended.native());
+        auto hidden=dst::openExisting((root/L"dedicated-hidden").native());
+        auto linked=dst::openExisting((root/L"dedicated-link").native());
+        need(folder.directory && reopened.directory && hidden.directory && linked.directory,
+             "dedicated folder fixture identity setup failed");
+        auto& selectedFolder=*folder.directory;
+        constexpr auto action=dst::DedicatedChoice::ownerConfirmed;
+        need(!selectedFolder.reviewDedicatedFolder(dst::DedicatedChoice::none,7).receipt &&
+             !selectedFolder.reviewDedicatedFolder(action,0).receipt,"unscoped selection got an empty receipt");
+        auto review=selectedFolder.reviewDedicatedFolder(action,7);
+        need(review.status==dst::DedicatedStatus::emptyNow && review.receipt &&
+             selectedFolder.sameReviewedSelection(*review.receipt,7) &&
+             !selectedFolder.sameReviewedSelection(*review.receipt,8) &&
+             !reopened.directory->sameReviewedSelection(*review.receipt,7),
+             "actual empty directory receipt escaped selection scope or epoch");
+        bool offOwner{};
+        std::jthread foreign([&]{offOwner=selectedFolder.sameReviewedSelection(*review.receipt,7);});
+        foreign.join();
+        need(!offOwner,"receipt allowed use from another owner");
+        need(hidden.directory->reviewDedicatedFolder(action,7).status==dst::DedicatedStatus::occupied &&
+             linked.directory->reviewDedicatedFolder(action,7).status==dst::DedicatedStatus::occupied,
+             "hidden or reparse child was ignored in the occupancy check");
+
+        // A receipt must not be interpreted as a lock against later content.
+        const auto late=intended/L"later-entry";
+        need(fs::create_directory(late) && selectedFolder.sameReviewedSelection(*review.receipt,7),
+             "fixture couldn't demonstrate late content under the same selected handle");
+        auto later=selectedFolder.reviewDedicatedFolder(action,8);
+        need(later.status==dst::DedicatedStatus::occupied && !later.receipt &&
+             !selectedFolder.sameReviewedSelection(*review.receipt,7),
+             "new review failed to see late content or retire the old generation");
+        need(fs::remove(late),"fixture cleanup failed");
+        auto next=selectedFolder.reviewDedicatedFolder(action,9);
+        need(next.status==dst::DedicatedStatus::emptyNow && next.receipt &&
+             selectedFolder.sameReviewedSelection(*next.receipt,9),
+             "new empty scan failed to reset enumeration position");
+        selectedFolder.invalidateDedicatedReview();
+        need(!selectedFolder.sameReviewedSelection(*next.receipt,9),"explicit invalidation left a usable receipt");
+        std::puts("PASS read-only dedicated-folder observation: empty, hidden/junction occupied, exact selection epoch, late content and invalidation");
+    }
     std::puts("PASS rooted NTFS identity: intermediate/final reparse denied, pre-existing DELETE denied, ancestor rename blocked until release, replacement distinct");
     std::puts("PASS explicit scoped same-ID staging open: no implicit/mismatched/replayed/foreign/revoked authority; real NTFS AddFile ACL denial");
     return 0;
