@@ -32,6 +32,8 @@
 
 - **Mac 试听设备切换：**[Apple Silicon 工作台回归](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50225542421/job/154903055853)先复现选择后立即播放被迟到通知断开，再验证修复及可选 AUHAL 应用链接。未改变手动断开与无默认回退的要求；未以实体耳机或扬声器试听。
 
+- **Windows 确切输入行与授权试验：**独立配置从 WinRT 列表显式选择麦克风，同名设备、换回原行或刷新后旧点击不触发授权。[Windows Server 2022 x64](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50225524964/job/154902998834)验证同一 EXE 链接与假端口实窗。不开真实系统授权、不接设备录音，不改变普通版和之前冻结的试验说明。
+
 ### Windows 便携 ZIP 与麦克风许可夹具
 
 - Windows 常规 ZIP 的打包和下载验包都核查程序与计量 DLL 的普通及延迟导入；诊断暂存可报告外部 VC++ 依赖，但不能因此生成常规 ZIP。原运行库版的两份真实二进制被拦；已交付的静态 VC++ 版两份二进制通过重新暂存、只在本地生成常规 ZIP、解包前重扫。未重新打包发布或修改已交付版本。[维护流程](acceptance/D8-reproducible-archive.md)

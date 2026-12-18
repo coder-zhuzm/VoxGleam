@@ -77,6 +77,15 @@ public:
         if (readers.capturePreview.reader && readers.capturePreview.executor) {
             capturePreview_=std::make_unique<WinCaptureInterfacePreview>(std::move(readers.capturePreview));
             addAndMakeVisible(*capturePreview_);
+#ifdef VOXGLEAM_WIN_EXACT_CONSENT_ROW
+            if (consentCheck_) {
+                const juce::Component::SafePointer<WinCaptureInterfacePreview> preview(capturePreview_.get());
+                consentCheck_->exactRow=[preview] {
+                    const auto s=preview?preview->currentConsentRow():WinCaptureInterfacePreview::Selection{};
+                    return WinMicConsentCheck::ViewRow{s.catalog,s.slot,s.visit};
+                };
+            }
+#endif
         }
         update();
     }
@@ -114,7 +123,7 @@ public:
         output_.setBounds(top);
         note_.setBounds(getLocalBounds().withTrimmedTop(34).removeFromTop(26));
 #if defined(VG_HAS_MIC_CONSENT_CHECK)
-        if (consentCheck_) consentCheck_->setBounds(getLocalBounds().withTrimmedTop(68).removeFromTop(64));
+        if (consentCheck_) consentCheck_->setBounds(getLocalBounds().withTrimmedTop(capturePreview_?159:68).removeFromTop(64));
 #endif
         if (privacy_) privacy_->setBounds(getLocalBounds().withTrimmedTop(68).removeFromTop(105));
         if (capturePreview_)

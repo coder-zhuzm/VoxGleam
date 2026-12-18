@@ -10,6 +10,16 @@ namespace desktop {
 class WinCaptureInterfacePreview final : public juce::Component, private juce::Timer {
     using CapturePorts=voxgleam::recording::windows_capture::RefreshPorts;
 public:
+#ifdef VOXGLEAM_WIN_EXACT_CONSENT_ROW
+    struct Selection { std::uint64_t catalog{},slot{},visit{}; };
+    // Local opaque view coordinates, never an interface path or permission.
+    // visit distinguishes A -> B -> A between two observations.
+    [[nodiscard]] Selection currentConsentRow() const {
+        if (!active_ || !isShowing() || !selected_ || selected_!=list_.getSelectedId()
+            || exhausted_ || status_!=Status::listed) return {};
+        return scope_;
+    }
+#endif
     explicit WinCaptureInterfacePreview(CapturePorts ports) : refresh_(std::move(ports)) {
         addAndMakeVisible(title_); addAndMakeVisible(list_); addAndMakeVisible(ask_);
         addAndMakeVisible(cancel_); addAndMakeVisible(note_);
@@ -121,7 +131,13 @@ private:
         const auto row=std::find_if(rows_.begin(),rows_.end(),[&](const auto& x){return x.id==id;});
         if (active_ && refresh_.state()==State::idle && row!=rows_.end() &&
             session_.choose(row->item.refreshed,row->item.slot)) {
-            selected_=id; // display only; discard the exact path immediately
+#ifdef VOXGLEAM_WIN_EXACT_CONSENT_ROW
+            if (selected_!=id && !exhausted_) {
+                if (scope_.visit==std::numeric_limits<std::uint64_t>::max()) exhausted_=true;
+                else scope_={row->item.refreshed,static_cast<std::uint64_t>(row->item.slot),scope_.visit+1};
+            }
+#endif
+            selected_=id; // discard the exact path immediately
         }
         list_.setSelectedId(selected_,juce::dontSendNotification);
         update();
@@ -161,5 +177,9 @@ private:
     Status status_{Status::idle};
     int lastMenuId_{},selected_{};
     bool active_{};
+#ifdef VOXGLEAM_WIN_EXACT_CONSENT_ROW
+    Selection scope_{};
+    bool exhausted_{};
+#endif
 };
 }

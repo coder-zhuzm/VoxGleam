@@ -22,7 +22,7 @@ class WinMicConsentCheck final : public juce::Component, private juce::Timer {
     static juce::String tr(const char* s) {return juce::String::fromUTF8(s);}
     struct Owner {
         consent::Ledger ledger;
-        Id epoch{1},catalog{},row{};
+        Id epoch{1},catalog{},row{},visit{};
         bool visible{},stopped{},inCall{};
         void* peer{};
         std::optional<Context> bound;
@@ -83,14 +83,24 @@ public:
         stopTimer();
         owner_->stopped=true;owner_->invalidate();owner_->ledger.shutdown();
     }
+#ifdef VOXGLEAM_WIN_EXACT_CONSENT_ROW
+    struct ViewRow { Id catalog{},row{},visit{}; };
+    // This profile has no generic inventory fallback, even without the reader.
+    std::function<ViewRow()> exactRow;
+#endif
     void updateScope(bool visible,Id catalog,Id row) {
+        Id visit{};
+#ifdef VOXGLEAM_WIN_EXACT_CONSENT_ROW
+        const auto selected=visible && exactRow?exactRow():ViewRow{};
+        catalog=selected.catalog;row=selected.row;visit=selected.visit;
+#endif
         auto* p=getPeer();void* window=p?p->getNativeHandle():nullptr;
         auto hold=owner_;
-        if (hold->visible==visible && hold->catalog==catalog && hold->row==row && hold->peer==window) return;
+        if (hold->visible==visible && hold->catalog==catalog && hold->row==row && hold->visit==visit && hold->peer==window) return;
         // Publish the replacement scope before invalidating. Unsubscribing a
         // prior WinRT object may reenter this STA and change/destroy the page.
         juce::Component::SafePointer<WinMicConsentCheck> safe(this);
-        hold->visible=visible;hold->catalog=catalog;hold->row=row;hold->peer=window;
+        hold->visible=visible;hold->catalog=catalog;hold->row=row;hold->visit=visit;hold->peer=window;
         hold->invalidate();
         if (safe) safe->render(false,false);
     }
@@ -98,12 +108,22 @@ public:
         auto r=getLocalBounds();request_.setBounds(r.removeFromTop(28).removeFromLeft(230));label_.setBounds(r);
     }
 private:
+    bool syncCurrentView() {
+#ifdef VOXGLEAM_WIN_EXACT_CONSENT_ROW
+        juce::Component::SafePointer<WinMicConsentCheck> safe(this);
+        updateScope(isShowing(),0,0);
+        return safe!=nullptr;
+#else
+        return true;
+#endif
+    }
     void invalidateAndRender(const std::shared_ptr<Owner>& hold) {
         juce::Component::SafePointer<WinMicConsentCheck> safe(this);
         hold->invalidate();
         if (safe) safe->render(false,true);
     }
     void arm() {
+        if (!syncCurrentView()) return;
         auto hold=owner_;
         if (!hold->available() || hold->inCall || !ports_.identity) return;
         const auto identity=ports_.identity(hold->peer);
@@ -115,6 +135,7 @@ private:
         catch (...) { hold->invalidate(); }
     }
     void submit() {
+        if (!syncCurrentView()) return;
         auto hold=owner_;
         if (hold->inCall || !hold->gesture || !hold->bound || !hold->available()) return;
         const auto click=std::move(*hold->gesture);hold->gesture.reset();
@@ -130,15 +151,16 @@ private:
         hold->inCall=true;
         try {(void)hold->ledger.submit(click,ctx,factory(hold->peer));} catch (...) {hold->ledger.cancel();}
         hold->inCall=false;
-        if (safe) safe->render(false,hold->available() && hold->bound==ctx);
+        if (safe && safe->syncCurrentView()) safe->render(false,hold->available() && hold->bound==ctx);
     }
     void timerCallback() override {
+        if (!syncCurrentView()) return;
         auto hold=owner_;
         if (hold->inCall || hold->stopped) return;
         juce::Component::SafePointer<WinMicConsentCheck> safe(this);
         hold->inCall=true;hold->ledger.tick();
         bool allowed=false;
-        if (safe && hold->available() && hold->bound && hold->ledger.phase()==Phase::eligibleForRead) {
+        if (safe && safe->syncCurrentView() && hold->available() && hold->bound && hold->ledger.phase()==Phase::eligibleForRead) {
             auto ctx=*hold->bound;
             auto* p=safe->getPeer();
             const auto identity=safe->ports_.identity(hold->peer);
@@ -148,14 +170,19 @@ private:
             else hold->invalidate();
         }
         hold->inCall=false;
-        if (safe) safe->render(allowed,hold->bound.has_value()&&!hold->gesture);
+        if (safe && safe->syncCurrentView()) safe->render(allowed && hold->bound.has_value(),hold->bound.has_value()&&!hold->gesture);
     }
     void render(bool allowed,bool attempted) {
         auto& h=*owner_;
         const auto phase=h.ledger.phase();
         const bool pending=phase==Phase::waiting || phase==Phase::retiring;
         request_.setEnabled(h.available() && !pending && !h.inCall);
-        label_.setText(!h.available()?tr("请在本页选择输入。此操作不录音。"):
+#ifdef VOXGLEAM_WIN_EXACT_CONSENT_ROW
+        const auto empty=tr("请刷新「录音输入预览」并选择麦克风。此操作不录音。");
+#else
+        const auto empty=tr("请在本页选择输入。此操作不录音。");
+#endif
+        label_.setText(!h.available()?empty:
             phase==Phase::waiting?tr("等待 Windows 返回；未开启录音"):
             phase==Phase::retiring?tr("等待上次系统请求结束；不会重试"):
             allowed?tr("本次复查允许；不代表设备可用，未开启录音"):
