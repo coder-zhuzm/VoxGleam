@@ -290,6 +290,9 @@ private:
 #if defined(VOXGLEAM_COMPILE_WINDOWS_CAPTURE_EXACT_DIAGNOSTIC)
 // Nonprompting post-activation observation only; not an activation permit.
 [[nodiscard]] bool recheckNativeExactDiagnostic(Ledger&,Context) noexcept;
+// Nonprompting owner/expiry/latch comparison only, used after the fresh
+// review at the final native dispatch boundary. No fresh OS status query.
+[[nodiscard]] bool nativeExactDiagnosticMonitorCurrent(Ledger&,Context) noexcept;
 #endif
 #endif
 #endif

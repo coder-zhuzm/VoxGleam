@@ -135,14 +135,13 @@ bool NativeTrial::submitAppRequest(const consent::Gesture& click,void* ownerHwnd
 } catch(...) {return false;}
 bool NativeTrial::testSelectedOnExplicitAction(bool directPress) noexcept {
     return impl_->owner.testSelected(directPress,consent::completeNativeLocalReview,
-        [](const inventory::NativeSelection& exact,consent::Context scope,consent::Time began)
+        consent::nativeExactDiagnosticMonitorCurrent,
+        [](const inventory::NativeSelection& exact,consent::Context scope,const auto& finalCheck)
             noexcept -> std::unique_ptr<detail::Attempt> {
             const auto path=exact.exact_.target_.pathForActivation();
             auto attempt=std::unique_ptr<WindowsAttempt>(new(std::nothrow) WindowsAttempt(nativeProcessSlot));
             if(!attempt || !attempt->submit(path,&ActivateAudioInterfaceAsync,[&]() noexcept {
-                const auto now=std::chrono::steady_clock::now();
-                return now>=began && now-began<std::chrono::milliseconds(750) &&
-                       sameForegroundSta(scope) && exact.live();
+                return sameForegroundSta(scope) && finalCheck() && exact.live();
             })) return {};
             return attempt;
         });

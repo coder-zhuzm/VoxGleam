@@ -42,9 +42,8 @@ public:
     }
     // A distinct, direct owner action. Does not accept cached status, a
     // fabricated approval, or an externally supplied second-click token.
-    template<class Read,class Submit>
-    [[nodiscard]] bool testSelected(bool directPress,Read&& read,Submit&& submit) noexcept try {
-        static_assert(noexcept(submit(std::declval<const Selection&>(),consent::Context{},consent::Time{})));
+    template<class Read,class Monitor,class Submit>
+    [[nodiscard]] bool testSelected(bool directPress,Read&& read,Monitor&& monitor,Submit&& submit) noexcept try {
         if(!owner() || inCall_ || pending_ || !directPress) return false;
         CallFrame guard(inCall_);
         const auto exact=view_.currentBound();
@@ -56,7 +55,11 @@ public:
         // The typed submitter performs its last non-pumping check on this
         // same row. A later topology notification can retire any outcome,
         // but cannot retroactively retract an already issued OS call.
-        auto pending=submit(exact->row,exact->scope,began);
+        const auto finalCheck=[&]() noexcept {
+            return view_.recheck(exact,monitor) && within(began,std::chrono::milliseconds(750));
+        };
+        static_assert(noexcept(submit(std::declval<const Selection&>(),consent::Context{},finalCheck)));
+        auto pending=submit(exact->row,exact->scope,finalCheck);
         if(!pending) return false;
         started_=began;
         pending_=std::move(pending);

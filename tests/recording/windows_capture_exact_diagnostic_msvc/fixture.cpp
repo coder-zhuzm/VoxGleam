@@ -16,6 +16,9 @@ struct LocalReviewFixture {
         return l.consumeLocalReview(g,x,[](const Port&,Context) noexcept {return true;});
     }
     static bool recheck(Ledger& l,Context x) noexcept {return l.observedAllowedNow(x);}
+    static bool monitor(Ledger& l,Context x) noexcept {
+        return l.owner() && l.context_==x && l.approved_ && l.port_->monitorCurrent();
+    }
 };
 }
 namespace {
@@ -27,8 +30,8 @@ void need(bool yes,const char* label) {if(!yes) throw std::runtime_error(label);
 struct Calls {
     unsigned requests{},reads{},submissions{},polls{};
     c::Access access{c::Access::allowed};
-    bool done{},supply{true};
-    std::function<void()> duringCheck,duringPoll;
+    bool done{},supply{true},unrevoked{true};
+    std::function<void()> duringCheck,duringPoll,beforeDispatch;
 };
 class Permission final : public c::Port {
 public:
@@ -39,7 +42,7 @@ public:
         return c::Launch::pending;
     }
     std::optional<c::Terminal> poll() noexcept override {return c::Terminal{c::Access::allowed};}
-    bool monitorCurrent() const noexcept override {return true;}
+    bool monitorCurrent() const noexcept override {return calls_.unrevoked;}
     c::Access check() noexcept override {
         ++calls_.reads;
         if(calls_.duringCheck) calls_.duringCheck();
@@ -80,9 +83,11 @@ struct Rig {
         need(!poll(),"first request generated an activation receipt");
     }
     bool start(bool direct=true) noexcept {
-        return trial.testSelected(direct,c::LocalReviewFixture::read,[&](const auto& row,c::Context used,c::Time)
+        return trial.testSelected(direct,c::LocalReviewFixture::read,c::LocalReviewFixture::monitor,
+                     [&](const auto& row,c::Context used,const auto& finalCheck)
                      noexcept -> std::unique_ptr<d::detail::Attempt> {
-            if(used!=scope || !row.live()) return {};
+            if(calls.beforeDispatch) calls.beforeDispatch();
+            if(used!=scope || !finalCheck() || !row.live()) return {};
             ++calls.submissions;
             return calls.supply?std::unique_ptr<Pending>(new(std::nothrow) Pending(calls)):nullptr;
         });
@@ -131,6 +136,13 @@ int main() try {
         r.arm();
         r.calls.duringCheck=[&]{current+=std::chrono::milliseconds(750);};
         need(!r.start() && !r.calls.submissions,"late distinct gesture submitted");
+    }
+    {
+        Rig r;
+        r.arm();
+        r.calls.beforeDispatch=[&]{r.calls.unrevoked=false;};
+        need(!r.start() && !r.calls.submissions && r.calls.reads==1,
+             "known permission loss after fresh read crossed final OS submit boundary");
     }
     {
         Rig r;

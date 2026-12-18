@@ -157,6 +157,14 @@ struct NativeLocalReviewAccess {
     static bool recheck(Ledger& ledger,Context scope) noexcept {
         return ledger.observedAllowed(scope,&isExactOwner);
     }
+    static bool monitorCurrent(Ledger& ledger,Context scope) noexcept {
+        if(!ledger.owner() || ledger.insidePort_ || ledger.stopped_ || ledger.pending_ || ledger.context_!=scope ||
+           !ledger.approved_ || !ledger.young(*ledger.approved_,Ledger::approvalAge)) return false;
+        const auto retained=ledger.port_;
+        const auto fence=ledger.fence_;
+        return retained && retained->monitorCurrent() && isExactOwner(*retained,scope) &&
+               ledger.fence_==fence && retained->monitorCurrent();
+    }
 #endif
 private:
     static bool isExactOwner(const Port& port,Context scope) noexcept {
@@ -172,6 +180,9 @@ LocalReviewResult completeNativeLocalReview(Ledger& ledger,const LocalReviewGest
 #if defined(VOXGLEAM_COMPILE_WINDOWS_CAPTURE_EXACT_DIAGNOSTIC)
 bool recheckNativeExactDiagnostic(Ledger& ledger,Context scope) noexcept {
     return NativeLocalReviewAccess::recheck(ledger,scope);
+}
+bool nativeExactDiagnosticMonitorCurrent(Ledger& ledger,Context scope) noexcept {
+    return NativeLocalReviewAccess::monitorCurrent(ledger,scope);
 }
 #endif
 #endif
