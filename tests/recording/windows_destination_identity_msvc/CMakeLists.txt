@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.22)
+project(VoxGleamWindowsDestinationIdentity LANGUAGES CXX)
+if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+  message(FATAL_ERROR "Use native Windows x64 MSVC")
+endif()
+include(CTest)
+add_executable(vg_windows_destination_identity fixture.cpp)
+target_compile_features(vg_windows_destination_identity PRIVATE cxx_std_20)
+target_include_directories(vg_windows_destination_identity PRIVATE "../../..")
+target_compile_definitions(vg_windows_destination_identity PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)
+target_compile_options(vg_windows_destination_identity PRIVATE /utf-8 /W4 /permissive-)
+add_test(NAME vg_windows_destination_identity
+  COMMAND powershell.exe -NoProfile -NonInteractive -File
+    "${CMAKE_CURRENT_LIST_DIR}/run_fixture.ps1" "$<TARGET_FILE:vg_windows_destination_identity>")
+set_tests_properties(vg_windows_destination_identity PROPERTIES TIMEOUT 30)
