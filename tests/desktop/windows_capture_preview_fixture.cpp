@@ -2,6 +2,7 @@
 // Never read a real device list, request permission, or create a stream.
 #include "apps/desktop/win_device_picker_panel.hpp"
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <stdexcept>
 namespace cap=voxgleam::recording::windows_capture;

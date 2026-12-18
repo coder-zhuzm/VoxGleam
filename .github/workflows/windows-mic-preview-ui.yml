@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 jobs:
-  windows-native:
+  windows-fixture:
     runs-on: windows-2022
     timeout-minutes: 25
     steps:
@@ -19,7 +19,7 @@ jobs:
           if ($sha -ne 'd6181bde38d858c283c3b7bf699ce6340c050b5d') { throw "JUCE revision mismatch" }
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER=ON -DVOXGLEAM_ENABLE_WINDOWS_CAPTURE_INTERFACE_PREVIEW=ON -DVOXGLEAM_BUILD_WINDOWS_CAPTURE_PREVIEW_FIXTURE=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$pwd/JUCE"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build --config Release --target VoxGleamDesktop VGWindowsCapturePreviewFixture vg_windows_input_refresh_async vg_windows_input_row_lifetime --parallel 3
+          cmake --build build --config Release --target VGWindowsCapturePreviewFixture vg_windows_input_refresh_async vg_windows_input_row_lifetime --parallel 3
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ctest --test-dir build -C Release -R "^vg_windows_input_(refresh_async|row_lifetime)$" --no-tests=error --output-on-failure -V
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
