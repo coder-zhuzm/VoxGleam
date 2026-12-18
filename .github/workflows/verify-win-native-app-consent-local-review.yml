@@ -1,0 +1,26 @@
+name: Windows same-object app-permission diagnostic review
+on:
+  push:
+    branches: ['verify/win-native-app-consent-local-review-20261218']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: cf9d5d50f48b23a365152d4cdf802d23d87e5565
+          persist-credentials: false
+      - name: Link real NativePort; exercise fake ledger and native refusal only
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne 'cf9d5d50f48b23a365152d4cdf802d23d87e5565') {throw "wrong source"}
+          Write-Host "VG_CANONICAL_SOURCE=$(git rev-parse HEAD)"
+          cmake -S tests/recording/windows_mic_local_review_msvc -B build-review -A x64
+          if ($LASTEXITCODE) {throw "configure"}
+          cmake --build build-review --config Release
+          if ($LASTEXITCODE) {throw "build"}
+          ctest --test-dir build-review -C Release -V --output-on-failure
+          if ($LASTEXITCODE) {throw "mocked local review regression"}
