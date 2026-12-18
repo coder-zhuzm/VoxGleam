@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{40}$')][string]$SourceSha,
-  [Parameter(Mandatory=$true)][string]$Scratch
+  [Parameter(Mandatory=$true)][string]$Scratch,
+  [switch]$VerifySourceOnly
 )
 $ErrorActionPreference = 'Stop'
 function run([string]$exe,[string[]]$argList) {
@@ -26,11 +27,27 @@ Write-Host "Runner OS: $($os.Caption) $($os.Version); architecture: $($os.OSArch
 if (![Environment]::Is64BitProcess) { throw 'Expected a native x64 PowerShell process.' }
 $pin=$SourceSha
 $src=Join-Path $work 'src'
-fetchPinned $src 'https://github.com/coder-zhuzm/VoxGleam.git' $pin
+run git @('init','-q',$src)
+run git @('-C',$src,'remote','add','origin','https://github.com/coder-zhuzm/VoxGleam.git')
+run git @('-C',$src,'config','remote.origin.promisor','true')
+run git @('-C',$src,'config','remote.origin.partialclonefilter','blob:none')
+# Do not fetch user-selected refs. Snapshot the trusted main history first.
+$trustedRef='refs/remotes/origin/main'
+run git @('-C',$src,'fetch','-q','--filter=blob:none','--no-tags','origin',"+refs/heads/main:$trustedRef")
+$observedMain=git -C $src rev-parse "${trustedRef}^{commit}"
+if ($LASTEXITCODE -ne 0 -or $observedMain -cnotmatch '^[a-f0-9]{40}$') { throw 'Cannot resolve the observed trusted main commit.' }
+Write-Host "Observed trusted main: $observedMain"
+# Search locally collected commit ancestry. Don't lazy-fetch candidate IDs from GitHub.
+& git --no-lazy-fetch -C $src merge-base --is-ancestor $pin $observedMain 2>$null
+if ($LASTEXITCODE -ne 0) { throw 'Rejected source SHA: not a commit reachable from observed main.' }
+run git @('-C',$src,'checkout','-q','--detach',$pin)
+$actual=git -C $src rev-parse HEAD
+if ($LASTEXITCODE -ne 0 -or $actual -cne $pin) { throw 'Source checkout pin mismatch.' }
 $tree=git -C $src rev-parse 'HEAD^{tree}'
 if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '^[a-f0-9]{40}$') { throw 'Expected immutable source tree.' }
 run git @('-C',$src,'diff','--quiet','HEAD','--')
 Write-Host "Source HEAD: $pin; tree: $tree; recipe commit: $recipeSha"
+if ($VerifySourceOnly) { return }
 $j=Join-Path $work 'juce'
 $e=Join-Path $work 'ebur128'
 $s=Join-Path $work 'proof'
@@ -121,8 +138,8 @@ $notice+=[Environment]::NewLine+'许可证保存在内层 ZIP 的 licenses/。�
 Set-Content -LiteralPath (Join-Path $packet 'TRYOUT.zh-CN.md') -Value $notice -Encoding utf8
 $expected=@($leaf,'TRYOUT.zh-CN.md','SHA256SUMS.txt') | Sort-Object
 $actual=@(Get-ChildItem -LiteralPath $packet -Force)
-if (@($actual | Where-Object PSIsContainer).Count -ne 0 -or
-    @((Compare-Object $expected @($actual.Name | Sort-Object))).Count -ne 0) {
+$delta=@(Compare-Object -ReferenceObject $expected -DifferenceObject @($actual.Name | Sort-Object))
+if (@($actual | Where-Object PSIsContainer).Count -ne 0 -or $delta.Count -ne 0) {
   throw 'Only the validated portable ZIP and two documentation files may enter artifact staging.'
 }
 Write-Host "PORTABLE_TEST_SHA256 $zipHash $leaf"
