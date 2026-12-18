@@ -1,0 +1,28 @@
+name: D6 product recovery handoff Workbench proof
+on:
+  push:
+    branches: ['verify/d6-recovery-handoff-product-20261218']
+permissions:
+  contents: read
+jobs:
+  apple-silicon:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: '948c1e86e515d24b118a4ff63c77f1cdd588b61c'
+          persist-credentials: false
+      - name: Configure pinned product desktop and window fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '948c1e86e515d24b118a4ff63c77f1cdd588b61c'
+          juce="$RUNNER_TEMP/vox-juce"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DBUILD_TESTING=ON -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_WORKBENCH_RECOVERY_FIXTURE=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+      - name: Build application plus opted-in recovery window fixtures
+        run: cmake --build build --target VoxGleamDesktop vg_workbench_recovery_guide vg_recovery_handoff_panel --parallel 3
+      - name: Run exact product and isolated fixture in native GUI session
+        run: ctest --test-dir build -R '^vg_(workbench_recovery_guide|recovery_handoff_panel)_window$' --no-tests=error --output-on-failure -V
