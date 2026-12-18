@@ -51,7 +51,9 @@ private:
 };
 }
 
-int main() try {
+int main(int argc,char** argv) try {
+    const bool emitFixture=argc==2 && std::string_view(argv[1])=="--emit-fixture-json";
+    if (argc!=1 && !emitFixture) return 2;
     const Scratch scratch;
     const auto root=fs::canonical(scratch.path()); // macOS /var or /tmp can itself be an alias.
     const auto source=root/"synthetic-original.wav";
@@ -243,6 +245,13 @@ int main() try {
     const auto accepted=next.stage(R"({"schemaVersion":1,"params":{"hpfHz":75}})").preview;
     expect(next.apply(accepted,review::Consent::confirmedLocally)==review::Error::ok &&
            !sv::AcceptedDraft::capture(precise,accepted),"reject values that would silently round");
+    // Hand only this fixture's synthetic on-disk export to the standalone
+    // verifier. No caller path, real project or application is used.
+    if (emitFixture && !failures) {
+        std::cout<<get(out);
+        std::cout.flush();
+        if (!std::cout) return 2;
+    }
     return failures ? 1 : 0;
 } catch (...) {
     std::cerr<<"isolated suggestion snapshot fixture failed\n";

@@ -64,7 +64,8 @@ public:
         // v1 paste schema; never save a different set than was approved.
         dsp::Params roundTrip;
         roundTrip.outputDb=p.outputDb;
-        if (review::detail::Reader(json).read(roundTrip)!=review::Error::ok || roundTrip!=p) return {};
+        if (review::detail::Reader(json,review::detail::Reader::Coverage::completeTone)
+                .read(roundTrip)!=review::Error::ok || roundTrip!=p) return {};
         return AcceptedDraft(lastExplicitlyApplied,std::move(json));
     }
 

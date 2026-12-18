@@ -6,8 +6,10 @@ import sys
 import tempfile
 
 EXE = Path(sys.argv[1]).resolve(strict=True)
+SNAPSHOT_WRITER = Path(sys.argv[2]).resolve(strict=True) if len(sys.argv) == 3 else None
 MODE = ("--review-paired-stdin", "--baseline", "saved-tone-v1")
 NEUTRAL = ("--review-saved-stdin", "--baseline", "neutral-v1")
+VERIFY = ("--verify-saved-tone-stdin",)
 SECRET = b"private-synthetic-marker"
 FENCE = b"\x60" * 3
 TONE = {
@@ -92,7 +94,37 @@ def test(folder: Path) -> None:
     rejected_pipe = subprocess.run([EXE, *MODE], input=baseline + proposal,
                                    cwd=folder, capture_output=True, timeout=8)
     assert rejected_pipe.returncode == 3 and not rejected_pipe.stdout
-    print(f"PASS {cases+1} CLI cases: saved and neutral diffs, byte boundaries, untouched inputs, no app authority")
+    verified, _ = run(baseline, 0, VERIFY)
+    assert json.loads(verified) == {
+        "schemaVersion": 1, "kind": "offline-saved-tone-verification", "format": "saved-tone-v1",
+        "status": "valid", "parameterCount": 13, "projectBound": False, "applied": False, "applicable": False,
+    }
+    # All fields are required, including zero-valued/inactive bands.
+    for missing in TONE:
+        sparse = {key: value for key, value in TONE.items() if key != missing}
+        assert f"missing {missing}.".encode() in run(suggestion(sparse), 4, VERIFY)[1]
+    for valid in (suggestion({**TONE, "hpfHz": None}), baseline.ljust(4096, b" "), baseline + b"\r\n"):
+        assert run(valid, 0, VERIFY)[0] == verified
+    for bad in (proposal, suggestion({**TONE, "hpfHz": 0}), suggestion({**TONE, "comp.ratio": 12}),
+                suggestion(TONE, project=SECRET.decode()), baseline + proposal, baseline + b"\0",
+                FENCE+b"json\n"+baseline+b"\n"+FENCE+b"\n", report, verified,
+                baseline.replace(b'"schemaVersion": 1', b'"schemaVersion": 2'),
+                baseline.replace(b'"hpfHz": 75', b'"hpfHz": 75, "hpfHz": 95')):
+        run(bad, 4, VERIFY)
+    run(verified, 4, NEUTRAL)
+    run(proposal, 0, NEUTRAL)  # still valid for the original one-file review
+    run(baseline.ljust(4097, b" "), 3, VERIFY)
+    run(baseline, 3, VERIFY, offset=1)
+    run(baseline, 2, VERIFY + ("--format", "explain-v1"))
+    good_then_pipe = subprocess.run([EXE, *VERIFY], input=baseline, cwd=folder,
+                                    capture_output=True, timeout=8)
+    assert good_then_pipe.returncode == 3 and not good_then_pipe.stdout
+    if SNAPSHOT_WRITER:
+        emitted = subprocess.run([SNAPSHOT_WRITER, "--emit-fixture-json"], cwd=folder,
+                                 capture_output=True, timeout=25, check=True)
+        assert not emitted.stderr and json.loads(emitted.stdout)["params"]["hpfHz"] == 75
+        assert run(emitted.stdout, 0, VERIFY)[0] == verified
+    print(f"PASS {cases+2} CLI cases: verify complete drafts, saved/neutral diffs, no app authority")
 
 
 with tempfile.TemporaryDirectory(prefix="voxgleam-cli-saved-synthetic-") as temp:

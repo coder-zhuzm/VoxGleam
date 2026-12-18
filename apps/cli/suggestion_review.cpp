@@ -23,6 +23,7 @@ namespace dsp=voxgleam::dsp;
 constexpr std::size_t limit=4096; // Same upper bound as suggestion::Review.
 constexpr std::string_view inputFlag="--review-saved-stdin";
 constexpr std::string_view pairFlag="--review-paired-stdin";
+constexpr std::string_view verifyFlag="--verify-saved-tone-stdin";
 constexpr std::string_view baseFlag="--baseline";
 constexpr std::string_view neutral="neutral-v1";
 constexpr std::string_view snapshot="saved-tone-v1";
@@ -34,8 +35,10 @@ void usage(std::FILE* file) {
                " < approved-local-suggestion.json\n"
                "       voxgleam-suggestion-review --review-paired-stdin --baseline saved-tone-v1"
                " < paired-input.txt\n"
+               "       voxgleam-suggestion-review --verify-saved-tone-stdin"
+               " < saved-tone.json\n"
                "Pair: a complete saved v1 tone JSON followed by one v1 proposal.\n"
-               "Add --format explain-v1 to either operation for a local explanation and next step.\n"
+               "Add --format explain-v1 to a review operation for an explanation and next step.\n"
                "Read-only, offline parameter diff; no project or Apply authority.\n",file);
 }
 struct Stamp {
@@ -114,11 +117,22 @@ std::optional<std::size_t> baselineEnd(std::string_view pair) noexcept {
     return {};
 }
 
-std::optional<dsp::Params> readBaseline(std::string_view bytes) noexcept {
-    dsp::Params tone;
-    if (review::detail::Reader(bytes,review::detail::Reader::Coverage::completeTone).read(tone)
-        !=review::Error::ok) return {};
-    return tone;
+struct SavedTone {
+    dsp::Params tone{};
+    review::Error error=review::Error::syntax;
+    review::Problem problem{};
+};
+
+SavedTone readBaseline(std::string_view bytes) noexcept {
+    SavedTone checked;
+    const auto first=bytes.find_first_not_of(" \r\n\t");
+    // A saved snapshot is one bare object, just like the paired baseline.
+    // Fences are accepted for proposals only, not for saved-tone input.
+    if (first==std::string_view::npos || bytes[first]!='{') return checked;
+    review::detail::Reader reader(bytes,review::detail::Reader::Coverage::completeTone);
+    checked.error=reader.read(checked.tone);
+    checked.problem=reader.problem(checked.error);
+    return checked;
 }
 
 void writeChanges(std::ostream& out,const dsp::Params& before,const dsp::Params& after) {
@@ -237,8 +251,27 @@ std::string explain(const dsp::Params& before,const dsp::Params& after,std::stri
     out<<"}}\n";
     return out.str();
 }
-bool emit(const std::string& data) {
+bool emit(std::string_view data) {
     return std::fwrite(data.data(),1,data.size(),stdout)==data.size() && std::fflush(stdout)==0;
+}
+int verifySavedTone(std::string_view bytes) {
+    const auto checked=readBaseline(bytes);
+    if (checked.error!=review::Error::ok) {
+        if (checked.problem.hint==review::Hint::missingToneParameter) {
+            const auto field=checked.problem.parameter; // Only a fixed allowlist name, not input.
+            std::fprintf(stderr,"Saved tone refused: incomplete_saved_tone; missing %.*s. "
+                                "Use the complete JSON from Save parameters.\n",
+                         static_cast<int>(field.size()),field.data());
+        } else {
+            std::fprintf(stderr,"Saved tone refused: %s. Use one bare saved-tone v1 JSON object.\n",
+                         category(checked.error));
+        }
+        return rejected;
+    }
+    // A verification report must never be usable as the tone or an approval.
+    return emit("{\"schemaVersion\":1,\"kind\":\"offline-saved-tone-verification\","
+                "\"format\":\"saved-tone-v1\",\"status\":\"valid\",\"parameterCount\":13,"
+                "\"projectBound\":false,\"applied\":false,\"applicable\":false}\n") ? success : writeFailed;
 }
 } // namespace
 
@@ -251,7 +284,8 @@ int main(int argc,char** argv) try {
             std::string_view(argv[2])==baseFlag && std::string_view(argv[3])==mode;
     };
     const bool pair=has(pairFlag,snapshot);
-    if (!pair && !has(inputFlag,neutral)) {
+    const bool verify=argc==2 && std::string_view(argv[1])==verifyFlag;
+    if (!pair && !verify && !has(inputFlag,neutral)) {
         usage(stderr);  // No input inspection/read before the exact local-user operation.
         return usageError;
     }
@@ -275,6 +309,7 @@ int main(int argc,char** argv) try {
     }
 
     std::string_view proposal(input.data(),n);
+    if (verify) return verifySavedTone(proposal);
     dsp::Params baseline{};
     const auto baselineName=pair ? snapshot : neutral;
     const auto reportRejection=[&](const Explanation& hints) {
@@ -284,11 +319,11 @@ int main(int argc,char** argv) try {
     };
     if (pair) {
         const auto split=baselineEnd(proposal);
-        const auto saved=split ? readBaseline(proposal.substr(0,*split)) : std::nullopt;
-        if (!saved)
+        const auto saved=split ? readBaseline(proposal.substr(0,*split)) : SavedTone{};
+        if (saved.error!=review::Error::ok)
             return reportRejection({ExplainOutcome::rejected,"invalid_saved_tone_baseline",
                                     "use_complete_13_parameter_snapshot",true});
-        baseline=*saved;
+        baseline=saved.tone;
         proposal.remove_prefix(*split);
         // Account for the saved file's one optional record newline. Any
         // additional padding still counts against the existing proposal cap.

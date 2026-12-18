@@ -34,7 +34,7 @@ struct Preview {
 using Ticket = std::shared_ptr<const Preview>;
 // Optional editor guidance, never part of Apply authority. Offsets are bytes
 // into the exact submitted text; only names from the fixed allowlist escape.
-enum class Hint { none, decimal, eqNeedsFrequency };
+enum class Hint { none, decimal, eqNeedsFrequency, missingToneParameter };
 struct Problem {
     std::size_t offset{}, length{};
     std::string_view parameter{};
@@ -86,12 +86,19 @@ public:
         if (!version || !params || !token("}")) return Error::syntax;
         trim();
         if (!remaining_.empty()) return Error::syntax;
-        return dsp::valid(proposed) ? Error::ok : Error::outOfRange;
+        if (!dsp::valid(proposed)) return Error::outOfRange;
+        if (!missingTone_.empty()) {
+            valueProblem_.parameter=missingTone_;
+            valueProblem_.hint=Hint::missingToneParameter;
+            return Error::syntax;
+        }
+        return Error::ok;
     }
 private:
     const char* begin_;
     std::string_view remaining_;
     Coverage coverage_;
+    std::string_view missingTone_;
     Problem keyProblem_{}, rangeProblem_{}, valueProblem_{};
     static constexpr std::string_view spaces=" \n\r\t";
     void trim() noexcept {
@@ -180,7 +187,8 @@ private:
             }
         } while (token(","));
         for (const auto& field:allowed) {
-            if (coverage_==Coverage::completeTone && !field.seen) return Error::syntax;
+            if (coverage_==Coverage::completeTone && !field.seen && missingTone_.empty())
+                missingTone_=field.name;
             if (!field.value.length) continue;
             const auto value=*field.dest;
             const auto* band = field.name.starts_with("eq[0].") ? &p.eq[0] :

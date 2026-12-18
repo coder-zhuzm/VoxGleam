@@ -18,6 +18,16 @@ In a Windows cmd session use the same syntax with the executable's .exe suffix. 
 
 Do not import the diff report into the Workbench or make it a reusable preset. Its shape is deliberately incompatible with the Workbench's suggestion format. The intended handoff is for the person to view the diff and then paste the **original suggestion** into the Workbench, where Review stages it again against the real current offline draft and shows a fresh review for explicit Apply/Undo. A report never supplies a revision, a capability or any write authorization.
 
+## Verify a saved tone draft on its own
+
+To verify a JSON from the Workbench's **另存参数** (Save parameters) before reusing it as a paired baseline, no second proposal is needed:
+
+    voxgleam-suggestion-review --verify-saved-tone-stdin < saved-tone.json
+
+This operation uses the same inherited, regular-file input rules as neutral review (1–4096 bytes). In Windows cmd, use the .exe suffix. It accepts one bare v1 JSON object with all 13 tone parameter values, including inactive EQ settings; patches, fenced text, context wrappers and reports are not saved tone files. A missing known parameter is named on stderr, with exit 4. Bad input size or descriptor still exits 3. The optional explanation format is only for the review operations, not verification.
+
+On success, the separate `offline-saved-tone-verification` JSON reports `format: saved-tone-v1`, `status: valid`, `parameterCount: 13`, `projectBound: false`, `applied: false`, and `applicable: false`. No tone values, paths or input excerpts are echoed. This checks structure, completeness and ranges only, not authenticity, origin, audibility or which draft is open. Retain the original JSON for a later Workbench review or pair; never use the report in its place.
+
 ## Compare against an explicitly selected tone snapshot
 
 For a follow-up proposal, choose an earlier JSON written by **另存参数** in the offline suggestions pane. That action exports all 13 v1 tone values, not audio, output gain, paths, a project, or proof of what is currently open. The CLI accepts one already-opened regular file containing two documents in this order: a complete saved tone JSON, then the new proposal JSON. There is no path argument, second descriptor, fetch, shell execution or app connection in the tool itself.
