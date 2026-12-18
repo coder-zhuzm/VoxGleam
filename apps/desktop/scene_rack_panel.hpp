@@ -4,6 +4,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <functional>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -144,7 +145,7 @@ public:
     void workingConfigurationChanged() { changed(); }
     void syncSnapshot() {
         invalidateInteraction();
-        active_=t("工作配置");
+        clearRecall();
         rebuildScenes(1);
         refresh();
     }
@@ -413,19 +414,23 @@ private:
     void recall() {
         const auto id=scene_.getSelectedId();
         if (id<=0) return;
-        if (id<=4) apply(factory_[static_cast<std::size_t>(id-1)],t(" · 内建"));
+        if (id<=4) apply(factory_[static_cast<std::size_t>(id-1)],true);
         else {
             const auto& all=editor_.snapshot().users;
             const auto i=static_cast<std::size_t>(id-5);
-            if (i<all.size()) apply(all[i],{});
+            if (i<all.size()) apply(all[i],false);
         }
     }
-    void apply(const rackScene::NamedScene& scene,const juce::String& suffix) {
-        const auto next=label(scene.name)+suffix;
+    void apply(const rackScene::NamedScene& scene,bool builtin) {
+        const auto next=builtin?label(scene.name)+t(" · 内建"):label(scene.name);
+        // Names are unique within the user bank. Never infer origin from the
+        // displayed label: a user can name a copy like a built-in entry.
+        auto user=builtin?std::optional<std::u8string>{}:std::optional{scene.name};
         const auto r=editor_.replace(scene.scene,inventory_);
         if (!r) return describe(r);
         invalidateInteraction();
         active_=next;
+        recalledUser_=std::move(user);
         note(t("已召回配置"),false);
     }
     void save() {
@@ -445,14 +450,18 @@ private:
         if (i>=all.size()) return;
         const std::u8string name=all[i].name;
         if (auto r=editor_.erase(name); !r) return describe(r);
-        active_=t("工作配置");
+        if (recalledUser_==name) clearRecall();
         rebuildScenes(1);
         note(t("已移除副本 · 当前配置保留"),false);
         if (scene_.isShowing()) scene_.grabKeyboardFocus();
     }
+    void clearRecall() {
+        active_=t("工作配置");
+        recalledUser_.reset();
+    }
     void changed() {
         invalidateInteraction();
-        active_=t("工作配置");
+        clearRecall();
         note(t("机架配置已更新"),false);
     }
     bool commit(rackScene::Scene draft) {
@@ -517,6 +526,7 @@ private:
     KeyButton recall_,erase_,save_,recover_,nativeEditor_;
     juce::Label title_,scope_,current_,status_;
     juce::String active_=t("工作配置"),note_;
+    std::optional<std::u8string> recalledUser_;
     std::uint64_t inventoryEpoch_{},selectionEpoch_{};
     int focus_{};
     bool fault_{},lastLocked_{};
