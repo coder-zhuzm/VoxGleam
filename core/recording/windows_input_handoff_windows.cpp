@@ -113,6 +113,13 @@ public:
                     }
                 }
             } // apartment-local COM references released before ownership reply
+            if (held) {
+                // Registration is an out-of-lock COM call. Check again after
+                // it, so changed consent retires the cookie instead of lending it.
+                evidence=broker_->permission(offer_);
+                if (!broker_->mayRegister(offer_.nonce,evidence))
+                    outcome=evidence.access==Access::denied?Finish::denied:Finish::expired;
+            }
             broker_->completeActivation(offer_.nonce,held,evidence,outcome);
             return S_OK;
         } catch (...) {
@@ -155,7 +162,7 @@ bool requestExactAuthorization(std::shared_ptr<Broker> broker,Id id) noexcept {
         auto* handler=new Completion(broker,std::move(*exact));
         const Com<IActivateAudioInterfaceCompletionHandler> own(handler);
         const auto path=handler->path();
-        if (path.empty() || !broker->maySubmit(id)) {
+        if (path.empty() || !broker->maySubmit(id) || GetForegroundWindow()!=foreground) {
             broker->completeActivation(id,0,{},Finish::expired);
             return false;
         }

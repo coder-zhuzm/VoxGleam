@@ -162,9 +162,26 @@ public:
         phase_=Phase::opening;
         return chosen;
     }
+    // One-shot native submission gate. Activation may itself prompt: require
+    // independent, current, nonprompting app consent BEFORE the OS call.
+    // Never invoke platform code under the Broker mutex. A reentrant cancel
+    // or lost endpoint during read invalidates the attempt before submission.
     [[nodiscard]] bool maySubmit(Id id) {
+        const auto eligible=[&] {
+            return current(id) && phase_==Phase::opening && !cancelled_ &&
+                   !permissionRevision_ && offer_->target.active();
+        };
+        std::optional<Offer> exact;
+        {
+            std::scoped_lock lock(mutex_);
+            if (!eligible()) return false;
+            exact=offer_;
+        }
+        const auto fresh=permission(*exact);
         std::scoped_lock lock(mutex_);
-        return current(id) && phase_==Phase::opening && !cancelled_ && offer_->target.active();
+        if (!eligible() || !verifies(*offer_,fresh)) return false;
+        permissionRevision_=fresh.policyRevision; // pin through the callback
+        return true;
     }
     [[nodiscard]] const CookieOwner* cookieOwner() const noexcept { return cookies_.get(); }
     [[nodiscard]] Evidence permission(const Offer& o) const noexcept {
@@ -195,7 +212,8 @@ public:
     } catch (...) {return {};}
     [[nodiscard]] bool mayRegister(Id id,const Evidence& fresh) {
         std::scoped_lock lock(mutex_);
-        return current(id) && phase_==Phase::opening && !cancelled_ && verifies(*offer_,fresh);
+        return current(id) && phase_==Phase::opening && !cancelled_ && verifies(*offer_,fresh) &&
+               (!permissionRevision_ || fresh.policyRevision==permissionRevision_);
     }
 
     // Only the completion-handler owner supplies a cookie registered from
@@ -208,7 +226,8 @@ public:
             std::scoped_lock lock(mutex_);
             if (!current(id) || phase_!=Phase::opening) {
                 scrub=acquired && acquired!=cookie_; // stale native producer owns cleanup, never replaces current state
-            } else if (acquired && !cancelled_ && verifies(*offer_,allowed)) {
+            } else if (acquired && !cancelled_ && verifies(*offer_,allowed) &&
+                       (!permissionRevision_ || allowed.policyRevision==permissionRevision_)) {
                 cookie_=acquired;
                 permissionRevision_=allowed.policyRevision;
                 phase_=Phase::ready;

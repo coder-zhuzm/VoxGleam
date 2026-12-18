@@ -14,9 +14,12 @@ constexpr raw::Choice input{7,14,21,48000,2,1},replacement{8,15,22,48000,2,1};
 void need(bool ok,const char* why){if(!ok) throw std::runtime_error(why);}
 struct Source final:PermissionSource {
     std::atomic<Access> current{Access::unknown};
-    std::atomic<Id> revision{1},wrong{};
+    std::atomic<Id> revision{1},wrong{},wrongRow{};
+    Broker* cancelOnRead{};
     Evidence read(const Offer& request) noexcept override {
-        return {request.nonce+wrong.load(),request.input.catalog,request.input.incarnation,revision.load(),current.load()};
+        if (auto* revoke=std::exchange(cancelOnRead,nullptr)) revoke->cancel(request.nonce);
+        return {request.nonce+wrong.load(),request.input.catalog,request.input.incarnation+wrongRow.load(),
+                revision.load(),current.load()};
     }
 };
 struct Cookies final:CookieOwner {
@@ -44,18 +47,54 @@ int main() try {
     auto id=bridge.begin(*capture,input,true);
     auto activation=bridge.claimActivation(id);
     need(activation && activation->target.pathForActivation()==L"exact-capture-test" &&
-         bridge.maySubmit(id) && !bridge.claimActivation(id) && !bridge.begin(*other,replacement,true),"one exact OS operation");
+         !bridge.claimActivation(id) && !bridge.begin(*other,replacement,true),"one exact claimed operation");
+    // This is the last broker gate the native submitter uses before
+    // ActivateAudioInterfaceAsync. Count synthetic submissions only.
+    unsigned submissions=0;
+    auto submit=[&]{if (bridge.maySubmit(id)) ++submissions;};
+    submit();
+    need(!submissions,"unknown consent reached the activation submit boundary");
     const auto unknown=policy->read(*activation);
     need(!bridge.mayRegister(id,unknown),"successful activation not proof of permission");
     bridge.completeActivation(id,0,unknown,Finish::unavailable);
     need(bridge.phase()==Phase::idle && !bridge.claimStart(id,true),"unknown permission handed off");
 
+    auto deniedSubmit=[&](const char* why){
+        id=bridge.begin(*capture,input,true);
+        need(bridge.claimActivation(id).has_value(),"expected isolated offer");
+        submit(); need(!submissions,why);
+        bridge.completeActivation(id,0,{},Finish::unavailable);
+    };
+    policy->current=Access::denied; deniedSubmit("denied consent reached submission");
     policy->current=Access::allowed;
+    policy->wrong=1; deniedSubmit("wrong attempt reached submission"); policy->wrong=0;
+    policy->wrongRow=1; deniedSubmit("wrong row reached submission"); policy->wrongRow=0;
+    policy->revision=0; deniedSubmit("unversioned consent reached submission"); policy->revision=1;
+    policy->cancelOnRead=&bridge; deniedSubmit("cancel during recheck reached submission");
+    {
+        act::InterfaceDirectory gone(selected);
+        id=bridge.begin(*gone.choose(1),input,true);
+        need(bridge.claimActivation(id).has_value(),"expected live offer before unplug");
+        gone.revoke(); submit(); need(!submissions,"unplugged target reached submission");
+        bridge.completeActivation(id,0,{},Finish::discarded);
+    }
+    // A newer allowed epoch does not resurrect an old operation, even
+    // if a callback already holds a cookie and the label reads allowed.
+    id=bridge.begin(*capture,input,true); activation=bridge.claimActivation(id);
+    submit(); submit(); need(submissions==1,"duplicate or missing authorized submit");
+    ++policy->revision;
+    auto newer=policy->read(*activation);
+    need(!bridge.mayRegister(id,newer),"new allowed epoch borrowed old activation");
+    bridge.completeActivation(id,11,newer,Finish::expired);
+    need(bridge.phase()==Phase::idle && cookies->removed==1 && cookies->last==11,
+         "retained stale activation cookie");
+    cookies->removed=0; policy->revision=1;
     id=bridge.begin(*capture,input,true);
     activation=bridge.claimActivation(id);
     policy->wrong=1;
     need(!bridge.mayRegister(id,policy->read(*activation)),"different operation evidence");
     policy->wrong=0;
+    submit(); need(submissions==2,"fresh matching grant did not submit exactly once");
     auto evidence=policy->read(*activation);
     need(bridge.mayRegister(id,evidence),"trusted still-live grant not accepted");
     bridge.completeActivation(id,42,evidence,Finish::none);
