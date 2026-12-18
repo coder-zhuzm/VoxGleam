@@ -2,12 +2,14 @@
 // then copies the closed-off test snapshot. Never kills a writer or opens audio.
 #include "core/recording/stem_take.hpp"
 #include <iostream>
+#include <string_view>
 
 namespace fs=std::filesystem;
 namespace rec=voxgleam::recording;
 
 int main(int argc,char** argv) {
-    if(argc!=2) return 2;
+    const bool alternate=argc==3 && std::string_view(argv[2])=="--alternate-pcm";
+    if(argc!=2 && !alternate) return 2;
     const fs::path root=argv[1];
     const auto source=root/"source", snapshots=root/"snapshots";
     if(!fs::create_directory(source) || !fs::create_directory(snapshots)) return 3;
@@ -21,7 +23,7 @@ int main(int argc,char** argv) {
     constexpr std::uint64_t first=739, total=44101;
     constexpr std::size_t block=rec::StemTake::maxFrames;
     std::array<float,block> raw{},dry{},wetL{},wetR{},mixL{},mixR{};
-    raw.fill(.25f); dry.fill(-.125f); wetL.fill(.5f); wetR.fill(-.5f);
+    raw.fill(alternate ? -.25f : .25f); dry.fill(-.125f); wetL.fill(.5f); wetR.fill(-.5f);
     mixL.fill(.125f); mixR.fill(.375f);
     {
         rec::StemTake take(source/"never-finalized",{rate,first,{true,true,true,true},true});

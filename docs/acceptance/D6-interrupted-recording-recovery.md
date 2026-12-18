@@ -25,6 +25,17 @@ python3 -B scripts/recording/recover_take.py recover --stage "$STOPPED_STAGE" \
 
 导出前若目标文件系统报告的剩余空间连上述文件大小都放不下，返回 `insufficient_recovery_space`，不创建目标目录。这个数不含目录与文件系统分配开销，不是空间预约：剩余空间或配额仍可能在写入时不足（`recovery_storage_full`）。请保留源，释放空间或另选卷，并使用新目标名；没有完成标记的遗留目录不要当作可用副本。若无法读取剩余空间，原有逐文件写入、同步、读回复核流程照常执行。
 
+## 另存或移动后，如何认出正确副本
+
+在第一次只读 `inspect` 时，独立保留输出里的 **`checkpointSHA256`**；使用 `guided` 时，导出成功后的终端回执也会显示这个源检查点指纹。它标识正式检查点（录音标识、采样范围、轨道及前缀摘要）；`reviewSHA256` 用于导出前确认，不是同一个值。在另一台电脑上也可用先前保留的指纹核对副本，无需访问源目录：
+
+```sh
+python3 -B scripts/recording/recover_take.py verify --output "$COPY" \
+  --expect-checkpoint-sha256 "$CHECKPOINT_SHA256"
+```
+
+返回 `matchedCheckpointSHA256` 表示选对了检查点，且所有 WAV 已重新逐轨核对。若报 `unexpected_recovery_checkpoint`，不要当作所选录音使用；核对目录和先前独立保存的指纹。没有先前的指纹时，可省略该选项，仅检验副本和自身清单是否一致，不能区分两份各自完好的录音。从待验副本抄出的指纹不构成独立核对。这两种检查均不写盘，不证明录音完整、源身份真实性或检查点之后仍有可恢复音频。
+
 ## 复验
 
 ```sh

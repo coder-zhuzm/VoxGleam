@@ -333,16 +333,17 @@ class Recovery(unittest.TestCase):
         fp.symlink_to(copy)
         self.invoke(error="linked_entry")
 
-    def freeze_synthetic_writer(self):
+    def freeze_synthetic_writer(self, *, alternate=False):
         exe = Path(os.environ["VOX_RECOVERY_FIXTURE"]).resolve(strict=True)
-        isolated = self.root / "writer-lab"
+        isolated = self.root / ("other-writer-lab" if alternate else "writer-lab")
         isolated.mkdir()
-        p = subprocess.run([str(exe), str(isolated)], capture_output=True, encoding="utf-8", timeout=30)
+        command = [str(exe), str(isolated)] + (["--alternate-pcm"] if alternate else [])
+        p = subprocess.run(command, capture_output=True, encoding="utf-8", timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr or p.stdout)
         self.stage = isolated / "snapshots" / p.stdout.strip()
         self.frames = 44101
         self.records = {name: (W[name], pcm24(values) * self.frames) for name, values in (
-            ("raw.wav", [1 << 21]), ("dry.wav", [-(1 << 20)]),
+            ("raw.wav", [-(1 << 21) if alternate else 1 << 21]), ("dry.wav", [-(1 << 20)]),
             ("wet.wav", [1 << 22, -(1 << 22)]), ("mix.wav", [1 << 20, 3 << 20]))}
 
     @unittest.skipUnless(os.environ.get("VOX_RECOVERY_FIXTURE"), "native writer fixture path not supplied")
@@ -352,6 +353,39 @@ class Recovery(unittest.TestCase):
         self.assertEqual((inspected["checkpointFrames"], inspected["firstFrame"]), (self.frames, self.first))
         self.recover(inspected["reviewSHA256"])
         self.check_output()
+
+    @unittest.skipUnless(os.environ.get("VOX_RECOVERY_FIXTURE"), "native writer fixture path not supplied")
+    def test_verify_binds_to_saved_checkpoint_not_another_valid_copy(self):
+        option = "--expect-checkpoint-sha256"
+        self.freeze_synthetic_writer()
+        original = self.invoke()
+        self.recover(original["reviewSHA256"])
+        first_output = self.output
+        first_result = self.invoke("verify")
+        self.stage.rename(self.root / "first-stage-offline")
+        self.output = self.root / "second-recovered"
+        self.freeze_synthetic_writer(alternate=True)
+        other = self.invoke()
+        self.assertNotEqual(original["checkpointSHA256"], other["checkpointSHA256"])
+        self.recover(other["reviewSHA256"])
+        self.stage.rename(self.root / "second-stage-offline")
+        self.assertEqual(self.invoke("verify"), first_result)
+        before = {p.name: p.read_bytes() for p in self.output.iterdir()}
+        self.invoke("verify", option, original["checkpointSHA256"], error="unexpected_recovery_checkpoint")
+        self.invoke("verify", option, "", error="invalid_expected_checkpoint_sha256")
+        self.invoke("verify", option, "g" * 64, error="invalid_expected_checkpoint_sha256")
+        expected = dict(first_result, matchedCheckpointSHA256=other["checkpointSHA256"])
+        self.assertEqual(self.invoke("verify", option, other["checkpointSHA256"]), expected)
+        self.assertEqual({p.name: p.read_bytes() for p in self.output.iterdir()}, before)
+        self.output = first_output.rename(self.root / "first portable copy")
+        self.assertEqual(self.invoke("verify", option, original["checkpointSHA256"]),
+                         dict(first_result, matchedCheckpointSHA256=original["checkpointSHA256"]))
+        wav = self.output / "raw.wav"
+        broken = bytearray(wav.read_bytes())
+        broken[44] ^= 1
+        wav.write_bytes(broken)
+        self.invoke("verify", option, original["checkpointSHA256"], error="prefix_digest_mismatch")
+        self.assertEqual(wav.read_bytes(), bytes(broken))
 
     @contextmanager
     def terminal(self, *, paths=True, extra=()):
@@ -446,7 +480,11 @@ class Recovery(unittest.TestCase):
             self.assertFalse(self.output.exists())
             self.assertEqual(self.contents(), before)
             enter("EXPORT")
-            self.assertIn("已另存部分副本", finish())
+            receipt = finish()
+            self.assertIn("已另存部分副本", receipt)
+            pin = sha(before[FILE])
+            self.assertIn(f"checkpointSHA256={pin}", receipt)
+        self.assertEqual(self.invoke("verify", "--expect-checkpoint-sha256", pin)["matchedCheckpointSHA256"], pin)
         self.check_output()
         self.assertEqual(self.contents(), before)
 
