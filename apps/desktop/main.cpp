@@ -710,7 +710,11 @@ File create(const File& folder,const File& destination,std::stop_token stop) {
 }
 } // namespace demo
 
-class Workbench final : public Component, public FileDragAndDropTarget, private Timer {
+class Workbench final : public Component, public FileDragAndDropTarget, private Timer
+#if VG_MAC_ANALYSIS
+    , private KeyListener
+#endif
+{
 public:
     Workbench() {
         setLookAndFeel(&theme);
@@ -723,6 +727,13 @@ public:
             addAndMakeVisible(button);
             button.setButtonText(String::charToString(static_cast<juce_wchar>('A' + i)));
             button.onClick = [this,i] { selectLane(i); };
+#if VG_MAC_ANALYSIS
+            button.setWantsKeyboardFocus(true);
+            button.setMouseClickGrabsKeyboardFocus(true);
+            button.setTooltip(tr("← → 切换试听"));
+            button.setDescription(tr("使用左右方向键切换匿名试听，不改变播放位置。"));
+            button.addKeyListener(this);
+#endif
         }
         tab.setToggleState(true, dontSendNotification);
         addAndMakeVisible(rackTab);
@@ -869,6 +880,9 @@ public:
     }
     void requestWorkbenchQuit();
     ~Workbench() override {
+#if VG_MAC_ANALYSIS
+        for (auto& button : buttons) button.removeKeyListener(this);
+#endif
         closeDraft();
         worker.request_stop();
         if (worker.joinable()) worker.join();
@@ -1368,6 +1382,28 @@ private:
         stopOutput(); clipsReady.reset(); session = File(); exported = File(); diagnostics = var(); previousChoice.clear(); revealed = false; chosen.reset(); selected = 0;
     }
     void statusText(const String& s) { status.setText(s, dontSendNotification); }
+#if VG_MAC_ANALYSIS
+    // Listeners are attached only to anonymous lane buttons; transport,
+    // waveform, text editing and device controls keep their own key handling.
+    bool keyPressed(const KeyPress& key, Component* origin) override {
+        const auto code=key.getKeyCode();
+        if (key.getModifiers().isAnyModifierKeyDown() ||
+            (code!=KeyPress::leftKey && code!=KeyPress::rightKey) ||
+            rackVisible || macReleaseBlocked || interactionsLocked() || !clipsReady ||
+            clipsReady->count<2 || clipsReady->count>static_cast<int>(buttons.size()))
+            return false;
+        const auto count=static_cast<size_t>(clipsReady->count);
+        for (size_t i=0; i<count; ++i) {
+            if (origin!=&buttons[i] || !buttons[i].isEnabled()) continue;
+            const auto next=(i+(code==KeyPress::rightKey ? 1 : count-1))%count;
+            if (!buttons[next].isEnabled()) return false;
+            selectLane(next);
+            if (buttons[next].isShowing()) buttons[next].grabKeyboardFocus();
+            return true;
+        }
+        return false;
+    }
+#endif
     void selectLane(size_t lane) {
         if (interactionsLocked() || !clipsReady || lane >= static_cast<size_t>(clipsReady->count)) return;
         selected = lane;
