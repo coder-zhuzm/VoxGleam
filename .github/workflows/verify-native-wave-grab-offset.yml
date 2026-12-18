@@ -1,0 +1,60 @@
+name: Native Mac Workbench waveform grip red and green
+on:
+  push:
+    branches: ['verify/wave-grab-offset-20261218']
+permissions:
+  contents: read
+jobs:
+  native-grip:
+    runs-on: xcode-27
+    timeout-minutes: 21
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: '3212a1f67a945e20c5e8ed4603e866948ce9fe02'
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Configure exact sources and bind baseline Workbench to the same test
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '3212a1f67a945e20c5e8ed4603e866948ce9fe02'
+          test "$(git rev-parse HEAD^)" = '6f0ffced36ea397a0e11f830b709b309a31b90a2'
+          root="$RUNNER_TEMP/vg-wave-old"
+          mkdir -p "$root/apps/desktop"
+          git show '6f0ffced36ea397a0e11f830b709b309a31b90a2:apps/desktop/main.cpp' > "$root/apps/desktop/main.cpp"
+          export VG_OLD_WAVE_SOURCE="$root"
+          juce="$RUNNER_TEMP/vox-juce"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cat >> apps/desktop/CMakeLists.txt <<'CMAKE'
+          foreach(target IN ITEMS vg_wave_grip_before vg_wave_grip_after)
+            add_executable(${target}
+              "${PROJECT_SOURCE_DIR}/tests/desktop/wave_selection_fixture.cpp"
+              "${PROJECT_SOURCE_DIR}/core/rack/endpoint_inventory_macos.cpp")
+            target_compile_features(${target} PRIVATE cxx_std_20)
+            target_include_directories(${target} PRIVATE
+              "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/apps/desktop" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+            target_compile_definitions(${target} PRIVATE
+              JUCE_MODAL_LOOPS_PERMITTED=1 VOXGLEAM_DESKTOP_SMOKE=0 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+              JUCE_JACK=0 JUCE_DIRECTSOUND=0 JUCE_ASIO=0 JUCE_USE_MP3AUDIOFORMAT=0 JUCE_USE_OGGVORBIS=0 JUCE_USE_FLAC=0)
+            target_link_libraries(${target} PRIVATE juce::juce_gui_basics juce::juce_audio_formats
+              ${VOX_DESKTOP_CORE_AUDIO} ${VOX_DESKTOP_CORE_FOUNDATION} ${CMAKE_DL_LIBS})
+          endforeach()
+          target_include_directories(vg_wave_grip_before BEFORE PRIVATE "$ENV{VG_OLD_WAVE_SOURCE}")
+          CMAKE
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+      - name: Build product desktop and both native Workbench fixtures
+        run: cmake --build build --target VoxGleamDesktop vg_wave_grip_before vg_wave_grip_after --parallel 3
+      - name: Reproduce the backward resize on baseline and verify the fixed build
+        shell: bash
+        run: |
+          set -euo pipefail
+          old="$(mktemp -d "$RUNNER_TEMP/vg-wave-old.XXXXXXXX")"
+          new="$(mktemp -d "$RUNNER_TEMP/vg-wave-new.XXXXXXXX")"
+          code=0
+          build/apps/desktop/vg_wave_grip_before "$old" > "$RUNNER_TEMP/before.log" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/before.log"
+          test "$code" = 1
+          grep -Fx 'FAIL right grip moved against a one-pixel drag from inside the handle' "$RUNNER_TEMP/before.log"
+          build/apps/desktop/vg_wave_grip_after "$new"
