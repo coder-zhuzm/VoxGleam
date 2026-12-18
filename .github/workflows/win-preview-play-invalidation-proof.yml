@@ -1,0 +1,61 @@
+name: Windows preview Play invalidation native proof
+on:
+  push:
+    branches: ['verify/win-preview-play-invalidation-proof-20261218']
+permissions:
+  contents: read
+jobs:
+  workbench:
+    runs-on: windows-2022
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: b905c8051f32f796ce13822c3d9ec7890a56f567
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: juce-framework/JUCE
+          ref: d6181bde38d858c283c3b7bf699ce6340c050b5d
+          path: juce-pinned
+          persist-credentials: false
+      - name: Configure native Workbench selection fixture (no devices)
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne 'b905c8051f32f796ce13822c3d9ec7890a56f567') { throw 'Wrong product commit' }
+          if ((git rev-parse HEAD^) -ne '1ceaf1f7f49b716ed2c42df1b990e00b69e37503') { throw 'Wrong red-test parent' }
+          if ((git -C juce-pinned rev-parse HEAD) -ne 'd6181bde38d858c283c3b7bf699ce6340c050b5d') { throw 'Wrong JUCE commit' }
+          if (git status --porcelain --untracked-files=no) { throw 'Not pristine' }
+          git show -s --format='Product SHA: %H' HEAD
+          cmake -S . -B "$env:RUNNER_TEMP\win-selection" -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_WIN_OUTPUT_SELECTION_FIXTURE=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$PWD\juce-pinned"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Real Workbench Play handler red then green with simulated endpoints
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $out = "$env:RUNNER_TEMP\win-selection"
+          git restore --source=1ceaf1f7f49b716ed2c42df1b990e00b69e37503 -- apps/desktop/main.cpp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build "$out" --config Release --target vg_win_selection --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $fixture = (Get-ChildItem -LiteralPath "$out" -Recurse -File -Filter "vg_win_selection.exe" | Select-Object -First 1).FullName
+          if (!$fixture) { throw 'Fixture executable not found' }
+          foreach ($mode in @('stale','failed')) {
+            $observed = (& $fixture $mode 2>&1 | Out-String)
+            $code = $LASTEXITCODE
+            Write-Output $observed
+            if ($code -ne 1 -or !$observed.Contains("FAIL $mode route resumed before the timer")) { throw "Wrong red result: $mode" }
+          }
+          git restore --source=HEAD -- apps/desktop/main.cpp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (git status --porcelain --untracked-files=no) { throw 'Not pristine' }
+          cmake --build "$out" --config Release --target vg_win_selection --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($mode in @('stale','failed')) {
+            & $fixture $mode
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          ctest --test-dir "$out" -C Release --output-on-failure -R '^vg_win_selection_'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (git status --porcelain --untracked-files=no) { throw 'Not pristine' }
