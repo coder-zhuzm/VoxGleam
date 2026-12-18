@@ -86,6 +86,7 @@ public:
         visible_=false;
         (void)workflow_.disappear();
         selector_.invalidate();
+        preferred_.clear();
         invalidate();
         tick();
     }
@@ -131,20 +132,26 @@ public:
             const auto fmt=sdk_->shape(*target);
             if (!usable(fmt)) {issue_=Issue::exactFormatUnavailable; continue;}
             out.push_back({row.refreshed,row.slot,label(row.display),fmt.channels,fmt.rate});
-            preferred_.push_back({row.refreshed,row.slot,{},fmt.channels,fmt.rate});
+            preferred_.push_back(out.back());
         }
         return out;
+    }
+    // Owner-thread UI snapshot; never enumerates or silently selects a device.
+    [[nodiscard]] std::vector<InputRow> inputRows() const {
+        return visible_ ? preferred_ : std::vector<InputRow>{};
     }
     bool choose(Id seen,Id registry,Id slot,unsigned channel) {
         if (reviewedMode() || !current(seen) || job_ || broker_->phase()!=ho::Phase::idle ||
             incarnation_==std::numeric_limits<Id>::max()) return false;
+        const auto row=std::find_if(preferred_.begin(),preferred_.end(),[&](const auto& r) {
+            return r.catalog==registry && r.object==slot;
+        });
+        if (row==preferred_.end()) return false;
         auto target=selector_.choose(registry,slot);
         if (!target) return false;
         const auto fmt=sdk_->shape(*target);
         if (!usable(fmt) || channel>=fmt.channels) {issue_=Issue::exactFormatUnavailable; return false;}
-        if (std::none_of(preferred_.begin(),preferred_.end(),[&](const auto& r) {
-                return r.catalog==registry && r.object==slot && r.channels==fmt.channels && r.rate==fmt.rate;
-            })) {issue_=Issue::inputChanged; return false;}
+        if (row->channels!=fmt.channels || row->rate!=fmt.rate) {issue_=Issue::inputChanged; return false;}
         issue_=Issue::none;
         const raw_input::Choice next{slot,++incarnation_,registry,fmt.rate,fmt.channels,channel};
         if (!workflow_.chooseInput(workflow_.view().version,{next,true,false,true})) return false;
@@ -280,7 +287,21 @@ public:
     // Owner receives an authoritative endpoint-change event with the exact
     // displayed revision (or a session-wide loss). No re-enumerate/reopen.
     void remove(Id registry,Id object) {
-        if (!choice_.input || (registry && registry!=choice_.catalog) || (object && object!=choice_.input)) return;
+        const auto matches=[&](Id epoch,Id slot) {
+            return (!registry || registry==epoch) && (!object || object==slot);
+        };
+        const bool lostSelection=choice_.input && matches(choice_.catalog,choice_.input);
+        if (!lostSelection) {
+            // A headset can disappear after Refresh but before Pick. Refuse
+            // its stale slot even if another selected input stays valid.
+            const auto n=std::erase_if(preferred_,[&](const InputRow& row) {
+                return matches(row.catalog,row.object);
+            });
+            if (!n) return; // stale epoch, unknown item or repeat notice
+            if (!object) selector_.invalidate(); // whole catalog was lost
+            bump();
+            return;
+        }
         selector_.invalidate();
         preferred_.clear(); issue_=Issue::inputChanged;
         invalidate();
