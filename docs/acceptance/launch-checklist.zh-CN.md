@@ -8,7 +8,7 @@
 | --- | --- |
 | 普通 Windows 客户端：分析页试听输出 | [Server 2022 x64 原生工作台](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50246931935/job/154972705398)用模拟扬声器和耳机验证：换行后第一次点播放走新输出，晚到的选择通知不中断播放。只测输出。 |
 | Mac 分析试听测试版：`VOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT` | [Apple Silicon 原生工作台](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50248318495/job/154977279495)用模拟端点验证：换设备后一次点击从暂停帧继续；旧设备未确认释放时不切换。 |
-| 普通客户端：分析 → 中断恢复 | [Mac 主窗口导航](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50246018150/job/154969739915)验证打开、返回和忙碌时关闭。这里是手动恢复指引，不扫描、不执行命令，不代表录音已恢复。 |
+| 普通客户端：分析 → 中断恢复 | 在源码 `948c1e86` 的面板中分别选择已停止的中断目录与副本父目录，核对新副本路径；命令、原目录和副本路径可分别复制。继早期的[Mac 主窗口导航](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50246018150/job/154969739915)后，[Xcode 27 / Apple Silicon 原生组合验证](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50305034047/job/155168491277)已链接正式桌面目标，工作台窗口和面板窗口测试 2/2 通过。未验证实体机上的 Finder 和系统剪贴板，未执行录音恢复，也未验证或发布安装包。 |
 | 桌面建议：仅存储值变化 | [Linux 原生面板与 WAV 回归](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50249470580/job/154981056202)：压缩比 1:1 时仅改启动时间可保存，不生成无处理差异的 A/B；草稿另有生效的高通时仍可对比。不是听感测试。 |
 | Mac 录音诊断测试版：`VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL` | [Apple Silicon 面板回归](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50250466983/job/154984327513)：合成 48 秒录音初始保留全长，点「从起点取 30 秒」才把 5–48 秒变为 5–35 秒，不自动诊断。普通分析选区仍可达 180 秒。 |
 | Windows 精确输入行授权测试版 | [Server 2022 原生窗口](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50251282932/job/154986999493)用模拟权限与设备验证：清除后保留列表、不选默认麦、不请求权限；重选同一行也不接受上次迟到的结果。**该配置没有接通采集和 WAV 写入。** |
@@ -51,7 +51,7 @@
 | D5：伴奏、场景 | WAV、AIFF 可本地预览；AIFF 有双端合成文件原生解码，FLAC 仅可选构建且已有 Linux 证据。伴奏循环、定位、重采样、闪避有软件证据；场景、槽位、备份恢复与录推锁有本地实现或回归。[伴奏验收](D4-backing-intake.md) · [机架基础](rack-foundations.md) | 波形不等于实播；MP3 尚无此入口证据。真实路由下的播放、闪避及场景恢复待验。 |
 | D5：VST3 宿主 | 隔离停机宿主实际加载本次构建的本家 VST3，检验处理、状态及人工延迟对齐；扫描有独立工人和合成故障证据。[Windows 本家宿主](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49807830058/job/153456599820) · [Mac 本家宿主](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49802494291/job/153438029945) | 第三方四槽、插件原生窗、热切换、真实 PDC 与 DAW 尚未验收；独立扫描不等于运行时崩溃隔离。 |
 | D6：录音、双路 | 监听／推流隔离、关闭耳返不影响另一路、PCM24 同步分轨、异钟、掉线和 44.1↔48 kHz 转换均有合成证据。转换只动外部输出副本，RAW／Dry／Wet／Mix 原采样率字节保留。普通真实路由仍拒绝异率。[合批证据](rack-foundations.md) | 实际话筒、双路监听、虚拟线、OBS、真实漂移和持续录制未验。真机验收时，RAW 必须是处理前的物理麦克风单声道，不能由对齐 Dry、伴奏或推流回路接管。 |
-| D6：中断恢复 | 维护者 CLI 默认不启用；仅对有检查点且 writer 已确认停止的选定目录，先只读核验，再另存统一 PCM24 前缀，标为部分恢复。[恢复工具](D6-interrupted-recording-recovery.md) | 桌面只展示离线指引；进入引导不等于核验或恢复成功。不能恢复无检查点旧录音、进行中的 take 或保证断电恢复；不覆盖原件。 |
+| D6：中断恢复 | 确认录音和写盘均已停止后，在同版本源码根目录手动运行面板给出的固定 `guided` 命令（需 Python 3）。把原目录和新的 `-recovered` 副本路径分别粘贴到「中断目录路径」和「新目标目录路径」提示，不要拼进命令。核对时长与音轨后，只有输入 `EXPORT` 才另存正式检查点覆盖的 PCM24 部分副本；回车取消。[恢复工具](D6-interrupted-recording-recovery.md) | 桌面只准备路径：不扫描、不读写录音、不创建副本，也不启动终端或脚本。选中目录并不证明录音已停止或检查点有效；脚本先只读核验，拒绝已有目标，不覆盖原件。无检查点的旧录音、进行中的 take 和断电后的完整恢复均不在承诺范围内。 |
 | D7：本地建议 | 五秒试音特征、粘贴差异、明确应用／撤回、等响 A/B 有离线证据；确认后可「另存参数」为新 v1 JSON，仅白名单参数，不含音频、来源或输出增益，不覆盖、不自动应用。[另存参数](../verification/D7-save-accepted-offline-draft.md) | Windows／Mac 此增量只编译桌面和 JUCE 测试窗、实跑文件核心；交互证据来自 Linux。stdio MCP／loopback 的编译或合成验证不等于真实监听、令牌发放或工程写入；外部模型独立授权。 |
 | D8：平台与发布 | Windows x64、macOS 27 Apple Silicon 原生工作台有 CI 证据。Mac 可选 M4A／ADTS AAC-LC 实际解码合成音频，仅波形；AUv2 只构建／元数据。候选清单、ZIP 比对、DMG 只读布局和临时仓回滚均有软件验证。[Mac AAC](https://github.com/coder-zhuzm/VoxGleam/actions/runs/49800124073/job/153429790635) · [发布清单](D8-release-compatibility-manifest.md) | 没有对外安装包、DMG、签名、公证或自动更新放行；自有源码与配套文档采用 [MIT](../../LICENSE)，不替代[依赖许可与分发核验](../third-party.md)。Mac Intel ／更早系统后排；Windows Server 2022 CI 不代表 Win10／11 桌面兼容。 |
 
