@@ -65,6 +65,49 @@ void run() {
              [](auto& v){v.amounts.enabled=!v.amounts.enabled;},
              [&](const auto& a,const auto& b){return ws.saveRackSends(a,b);},"working title stale after sends save");
     recallOriginal();
+    auto& name=control<TextEditor>(ws,"rackscene.name");
+    auto& saveCopy=control<Button>(ws,"rackscene.save");
+    auto& erase=control<Button>(ws,"rackscene.erase");
+    const auto addCopy=[&](const String& label){
+        name.setText(label,false);
+        saveCopy.onClick();
+    };
+    // Clear only the recalled user identity, never another copy or the
+    // identically labelled built-in provenance.
+    addCopy("Unrelated");
+    require(pick.getSelectedId()==6 && erase.isEnabled(),"unrelated row wasn't selected");
+    erase.onClick();
+    require(hasNamed(),"delete unrelated row cleared recalled title");
+    require(pick.getSelectedId()==1 && !erase.isEnabled() && unchangedLibrary() &&
+            rs::sameConfiguration(ws.sceneBank().snapshot().current,named.scene),
+            "deletion left a stale selection or altered recalled content");
+    pick.setSelectedId(2,sendNotificationSync); recall.onClick();
+    const auto factoryLabel=t("流行唱歌 · 内建");
+    const auto factoryCurrent=ws.sceneBank().snapshot().current;
+    require(current->getText()==factoryLabel+"  ·  0/4","built-in recall label missing");
+    addCopy(factoryLabel);
+    require(pick.getSelectedId()==6 && erase.isEnabled(),"matching user label wasn't selected");
+    erase.onClick();
+    require(current->getText()==factoryLabel+"  ·  0/4" && unchangedLibrary() &&
+            rs::sameConfiguration(ws.sceneBank().snapshot().current,factoryCurrent),
+            "deleting a same-label user copy cleared built-in recall");
+    pick.setSelectedId(5,sendNotificationSync); recallOriginal();
+    const auto beforeDenied=ws.sceneBank().snapshot();
+    ws.requireTransportOwners();
+    require(!erase.isEnabled(),"delete enabled with unknown owner activity");
+    erase.onClick(); // deliberately exercise stale delivered intent
+    require(hasNamed() && pick.getSelectedId()==5 &&
+            rs::sameSnapshot(ws.sceneBank().snapshot(),beforeDenied),
+            "rejected deletion changed the recalled scene or bank");
+    ws.acceptTransport(rs::TransportOwner::recording,{1,rs::TransportPhase::stoppedAndDrained});
+    ws.acceptTransport(rs::TransportOwner::streaming,{1,rs::TransportPhase::stoppedAndDrained});
+    require(erase.isEnabled(),"delete didn't recover after both owners drained");
+    erase.onClick();
+    require(hasWorking() && pick.getSelectedId()==1 && !erase.isEnabled() &&
+            ws.sceneBank().snapshot().users.empty() &&
+            rs::sameConfiguration(ws.sceneBank().snapshot().current,named.scene),
+            "deleting the recalled scene did not preserve working audio configuration");
+    std::puts("PASS: deletion preserves unrelated and same-label built-in recall; denied deletion changes nothing; active user deletion preserves settings and clears deleted selection.");
     window.clearContentComponent();
     std::puts("PASS: named scene -> EQ/gate/sends -> working title; rejected, stale and no-op preserve original; selected row, library and re-recall intact.");
 }
