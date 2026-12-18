@@ -22,6 +22,8 @@
 
 - **Mac A–D 按钮到音频样本：**[Apple Silicon 工作台夹具](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50204094250/job/154832231619)逐个调用四个按钮，合成输出的 PCM 确实切换，游标不重置，暂停保持静音；设备掉线不回退。这里不等于真实扬声器／耳机听感，未打包。
 
+- **Mac 合体试装本机构建：**[固定源码与 SHA-256 下载说明](../ops-review/mac-snapshot-local-build/README.zh-CN.md)已备妥，[同一脚本](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50204790192/job/154834504554)在 macOS 27.0.1 Apple Silicon 生成带内置响度库与本机签名封印的 arm64 应用。未开窗、接设备、录放或公证；不是公开安装包。
+
 ### Windows 便携 ZIP 与麦克风许可夹具
 
 - Windows 常规 ZIP 的打包和下载验包都核查程序与计量 DLL 的普通及延迟导入；诊断暂存可报告外部 VC++ 依赖，但不能因此生成常规 ZIP。原运行库版的两份真实二进制被拦；已交付的静态 VC++ 版两份二进制通过重新暂存、只在本地生成常规 ZIP、解包前重扫。未重新打包发布或修改已交付版本。[维护流程](acceptance/D8-reproducible-archive.md)

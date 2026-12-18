@@ -1,0 +1,34 @@
+# 声择 Mac 合体试装：本机构建与验收
+
+适用 **macOS 27 / Apple Silicon**。在同一个本地测试应用里检查匿名 A–D 试听、单轨干声录制和保存后的选段诊断。不是实时耳返、直播或公开安装包。之前的 ZIP 不会更新；如果手上正开着旧测试版，先退出它，再手动打开这次构建目录里的应用。
+
+## 构建
+
+需要原生 arm64 终端、已选择的 Xcode 或 Apple 命令行工具及 macOS SDK 27 或以上、CMake 3.24+、Ninja 和 Python 3.10+。已安装的不需要重装。脚本只取得 [声择固定源码](https://github.com/coder-zhuzm/VoxGleam/commit/54404871f09725638583052314efa47e8a76bb3f)、固定 JUCE 8.0.8 和 libebur128 1.2.6 源码，在用户目录新建独立构建目录。不会下载预编译应用、安装依赖、覆盖既有应用或启动麦克风。
+
+```bash
+(
+  set -e
+  d="$(mktemp -d -t voxgleam-mac-trial)"
+  cd "$d"
+  base='https://raw.githubusercontent.com/coder-zhuzm/VoxGleam/70b7de0be1c2eb9cbe7b9f96388f9c06fbb8b950/ops-review/mac-snapshot-local-build'
+  for f in build-voxgleam-mac-trial.sh prepare_local_bundle.py; do
+    curl -fsSL --proto '=https' --proto-redir '=https' -o "$f" "$base/$f"
+  done
+  printf '%s  %s\n' \
+    '1248d14d17766548962412af7dab80f935c8a7de8445c2e68255f363704fc395' 'build-voxgleam-mac-trial.sh' \
+    '061df35ece38ba418c66ddaca3485fedab2d15c85488fa6e96b5dafec4de6857' 'prepare_local_bundle.py' | shasum -a 256 -c -
+  /bin/bash ./build-voxgleam-mac-trial.sh --build-only
+)
+```
+
+终端最后会打印 `VoxGleam Rack Capture Test.app` 的完整路径。构建阶段只对新产物做本机完整性封印（ad-hoc 签名），没有 Developer ID 签名或 Apple 公证，不应转发给他人。若系统仍拦截，保留提示原文，不更改安全设置。
+
+## 四步真机验收
+
+1. **打开和播放。** 在 Finder 打开刚构建的应用，用非私密的本地 WAV 生成盲听，点「刷新输出设备」，明确选内建扬声器或耳机再点播放；选设备不应自动播放。把音量调低起听。
+2. **切 A–D。** 在同一段点至少两个可用字母，再聚焦一个匿名按钮用左右方向键切换。播放位置不应跳回；暂停后切换应无声、不自动继续。候选不足四条时不补轨。若听不出差异或没声音，记录实际可选字母、输出设备类型、播放头是否在走。进录音前先断开试听输出。
+3. **录一轮。** 进「机架与录音」选择实际内建麦克风和通道，指定全新的私有本机 APFS 目录（例如 `mktemp -d "$HOME/VoxGleam-Takes.XXXXXXXX"`，目录模式应为 0700）。授权不等于开始录音。主动录 8–12 秒、停止，确认保存为新的单轨 `raw.wav`。有耳机麦就单独验，不自动回退到别的设备。
+4. **诊断和返回。** 点「录音诊断 → 使用本次录音」，手选约 5 秒，再点「诊断选段」。只有侧栏读数，不应替换工程、写回或自动播放干声。可在前后各做一次 `shasum -a 256 "/实际路径/raw.wav"`；结果应一致。返回分析页核对原来的选区。
+
+[构建脚本原样复验](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50204790192/job/154834504554)仅覆盖 Apple Silicon、应用身份、内置响度库、缓存开关和本机封印，没有开窗、调用设备或记录音频。上面是待真机验收，不是通过记录。不需要上传录音，失败只回报步骤和错误提示。
