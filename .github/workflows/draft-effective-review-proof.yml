@@ -1,0 +1,47 @@
+name: Verify offline draft processing review
+on:
+  push:
+    branches: [verify/desktop-draft-processing-integrated-20261218]
+permissions:
+  contents: read
+jobs:
+  linux-workbench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 9fcb50ccd1c3e6812ebc3da22c728f47fa9dfc57
+          persist-credentials: false
+      - name: Build production workbench and exercise isolated draft UI
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "9fcb50ccd1c3e6812ebc3da22c728f47fa9dfc57"
+          echo "VG_SOURCE=$(git rev-parse HEAD)"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ninja-build clang libasound2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxext-dev libxinerama-dev libxrandr-dev libxcursor-dev libxcomposite-dev libgl1-mesa-dev libebur128-1 xvfb xauth openbox x11-utils
+          git clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE "$RUNNER_TEMP/juce"
+          test "$(git -C "$RUNNER_TEMP/juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          export CMAKE_BUILD_PARALLEL_LEVEL=2 CC=clang CXX=clang++
+          cmake -S . -B "$RUNNER_TEMP/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_JUCE_SOURCE_DIR="$RUNNER_TEMP/juce" -DVOXGLEAM_BUILD_DRAFT_COMPARISON_FIXTURE=ON
+          cmake --build "$RUNNER_TEMP/build" --target VoxGleamDesktop vg_draft_comparison_guard vg_suggestion_draft
+          ctest --test-dir "$RUNNER_TEMP/build" -R '^vg_suggestion_draft$' --output-on-failure --no-tests=error
+          data="$(mktemp -d)"
+          mkdir "$data/out"
+          python3 - "$data/dry.wav" <<'PY'
+          import math, struct, sys, wave
+          with wave.open(sys.argv[1], "wb") as f:
+              f.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+              f.writeframes(b"".join(struct.pack("<h", round(9000*math.sin(2*math.pi*65*i/48000)+6000*math.sin(2*math.pi*720*i/48000))) for i in range(4*48000)))
+          PY
+          guard="$(find "$RUNNER_TEMP/build" -type f -name vg_draft_comparison_guard -executable -print -quit)"
+          test -n "$guard"
+          xvfb-run -a bash -euc '
+            openbox >"$3/openbox.log" 2>&1 &
+            wm=$!
+            trap "kill $wm 2>/dev/null || true" EXIT
+            for _ in {1..100}; do xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id #" && break; sleep .1; done
+            xprop -root _NET_SUPPORTING_WM_CHECK | grep "window id #"
+            "$1" "$2/dry.wav" "$2/out"
+          ' bash "$guard" "$data" "$RUNNER_TEMP"
