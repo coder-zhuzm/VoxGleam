@@ -22,6 +22,7 @@ enum class OptIn { disabled, isolatedFixedNtfs };
 enum class Publish { saved, exists, failed };
 
 namespace detail {
+struct FixtureCommitAccess;
 class Handle final {
 public:
     explicit Handle(HANDLE h=nullptr) noexcept : h_(h) {}
@@ -174,6 +175,26 @@ public:
     // calling this *file* primitive. Neither Flush nor Rename is that proof.
     // Single shot. No fallback (not even a same-parent pathname rename).
     [[nodiscard]] Publish publish() noexcept {
+        return publishAdmitted([]() noexcept {return true;});
+    }
+
+    [[nodiscard]] ULONG lastRenameStatus() const noexcept {return lastRenameStatus_;}
+
+    // No cleanup by name. Failure is observable to the owner; never infer
+    // that a failing filesystem removed an abandoned stage.
+    [[nodiscard]] bool abandon() noexcept {
+        failed_=true;
+        if(!file_) return true;
+        if(!detail::deleteOnClose(file_.get())) return false;
+        file_.reset();
+        return true;
+    }
+
+private:
+    friend struct detail::FixtureCommitAccess;
+    template<class Admission>
+    [[nodiscard]] Publish publishAdmitted(Admission&& admit) noexcept {
+        static_assert(noexcept(static_cast<bool>(admit())));
         if(!ready() || !total_ || !detail::plainDirectory(directory_.get()) ||
            !FlushFileBuffers(file_.get())) { (void)fail(); return Publish::failed; }
         constexpr wchar_t name[]=L"raw.wav";
@@ -191,6 +212,10 @@ public:
         constexpr ULONG fileRenameInformation=10u;
         constexpr ULONG objectNameCollision=0xc0000035u;
         IO_STATUS_BLOCK io{};
+        // All candidate byte I/O and Flush have completed. A missed or
+        // withdrawn admission may only abandon the owned staging file.
+        // This decision admits one syscall, never recalls it once entered.
+        if(!static_cast<bool>(admit())) { (void)abandon();return Publish::failed; }
         lastRenameStatus_=static_cast<ULONG>(rename(file_.get(),&io,buffer,static_cast<ULONG>(size),
                                                     fileRenameInformation));
         if(lastRenameStatus_!=0) {
@@ -201,19 +226,6 @@ public:
         file_.reset();
         return Publish::saved;
     }
-    [[nodiscard]] ULONG lastRenameStatus() const noexcept {return lastRenameStatus_;}
-
-    // No cleanup by name. Failure is observable to the owner; never infer
-    // that a failing filesystem removed an abandoned stage.
-    [[nodiscard]] bool abandon() noexcept {
-        failed_=true;
-        if(!file_) return true;
-        if(!detail::deleteOnClose(file_.get())) return false;
-        file_.reset();
-        return true;
-    }
-
-private:
     static constexpr std::size_t maxChunk=64*1024;
     bool ready() const noexcept {return file_ && !failed_ && !published_;}
     bool fail() noexcept {failed_=true;return false;}
@@ -233,6 +245,19 @@ private:
     ULONG lastRenameStatus_{};
     bool failed_{},published_{};
 };
+
+#if defined(VOXGLEAM_TEST_WINDOWS_STAGED_RAW_SINK) && VOXGLEAM_TEST_WINDOWS_STAGED_RAW_SINK
+namespace detail {
+// Test composition only. The ordinary staging surface exposes no callback
+// or handle loan. A real owner must scope and explicitly review its contract.
+struct FixtureCommitAccess final {
+    template<class Admission>
+    [[nodiscard]] static Publish publish(StagedFile& file,Admission&& admit) noexcept {
+        return file.publishAdmitted(std::forward<Admission>(admit));
+    }
+};
+}
+#endif
 
 } // namespace voxgleam::recording::windows_raw_stage
 #endif // _WIN32

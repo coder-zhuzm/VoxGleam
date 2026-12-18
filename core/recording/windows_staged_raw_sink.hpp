@@ -3,6 +3,7 @@
 
 #include "core/recording/raw_input_take.hpp"
 #include "core/recording/windows_raw_stage.hpp"
+#include <functional>
 
 namespace voxgleam::recording::windows_staged_raw_fixture {
 namespace raw=raw_input;
@@ -15,13 +16,15 @@ namespace stage=windows_raw_stage;
 struct InjectedDestination {
     HANDLE fixtureDirectory{};
     std::shared_ptr<const std::atomic_bool> stillCurrent;
+    std::function<void()> atAdmission; // deterministic test injection, after native Flush
 };
 
 namespace detail {
 class Sink final : public RawTakeSink {
     Sink(std::unique_ptr<stage::StagedFile> staged,unsigned rate,
-         std::shared_ptr<const std::atomic_bool> current) noexcept
-        : staged_(std::move(staged)),rate_(rate),current_(std::move(current)) {}
+         std::shared_ptr<const std::atomic_bool> current,std::function<void()> atAdmission) noexcept
+        : staged_(std::move(staged)),rate_(rate),current_(std::move(current)),
+          atAdmission_(std::move(atAdmission)) {}
 public:
     ~Sink() override {abandon();}
     Sink(const Sink&)=delete;
@@ -38,7 +41,7 @@ public:
            !current || !current->load(std::memory_order_acquire)) return false;
         auto staged=stage::StagedFile::open(injected.fixtureDirectory,stage::OptIn::isolatedFixedNtfs);
         if(!staged) return false;
-        auto candidate=std::shared_ptr<Sink>(new Sink(std::move(staged),rate,current));
+        auto candidate=std::shared_ptr<Sink>(new Sink(std::move(staged),rate,current,injected.atAdmission));
         const auto header=pcm24::header(rate,1,0);
         if(!candidate->write(header)) return false;
         return take.start(id,logicalTake,verified,std::move(candidate));
@@ -68,13 +71,16 @@ private:
         const char pad=0;
         if((pcm&1u) && !write({&pad,1})) return TakeStatus::writeFailed;
         const auto header=pcm24::header(rate_,1,pcm);
-        if(!live() || !staged_->rewritePrefix(header) || !live()) {
+        if(!live() || !staged_->rewritePrefix(header)) {
             abandon();return TakeStatus::writeFailed;
         }
-        // This injected freshness check is not atomic with the filesystem
-        // operation. Do not use the fixture as a production revoke/commit
-        // binding, and never attempt to undo a committed file.
-        const auto result=staged_->publish();
+        // Last admission is after Flush, immediately before the native
+        // rename. A revoke after the true decision cannot cancel a syscall.
+        const auto result=stage::detail::FixtureCommitAccess::publish(*staged_,[this]() noexcept {
+            try { if(atAdmission_) atAdmission_(); }
+            catch(...) {return false;}
+            return live();
+        });
         if(result==stage::Publish::saved) {
             closed_=true;
             return TakeStatus::published;
@@ -89,6 +95,7 @@ private:
     std::unique_ptr<stage::StagedFile> staged_;
     const unsigned rate_;
     const std::shared_ptr<const std::atomic_bool> current_;
+    const std::function<void()> atAdmission_;
     std::uint64_t written_{};
     bool closed_{};
 };

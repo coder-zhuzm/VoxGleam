@@ -104,6 +104,7 @@ void parity(const fs::path& root,unsigned rate,unsigned n) {
     need(!fs::exists(old/"raw.wav") && !fs::exists(newer/"raw.wav"),"WAV published before confirmed drain");
     const auto a=legacy.close(first,raw::Drain::closedAndDrained);
     const auto b=candidate.close(second,raw::Drain::closedAndDrained);
+    *alive=false; // withdrawal after admitted rename cannot undo the committed RAW
     need(a && b && a->writer.status==rec::TakeStatus::published &&
          b->writer.status==rec::TakeStatus::published &&
          b->firstFrame==origin && b->endFrame==origin+n && b->writer.frames==n &&
@@ -112,6 +113,28 @@ void parity(const fs::path& root,unsigned rate,unsigned n) {
     const auto expected=independentMono(rate,n);
     need(read(old/"raw.wav")==expected && read(newer/"raw.wav")==expected && entries(newer)==1,
          "mono byte parity, RIFF sizes, exact source lane, or odd data padding mismatch");
+}
+void revokeAtAdmission(const fs::path& root) {
+    const auto path=root/"revoke-after-flush";
+    need(fs::create_directory(path),"private deferred admission directory");
+    const auto handle=pin(path);
+    const auto alive=std::make_shared<std::atomic_bool>(true);
+    const Feed mic(48000);
+    raw::Take take;
+    const auto id=mic.ready(take);
+    unsigned called{};
+    bool stillPrivate{};
+    need(bool(handle) && win::startInjected(take,id,path,mic.seen,{handle.get(),alive,[&]{
+        ++called;
+        stillPrivate=!fs::exists(path/"raw.wav") && entries(path)==1;
+        *alive=false; // withdraw precisely at the final post-Flush decision
+    }}),"cannot arm late admission fixture");
+    mic.seal(take,id,5);
+    need(!called && !fs::exists(path/"raw.wav"),"uncertain drain reached publication admission");
+    const auto refused=take.close(id,raw::Drain::closedAndDrained);
+    need(called==1 && stillPrivate && refused && refused->writer.status==rec::TakeStatus::publishFailed &&
+         !refused->writer.frames && entries(path)==0,"post-Flush revocation still published or lost its private cleanup");
+    std::puts("PASS staged native Flush reached final admission; withdrawal prevented NT rename and retired the owned stage");
 }
 void negatives(const fs::path& root) {
     const Feed mic(48000);
@@ -167,6 +190,7 @@ int main() try {
     Temp temp;
     parity(temp.root,44100,4); parity(temp.root,48000,5);
     verifyStereo(temp.root/"stereo");
+    revokeAtAdmission(temp.root);
     negatives(temp.root);
     std::puts("PASS Windows staged RawTakeSink: exact mono PCM24 byte parity (44.1/48k, even/odd), existing stereo golden, Stop+drain only, revocation and late collision");
     return 0;
