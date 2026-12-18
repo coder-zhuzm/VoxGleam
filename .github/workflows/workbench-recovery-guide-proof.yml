@@ -1,0 +1,23 @@
+name: Actual desktop recovery guide
+on:
+  push:
+    branches: ['verify/workbench-recovery-guide-v2-20261218']
+permissions:
+  contents: read
+jobs:
+  native-workbench-guide:
+    runs-on: xcode-27
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build shipping Workbench then exercise the same MainWindow without devices
+        run: |
+          set -euo pipefail
+          juce="$RUNNER_TEMP/juce"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DVOXGLEAM_BUILD_DESKTOP=ON -DBUILD_TESTING=ON -DVOXGLEAM_BUILD_WORKBENCH_RECOVERY_FIXTURE=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          cmake --build build --target VoxGleamDesktop vg_workbench_recovery_guide --parallel 3
+          ctest --test-dir build -R '^vg_workbench_recovery_guide_window$' --no-tests=error -V
