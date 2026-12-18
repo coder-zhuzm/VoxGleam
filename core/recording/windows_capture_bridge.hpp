@@ -1,6 +1,6 @@
 #pragma once
 #include "core/recording/raw_capture_workflow.hpp"
-#include "core/recording/windows_capture_selector.hpp"
+#include "core/recording/windows_input_refresh.hpp"
 #include "core/recording/windows_input_handoff.hpp"
 #include <chrono>
 #include <condition_variable>
@@ -8,7 +8,6 @@
 
 namespace voxgleam::recording::windows_capture {
 namespace ui=capture_workflow;
-namespace sel=windows_capture_selector;
 namespace ho=windows_input_handoff;
 namespace in=windows_input_transport;
 namespace fs=std::filesystem;
@@ -51,47 +50,7 @@ struct Backend {
     virtual std::unique_ptr<Worker> ownerThread() noexcept=0;
 };
 
-// Capture enumeration only. No permission prompts, graph/transport calls or
-// callback to Bridge. A supplied reader lives through its last worker read.
-class RefreshReader {
-public:
-    virtual ~RefreshReader()=default;
-    virtual sel::Read read(const sel::Refresh&)=0; // dedicated worker, claim the exact ticket once
-};
-#ifdef _WIN32
-class NativeRefreshReader final : public RefreshReader {
-public:
-    sel::Read read(const sel::Refresh& ticket) override {
-        return sel::readNativeAfterRefresh(ticket); // initializes its own WinRT MTA
-    }
-};
-#endif
-
-class RefreshWork {
-public:
-    virtual ~RefreshWork()=default;
-    // The executor calls read off-owner, then retires the work once its
-    // native call and executor lease are both complete.
-    virtual void read() noexcept=0;
-    virtual void retired() noexcept=0;
-};
-class RefreshExecutor {
-public:
-    virtual ~RefreshExecutor()=default;
-    // False means no work was queued. Neither callback may run inline.
-    [[nodiscard]] virtual bool submit(std::shared_ptr<RefreshWork>) noexcept=0;
-};
-#ifdef _WIN32
-// Process-wide single-slot Windows thread-pool executor. No capture authority.
-[[nodiscard]] std::shared_ptr<RefreshExecutor> systemRefreshExecutor();
-#endif
-struct RefreshPorts {
-    std::shared_ptr<RefreshReader> reader;
-    std::shared_ptr<RefreshExecutor> executor;
-};
-
 struct InputRow { Id catalog{},object{}; std::string name; unsigned channels{},rate{}; };
-enum class RefreshState { idle, reading, retiring };
 enum class Issue { none, inputListUnavailable, exactFormatUnavailable, inputChanged };
 enum class Mode { legacy, retainedReviewCandidate };
 
@@ -107,7 +66,7 @@ public:
     Bridge(std::shared_ptr<Backend> sdk,std::shared_ptr<ho::CookieOwner> cookies,
            std::shared_ptr<ho::PermissionSource> trusted,bool enable=false,Mode mode=Mode::legacy,
            RefreshPorts refreshPorts={})
-        : sdk_(std::move(sdk)),refreshPorts_(std::move(refreshPorts)),
+        : sdk_(std::move(sdk)),refresh_(std::move(refreshPorts)),
           broker_(std::make_shared<ho::Broker>(cookies,trusted,enable,mode==Mode::retainedReviewCandidate?
                                                                         ho::ReviewMode::required:ho::ReviewMode::disabled)),
           workflow_(ui::Platform::windows,enable && sdk_ && cookies && trusted), mode_(mode) {}
@@ -153,7 +112,7 @@ public:
             if (phase!=ho::Phase::reviewed || !review_ || !chosenChannel_) v.mayStart=false;
         } else if (phase!=ho::Phase::ready) v.mayStart=false;
         if(!allowed_) v.mayStart=false;
-        if(refreshTask_) {
+        if(refresh_.state()!=RefreshState::idle) {
             v.permission=ui::PermissionAction::none;
             v.mayChooseInput=v.mayChooseFolder=v.mayStart=false;
         }
@@ -163,7 +122,7 @@ public:
     // Synchronous compatibility path. Hosts with the dedicated reader never
     // call the blocking backend from this path, including on failure.
     [[nodiscard]] std::vector<InputRow> refresh(bool pressed) {
-        if (refreshPorts_.reader || refreshPorts_.executor || !pressed || !canRefresh()) return {};
+        if (refresh_.supplied() || !pressed || !canRefresh()) return {};
         const auto ticket=beginRefresh();
         if (!ticket) return {};
         acceptRefresh(*ticket,sdk_->read(*ticket));
@@ -174,24 +133,19 @@ public:
     [[nodiscard]] bool requestRefresh(Id seen,bool pressed) {
         // The legacy path rechecks device format on this owner. Restrict
         // background refresh to the profile that only lists exact identities.
-        if (!reviewedMode() || !refreshPorts_.reader || !refreshPorts_.executor ||
-            !pressed || !current(seen) || !canRefresh()) return false;
+        if (!reviewedMode() || !refresh_.available() || !pressed || !current(seen) || !canRefresh()) return false;
         try {
             const auto ticket=beginRefresh();
             if (!ticket) return false;
-            auto work=std::make_shared<RefreshTask>(*ticket,refreshPorts_.reader);
-            refreshTask_=work;
-            if (refreshPorts_.executor->submit(std::move(work))) return true;
+            if (refresh_.request(*ticket)) return true;
         } catch (...) {}
-        refreshTask_.reset();
         selector_.invalidate();
         issue_=Issue::inputListUnavailable;
         bump();
         return false;
     }
     [[nodiscard]] RefreshState refreshState() const noexcept {
-        if (!refreshTask_) return RefreshState::idle;
-        return refreshTask_->ticket.active()?RefreshState::reading:RefreshState::retiring;
+        return refresh_.state();
     }
     [[nodiscard]] bool cancelRefresh(Id seen,bool pressed) noexcept {
         if (!pressed || !current(seen) || refreshState()!=RefreshState::reading) return false;
@@ -350,7 +304,7 @@ public:
     // displayed revision (or a session-wide loss). No re-enumerate/reopen.
     void remove(Id registry,Id object) {
         if (refreshState()==RefreshState::reading &&
-            (!registry || registry==refreshTask_->ticket.revision())) {
+            (!registry || registry==refresh_.revision())) {
             // Current enumeration may already contain the lost endpoint.
             // Ignore events from an older, explicitly identified catalog.
             abandonRefresh();
@@ -423,23 +377,9 @@ public:
         }
     }
 private:
-    struct RefreshTask final : RefreshWork {
-        RefreshTask(sel::Refresh exact,std::shared_ptr<RefreshReader> source)
-            :ticket(std::move(exact)),reader(std::move(source)) {}
-        void read() noexcept override {
-            try {if(ticket.active()) result=reader->read(ticket);}
-            catch (...) {}
-        }
-        void retired() noexcept override {done.store(true,std::memory_order_release);}
-        const sel::Refresh ticket;
-        const std::shared_ptr<RefreshReader> reader;
-        sel::Read result;
-        std::atomic_bool done{};
-    };
-
     [[nodiscard]] bool canRefresh() const noexcept {
         return visible_ && version_ && version_!=std::numeric_limits<Id>::max() &&
-               !job_ && !reviewWorker_ && !refreshTask_ &&
+               !job_ && !reviewWorker_ && refresh_.state()==RefreshState::idle &&
                broker_->phase()==ho::Phase::idle;
     }
     [[nodiscard]] std::optional<sel::Refresh> beginRefresh() {
@@ -477,10 +417,10 @@ private:
         bump();
     }
     void settleRefresh() {
-        if (!refreshTask_ || !refreshTask_->done.load(std::memory_order_acquire)) return;
-        auto work=std::move(refreshTask_);
+        auto work=refresh_.take();
+        if (!work) return;
         if (visible_ && version_ && work->ticket.active()) {
-            try {acceptRefresh(work->ticket,std::move(work->result));}
+            try {acceptRefresh(work->ticket,std::move(work->read));}
             catch (...) {
                 selector_.invalidate();
                 preferred_.clear();
@@ -706,7 +646,7 @@ private:
         return s;
     }
     std::shared_ptr<Backend> sdk_;
-    const RefreshPorts refreshPorts_;
+    AsyncRefresh refresh_;
     std::shared_ptr<ho::Broker> broker_;
     ui::Workflow workflow_;
     sel::Session selector_;
@@ -716,7 +656,6 @@ private:
     raw_input::Choice choice_;
     std::optional<ho::Offer> offer_;
     std::shared_ptr<Job> job_;
-    std::shared_ptr<RefreshTask> refreshTask_;
     const Mode mode_;
     std::shared_ptr<ReviewWorker> reviewWorker_;
     std::optional<ho::FormatReview> review_;

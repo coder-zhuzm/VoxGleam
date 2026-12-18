@@ -1,0 +1,44 @@
+name: Windows read-only capture preview UI
+on:
+  push:
+    branches: ['dev/windows-mic-preview-ui-20261218']
+permissions:
+  contents: read
+jobs:
+  windows-native:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git JUCE
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $sha = git -C JUCE rev-parse HEAD
+          if ($sha -ne 'd6181bde38d858c283c3b7bf699ce6340c050b5d') { throw "JUCE revision mismatch" }
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER=ON -DVOXGLEAM_ENABLE_WINDOWS_CAPTURE_INTERFACE_PREVIEW=ON -DVOXGLEAM_BUILD_WINDOWS_CAPTURE_PREVIEW_FIXTURE=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$pwd/JUCE"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --config Release --target VoxGleamDesktop VGWindowsCapturePreviewFixture vg_windows_input_refresh_async vg_windows_input_row_lifetime --parallel 3
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ctest --test-dir build -C Release -R "^vg_windows_input_(refresh_async|row_lifetime)$" --no-tests=error --output-on-failure -V
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $fixture=Get-ChildItem build -Recurse -File -Filter VGWindowsCapturePreviewFixture.exe | Select-Object -First 1
+          if (-not $fixture) { throw "GUI fixture missing" }
+          & $fixture.FullName
+  linux-gui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libasound2-dev libfreetype-dev libfontconfig1-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxcomposite-dev libgl1-mesa-dev xvfb xauth
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git JUCE
+          test "$(git -C JUCE rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_WINDOWS_CAPTURE_PREVIEW_FIXTURE=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$PWD/JUCE"
+          cmake --build build --target VGWindowsCapturePreviewFixture vg_windows_input_refresh_async vg_windows_input_row_lifetime --parallel 3
+          ctest --test-dir build -C Release -R "^vg_windows_input_(refresh_async|row_lifetime)$" --no-tests=error --output-on-failure -V
+          xvfb-run -a build/apps/desktop/VGWindowsCapturePreviewFixture
