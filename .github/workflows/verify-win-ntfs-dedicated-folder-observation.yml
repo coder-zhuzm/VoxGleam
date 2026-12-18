@@ -1,0 +1,29 @@
+name: Windows dedicated-folder and staged output proofs
+on:
+  push:
+    branches: ['verify/win-ntfs-dedicated-folder-combined-20261218']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 4c70df7186a4306b35163f71f3cfa6adaeb25d65
+          persist-credentials: false
+      - name: Windows actual NTFS folder receipt and separate synthetic PCM staging
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '4c70df7186a4306b35163f71f3cfa6adaeb25d65') {throw "wrong source"}
+          Write-Host "VG_CANONICAL_SOURCE=$(git rev-parse HEAD)"
+          foreach ($suite in @('tests/recording/windows_destination_identity_msvc','tests/windows_staged_raw_sink')) {
+            $build = "proof-" + (Split-Path $suite -Leaf)
+            cmake -S $suite -B $build -A x64
+            if ($LASTEXITCODE) {throw "configure $suite"}
+            cmake --build $build --config Release
+            if ($LASTEXITCODE) {throw "build $suite"}
+            ctest --test-dir $build -C Release -V --output-on-failure
+            if ($LASTEXITCODE) {throw "test $suite"}
+          }
