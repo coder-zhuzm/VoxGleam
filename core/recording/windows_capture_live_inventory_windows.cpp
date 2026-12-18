@@ -79,11 +79,11 @@ struct NativeWatch::Impl {
         scope->revoke(); // stale before WinRT stop/removal may dispatch anything
         if(!watcher) return;
         stopIfActive();
-        if(hooks[0].value) watcher.Added(hooks[0]);
-        if(hooks[1].value) watcher.Updated(hooks[1]);
-        if(hooks[2].value) watcher.Removed(hooks[2]);
-        if(hooks[3].value) watcher.EnumerationCompleted(hooks[3]);
-        if(hooks[4].value) watcher.Stopped(hooks[4]);
+        try {if(hooks[0].value) watcher.Added(hooks[0]);} catch(...) {}
+        try {if(hooks[1].value) watcher.Updated(hooks[1]);} catch(...) {}
+        try {if(hooks[2].value) watcher.Removed(hooks[2]);} catch(...) {}
+        try {if(hooks[3].value) watcher.EnumerationCompleted(hooks[3]);} catch(...) {}
+        try {if(hooks[4].value) watcher.Stopped(hooks[4]);} catch(...) {}
     }
 };
 
