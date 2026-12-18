@@ -1,5 +1,5 @@
 #requires -Version 5.1
-# Fixed-source, local-only Windows desktop permission-check trial. Never launches the target.
+# Fixed-source, local-only Windows exact-input-row permission-check trial. Never launches the target.
 [CmdletBinding(PositionalBinding=$false)]
 param(
   [Parameter(Mandatory=$true)][switch]$BuildOnly
@@ -26,7 +26,7 @@ $meter = Join-Path $root 'meter'
 $mb = Join-Path $root 'mb'
 $mi = Join-Path $root 'mi'
 $build = Join-Path $root 'build'
-$sourcePin='c7b46de0004606d024092a87514345069d3c09d8'
+$sourcePin='b81412513a661913012462e288a2a3c9c2ac6d8a'
 $jucePin='d6181bde38d858c283c3b7bf699ce6340c050b5d'
 $meterPin='67b33abe1558160ed76ada1322329b0e9e058b02'
 Write-Host "New build directory: $root"
@@ -56,7 +56,8 @@ if (!(Test-Path -LiteralPath $dll -PathType Leaf)) { throw 'Meter missing.' }
 Invoke-Checked $cmakeExe (@('-S',$src,'-B',$build,'-DBUILD_TESTING=OFF',
   "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce","-DVOXGLEAM_DESKTOP_EBUR128_DLL=$dll",
   '-DVOXGLEAM_BUILD_DESKTOP=ON','-DVOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER=ON',
-  '-DVOXGLEAM_ENABLE_WINDOWS_MIC_CONSENT_HOST=ON','-DVOXGLEAM_ENABLE_WINDOWS_CAPTURE_INTERFACE_PREVIEW=OFF',
+  '-DVOXGLEAM_ENABLE_WINDOWS_MIC_CONSENT_HOST=ON','-DVOXGLEAM_ENABLE_WINDOWS_CAPTURE_INTERFACE_PREVIEW=ON',
+  '-DVOXGLEAM_ENABLE_WINDOWS_EXACT_CONSENT_ROW=ON',
   '-DVOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE=OFF','-DVOXGLEAM_ENABLE_WINDOWS_MIC_PRIVACY_PRESENTER=OFF',
   '-DVOXGLEAM_ENABLE_WINDOWS_MIC_PRIVACY_DIAGNOSTIC=OFF','-DVOXGLEAM_ENABLE_DESKTOP_SMOKE=OFF',
   '-DVOXGLEAM_BUILD_WINDOWS_CONSENT_HOST_FIXTURE=OFF','-DVOXGLEAM_BUILD_VST3=OFF',
@@ -88,9 +89,10 @@ $hit=@(Get-ChildItem -LiteralPath $build -Recurse -File -Filter '*.map' | Where-
 if ($hit.Count -ne 1) { throw 'Cannot identify the unique target consent link map.' }
 $body=Get-Content -LiteralPath $hit[0].FullName -Raw
 if ($body -notmatch '(?m)^\s*VoxGleam\s*\r?$' -or $body -notmatch 'windows_mic_consent_candidate\.obj' -or
-    $body -notmatch 'nativeConsentHostPorts') { throw 'Native consent objects not proved in the target map.' }
-$record=[ordered]@{profile='windows-x64-local-consent-no-recording';source=$sourcePin;juce=$jucePin;meter=$meterPin;
-  exeSha256=$exeHash;meterSha256=$dllHash;checks=@('x64 PE roles','matching local meter','target link map');
+    $body -notmatch 'nativeConsentHostPorts' -or $body -notmatch 'windows_capture_selector\.obj' -or
+    $body -notmatch 'readNativeAfterRefresh') { throw 'Native consent and exact capture selector not proved in the same target map.' }
+$record=[ordered]@{profile='windows-x64-local-exact-row-consent-no-recording';source=$sourcePin;juce=$jucePin;meter=$meterPin;
+  exeSha256=$exeHash;meterSha256=$dllHash;checks=@('x64 PE roles','matching local meter','native consent and exact capture selector in same target link map');
   notTested=@('launch','Windows microphone settings','actual permission','physical device','recording')}
 $record | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $root 'build-receipt.json') -Encoding UTF8
 Write-Host "Build only. EXE not started; no device or permission request."

@@ -1,6 +1,6 @@
-# Windows 麦克风授权试验：本地源码构建（x64）
+# Windows 精确输入行授权试验：本地源码构建（x64）
 
-仅构建一个**供开发者检查 Windows 麦克风授权界面的本地试验版**。不是日常用的 Windows 客户端，不是安装包；若只想打开声择听歌，无需执行。此脚本不会启动 VoxGleam、打开麦克风、发起授权、修改系统设置或向仓库上传产物。
+仅构建一个**先在 WinRT 录音输入预览中选择精确设备行，再检查 Windows 应用级麦克风授权的开发试验版**。不是日常用的 Windows 客户端，不是安装包；若只想打开声择听歌，无需执行。此脚本不会启动 VoxGleam、打开麦克风、发起授权、修改系统设置或向仓库上传产物。
 
 ## 准备
 
@@ -13,9 +13,9 @@ $ErrorActionPreference = 'Stop'
 $trial = Join-Path ([IO.Path]::GetTempPath()) ('vg-recipe-' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $trial
 $recipe = Join-Path $trial 'build-win-consent.ps1'
-$uri = 'https://raw.githubusercontent.com/coder-zhuzm/VoxGleam/1d62b8dd6e6954f6ce90f99ddf39abc24ed4a69b/ops-review/windows-consent-local-build/build-win-consent.ps1'
+$uri = 'https://raw.githubusercontent.com/coder-zhuzm/VoxGleam/e86c0eb73d20534f4fd2922f47a3636dd9bda929/ops-review/windows-consent-local-build/build-win-consent.ps1'
 Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $recipe
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $recipe).Hash -ne '5BA59132A2F48F11FEE4A515C60B679C5B2EA12D14F5996B82A460E922006150') {
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $recipe).Hash -ne 'DC74EAD8299A87792498E4876EA53ECD47F5D27017ACDCA551319C1381A1394B') {
   throw 'Script checksum mismatch. Stop.'
 }
 notepad.exe $recipe
@@ -37,13 +37,15 @@ notepad.exe $recipe
 
 | 输入 | 固定 Git 提交 |
 | --- | --- |
-| [VoxGleam](https://github.com/coder-zhuzm/VoxGleam/commit/c7b46de0004606d024092a87514345069d3c09d8) | `c7b46de0004606d024092a87514345069d3c09d8` |
+| [VoxGleam](https://github.com/coder-zhuzm/VoxGleam/commit/b81412513a661913012462e288a2a3c9c2ac6d8a) | `b81412513a661913012462e288a2a3c9c2ac6d8a` |
 | [JUCE](https://github.com/juce-framework/JUCE/commit/d6181bde38d858c283c3b7bf699ce6340c050b5d) | `d6181bde38d858c283c3b7bf699ce6340c050b5d` |
 | [libebur128](https://github.com/jiixyj/libebur128/commit/67b33abe1558160ed76ada1322329b0e9e058b02) | `67b33abe1558160ed76ada1322329b0e9e058b02` |
 
 三个来源均直接从 HTTPS 获取指定提交，并在检出前后核对提交号；不下载别人预编译的 VoxGleam、JUCE 应用或响度 DLL。应用和响度库由本机工具编译。这里的“固定”指三份源码及功能开关，不承诺不同工具链产生逐字节相同的 EXE。
 
-[Windows Server 2022 x64 原生完整构建日志](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50222469608/job/154893041339)：PowerShell 5.1 运行仓库脚本，使用带空格的全新目录，MSVC 19.44 构建 EXE 和响度 DLL；检查 x64 PE 类型、同目录 DLL 与本地构建一致、同一 EXE 的链接映射确含授权适配器。测试另确认未识别的 `-Launch` 参数被拒绝且不产生构建目录。Windows Git 检出使用 CRLF，因此日志中的脚本哈希为 `8c4942661d8e1c643bc2c1c8572a65826ad4e24bfb9f43cba8b3afd21d9d99ce`；上方原始下载使用 LF。二者对应相同 Git blob：`8fe6ec4dfbbc289c079eddfa2228bac5ee945b56`。
+[Windows Server 2022 x64 原生完整构建日志](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50226721651/job/154906887036)：PowerShell 5.1 下载上面的固定脚本，核对 LF 原始文件的 SHA-256 并匹配 Git blob `75192e04fb4ab013f1c461df23b0de90826c83cc`，直接用这份文件在带空格的全新目录里原生构建。脚本检查 x64 EXE/DLL、同目录响度 DLL 与本地构建一致，并要求**同一 VoxGleam.exe** 的链接映射里同时存在 WinRT 精确设备列表与原生授权适配器。未识别的 `-Launch` 参数被拒绝，未产生构建目录，也未启动 EXE。
+
+旧的[冻结脚本](https://raw.githubusercontent.com/coder-zhuzm/VoxGleam/1d62b8dd6e6954f6ce90f99ddf39abc24ed4a69b/ops-review/windows-consent-local-build/build-win-consent.ps1)仍可按旧哈希复现，它只用通用 MMDevice 选择作为确认上下文。新配方启用了精确输入行，只有在「录音输入预览」手动选中一个 WinRT 行才解锁授权检查；选中普通输入列表不能解锁。Windows 授权仍是**应用级**，不代表所选硬件可录音。已有本地构建、普通客户端和发行包不会自动更新。
 
 **没有验证**：安装/签名、在你的 Windows 10/11/Server 桌面打开、系统实际弹窗、允许/拒绝、内建麦克风/耳机输入、录音和播放。构建成功不等于这些通过。不要用本地回执替代用户在真实设备上的判断，也不要将试验 EXE 当成正式发行版。
 
