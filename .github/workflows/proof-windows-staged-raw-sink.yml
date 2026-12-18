@@ -1,0 +1,40 @@
+name: Verify Windows staged PCM24 RAW sink
+on:
+  push:
+    branches: [verify/windows-staged-raw-sink-20261218]
+permissions:
+  contents: read
+jobs:
+  staged-and-baseline:
+    strategy:
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ea1c7b02f29a7351eaf8b4a6dc4b859e55cea4ec
+          persist-credentials: false
+      - name: Native Windows staged RAW sink with synthetic PCM only
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $pin = 'ea1c7b02f29a7351eaf8b4a6dc4b859e55cea4ec'
+          if ((git rev-parse HEAD) -ne $pin) { throw 'Source mismatch' }
+          Write-Host "VG_CANONICAL_SOURCE=$pin"
+          cmake -S tests/windows_staged_raw_sink -B "$env:RUNNER_TEMP/vg-staged-sink" -G "Visual Studio 17 2022" -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build "$env:RUNNER_TEMP/vg-staged-sink" --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir "$env:RUNNER_TEMP/vg-staged-sink" -C Release --output-on-failure -V
+      - name: Existing default WAV writer and raw Take regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin='ea1c7b02f29a7351eaf8b4a6dc4b859e55cea4ec'
+          test "$(git rev-parse HEAD)" = "$pin"
+          echo VG_CANONICAL_SOURCE="$pin"
+          cmake -S tests/recording -B "$RUNNER_TEMP/vg-recording-default"
+          cmake --build "$RUNNER_TEMP/vg-recording-default" --config Release --target vg_stem_take vg_raw_input_take
+          ctest --test-dir "$RUNNER_TEMP/vg-recording-default" -C Release --output-on-failure -V -R '^vg_(stem_take|stem_short_write|raw_input_take)$'
