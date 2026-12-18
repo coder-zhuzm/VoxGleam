@@ -28,8 +28,11 @@ struct MacAnalysisOutput {
         ++opens;
         last=id;
         if (reject || id!=itemId(1) || !clips) return "reject";
-        const voxgleam::playback::Clip source{clips->at(0),static_cast<size_t>(clips->length)};
-        if (!player.prepare(&source,1,48000)) return "malformed fixture";
+        std::array<voxgleam::playback::Clip,4> lanes{};
+        if (clips->count < 1 || clips->count > 4) return "malformed fixture";
+        for (int lane=0; lane<clips->count; ++lane)
+            lanes[lane]={clips->at(lane),static_cast<size_t>(clips->length)};
+        if (!player.prepare(lanes.data(),static_cast<size_t>(clips->count),clips->rate)) return "malformed fixture";
         active=true;
         return {};
     }
@@ -46,9 +49,13 @@ struct ProjectOpenFixture {
         auto& out=work.output;
         auto clips=std::make_shared<ClipSet>();
         clips->rate=48000;
-        clips->count=2;
-        clips->length=128;
-        for (int i=0;i<2;++i) { clips->lanes[i].setSize(1,128); clips->lanes[i].clear(); }
+        clips->count=4;
+        clips->length=8192;
+        const std::array<float,4> levels{0.125f,-0.125f,0.25f,-0.25f};
+        for (int i=0;i<4;++i) {
+            clips->lanes[i].setSize(1,8192);
+            std::fill_n(clips->lanes[i].getWritePointer(0),8192,levels[i]);
+        }
         work.clipsReady=clips;
         work.update();
         check(!out.scans && !out.opens && !work.devices.isEnabled(),"automatic scan or open");
@@ -61,8 +68,26 @@ struct ProjectOpenFixture {
         check(!out.opens,"selection alone opened audio");
         work.play.onClick();
         check(out.last==102 && out.opens==1 && out.opened() && out.player.isPlaying(),"wrong endpoint");
+        std::array<float,512> samples{};
+        float* rendered[]={samples.data()};
+        for (std::size_t lane=0;lane<4;++lane) {
+            const auto before=out.player.position();
+            check(work.buttons[lane].isEnabled(),"valid lane disabled");
+            work.buttons[lane].onClick();
+            check(work.selected==lane && out.player.position()==before && out.opens==1,
+                  "lane click reset playhead or reopened output");
+            out.player.render(rendered,1,samples.size());
+            check(out.player.position()==before+samples.size() &&
+                  std::abs(samples.back()-levels[lane])<1e-6f,"lane click did not change rendered PCM");
+        }
         work.play.onClick();
         check(out.opened() && !out.player.isPlaying(),"pause discarded route");
+        const auto pausedAt=out.player.position();
+        work.buttons[1].onClick();
+        out.player.render(rendered,1,samples.size());
+        check(work.selected==1 && !out.player.isPlaying() && out.player.position()==pausedAt &&
+              samples.back()==0.0f,"lane click during pause moved playhead or played audio");
+        std::puts("PASS A-D button callbacks select distinct PCM without resetting the playhead; pause remains silent");
         work.devices.setSelectedId(out.itemId(0),sendNotificationSync);
         check(!out.opened() && out.opens==1,"switch automatically opened another device");
         choose();

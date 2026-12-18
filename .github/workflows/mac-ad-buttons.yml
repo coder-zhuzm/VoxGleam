@@ -1,0 +1,22 @@
+name: Mac A-D buttons and synthetic output
+on:
+  push:
+    branches: ['verify/mac-ad-buttons-20261218']
+permissions:
+  contents: read
+jobs:
+  mac-ad:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          juce="$RUNNER_TEMP/vg-JUCE"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DVOXGLEAM_BUILD_DESKTOP=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          cmake --build build --target vg_mac_ad_host_fixture --parallel 3
+          build/apps/desktop/vg_mac_ad_host_fixture
