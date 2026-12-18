@@ -444,11 +444,12 @@ private:
     void updateButtons() {
         const auto allowed=appliedComparisonContext();
         const auto waiting=panel_.hasUnappliedPreview();
-        render_.setButtonText(waiting ? tr("先确认建议") : tr("对比已应用草稿"));
         const auto& editor=draft_.editor();
+        const bool compare=draft_.hasProcessingAgainstDry();
+        const bool storedOnly=!compare && editor.params!=voxgleam::dsp::Params{};
+        render_.setButtonText(waiting ? tr("先确认建议") : storedOnly ? tr("与原声处理相同") : tr("对比已应用草稿"));
         const bool stopped=editor.recording==Transport::stopped && editor.streaming==Transport::stopped;
-        render_.setEnabled(allowed && stopped && !busy_ && !chooser_ &&
-                           editor.params!=voxgleam::dsp::Params{});
+        render_.setEnabled(allowed && stopped && !busy_ && !chooser_ && compare);
         reveal_.setEnabled(allowed && stopped && !busy_ && receipt_ &&
                            receipt_->revision()==editor.revision);
         panel_.refreshActions();
