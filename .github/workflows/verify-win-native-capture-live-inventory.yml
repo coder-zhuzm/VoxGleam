@@ -1,0 +1,26 @@
+name: Windows exact capture watcher prerequisite
+on:
+  push:
+    branches: ['verify/win-native-capture-live-inventory-20261218']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: a47f415eef886b525e2963ac6f0d87a25d240501
+          persist-credentials: false
+      - name: Link native WinRT adapter; execute only injected watcher events
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne 'a47f415eef886b525e2963ac6f0d87a25d240501') {throw "wrong source"}
+          Write-Host "VG_CANONICAL_SOURCE=$(git rev-parse HEAD)"
+          cmake -S tests/recording/windows_capture_live_inventory_msvc -B build-watch -A x64
+          if ($LASTEXITCODE) {throw "configure"}
+          cmake --build build-watch --config Release
+          if ($LASTEXITCODE) {throw "build"}
+          ctest --test-dir build-watch -C Release -V --output-on-failure
+          if ($LASTEXITCODE) {throw "mocked watcher regression"}
