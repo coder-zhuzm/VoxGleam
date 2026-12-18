@@ -97,7 +97,9 @@ private:
         auto* open=action("suggest.open");
         auto* copy=action("suggest.copy-draft");
         auto* input=dynamic_cast<TextEditor*>(panel_.findChildWithID("suggest.input"));
-        if (!validate || !apply || !save || !undo || !discard || !open || !copy || !input)
+        auto* diff=dynamic_cast<TableListBox*>(panel_.findChildWithID("suggest.diff"));
+        auto* caption=dynamic_cast<Label*>(panel_.findChildWithID("suggest.diff-caption"));
+        if (!validate || !apply || !save || !undo || !discard || !open || !copy || !input || !diff || !caption)
             return done(false,"missing panel controls");
         switch (step_) {
             case 0:
@@ -231,10 +233,24 @@ private:
                     !root_.getChildFile("inactive.json").replaceWithText(
                         "{\n\"schemaVersion\":1,\n\"params\":{\n\"eq[0].hz\":0,\"eq[0].db\":1}}"))
                     return done(false,"no synthetic value-format fixtures");
-                // Review another proposal without giving up the saved version.
+                // Opening the exact export is a no-op, not a second Apply.
+                if (diff->getNumRows()!=2) return done(false,"missing previously applied rows before reopening");
+                open->triggerClick(); step_=132; break;
+            }
+            case 132:
+                if (modalButton(true,"approved.json")) ++step_; break;
+            case 133:
+                if (!status("与当前参数相同")) return;
+                if (diff->getNumRows()!=0) return done(false,"equal saved file displayed the old applied diff");
+                if (!status("已打开") || caption->getText()!=String::fromUTF8("无参数差异") ||
+                    target_.revision!=2 || target_.params.hpfHz!=75 || input->getText()!=approved_ ||
+                    apply->isEnabled() || panel_.hasUnappliedPreview() ||
+                    !save->isEnabled() || !copy->isEnabled() || !undo->isEnabled())
+                    return done(false,"equal saved file lost the prior draft or armed a new Apply");
+                // An edit must exit the empty result; new review works against
+                // the same applied draft and can still be discarded.
                 input->setText(R"({"schemaVersion":1,"params":{"hpfHz":97}})");
                 validate->triggerClick(); step_=120; break;
-            }
             case 120:
                 if (!apply->isEnabled()) return;
                 if (undo->isEnabled() || save->isEnabled() || copy->isEnabled() ||
