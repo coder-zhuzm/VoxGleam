@@ -18,6 +18,8 @@
 
 - **Windows 试听输出防误选：**[MSVC x64 Release 桌面构建和合成回归](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50203610815/job/154830644599)通过。重名有歧义、扫描结果变化或可能误开输入时拒绝启动，不改用默认设备。未用实际耳机、扬声器或拔插验收。
 
+- **Windows 输入后台刷新接缝：**[Windows Server 2022 与 Ubuntu Release](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50204396162)通过。仅供可选的格式预审流程；专用单槽 Windows 线程池返回的数据须匹配当前请求，取消或离页后丢弃。Windows SDK 已编译链接，未接桌面控件、实际设备、权限或录音。
+
 ### Windows 便携 ZIP 与麦克风许可夹具
 
 - Windows 常规 ZIP 的打包和下载验包都核查程序与计量 DLL 的普通及延迟导入；诊断暂存可报告外部 VC++ 依赖，但不能因此生成常规 ZIP。原运行库版的两份真实二进制被拦；已交付的静态 VC++ 版两份二进制通过重新暂存、只在本地生成常规 ZIP、解包前重扫。未重新打包发布或修改已交付版本。[维护流程](acceptance/D8-reproducible-archive.md)

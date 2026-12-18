@@ -40,3 +40,18 @@ if(MSVC)
 endif()
 add_test(NAME vg_windows_input_row_lifetime COMMAND vg_windows_input_row_lifetime)
 set_tests_properties(vg_windows_input_row_lifetime PROPERTIES TIMEOUT 10)
+
+add_executable(vg_windows_input_refresh_async windows_input_refresh_async_test.cpp)
+target_compile_features(vg_windows_input_refresh_async PRIVATE cxx_std_20)
+target_include_directories(vg_windows_input_refresh_async PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../.."
+    "${CMAKE_CURRENT_LIST_DIR}/../../core/dsp/include")
+target_link_libraries(vg_windows_input_refresh_async PRIVATE Threads::Threads)
+if(MSVC)
+  target_compile_options(vg_windows_input_refresh_async PRIVATE /utf-8)
+endif()
+if(WIN32)
+  target_sources(vg_windows_input_refresh_async PRIVATE
+      "${CMAKE_CURRENT_LIST_DIR}/../../core/recording/windows_input_refresh_executor.cpp")
+endif()
+add_test(NAME vg_windows_input_refresh_async COMMAND vg_windows_input_refresh_async)
+set_tests_properties(vg_windows_input_refresh_async PROPERTIES TIMEOUT 15)
