@@ -1,0 +1,51 @@
+name: Windows trusted preactivation regression
+on:
+  push:
+    branches: ['verify/win-native-consent-final-20261218']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ecaca28aaca16c7ef06249aa3e5bb613274272f3
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Reproduce the old gate and verify native candidate using fake policy only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          if ((git rev-parse HEAD) -ne 'ecaca28aaca16c7ef06249aa3e5bb613274272f3') {throw "wrong source"}
+          Write-Host "VG_CANONICAL_SOURCE=$(git rev-parse HEAD)"
+          git restore --source e7d79107a79d972cf0e37d996236be78b0bf334e -- core/recording/windows_input_handoff.hpp core/recording/windows_input_handoff_windows.cpp
+          if ($LASTEXITCODE) {throw "baseline restore"}
+          cmake -S tests/recording/windows_input_handoff_msvc -B build-before -A x64
+          if ($LASTEXITCODE) {throw "baseline configure"}
+          cmake --build build-before --config Release
+          if ($LASTEXITCODE) {throw "baseline build"}
+          $baseline = & ./build-before/Release/vg_windows_input_handoff.exe 2>&1
+          $status = $LASTEXITCODE
+          Write-Host "$baseline"
+          if ($status -ne 1 -or "$baseline" -notmatch 'unknown consent reached the activation submit boundary') {throw "expected baseline assertion absent"}
+          git restore --source e086d06b0aed4d6563976cb72df8c5baa8fd02bb -- core/recording/windows_input_handoff.hpp core/recording/windows_input_handoff_windows.cpp
+          if ($LASTEXITCODE) {throw "intermediate restore"}
+          cmake --build build-before --config Release
+          if ($LASTEXITCODE) {throw "intermediate build"}
+          $mid = & ./build-before/Release/vg_windows_input_handoff.exe 2>&1
+          $status = $LASTEXITCODE
+          Write-Host "$mid"
+          if ($status -ne 1 -or "$mid" -notmatch 'stale read overrode a newer allowed notification') {throw "expected stale-read assertion absent"}
+          git restore --source HEAD -- core/recording/windows_input_handoff.hpp core/recording/windows_input_handoff_windows.cpp
+          if ($LASTEXITCODE) {throw "source restore"}
+          git diff --exit-code HEAD -- core tests
+          if ($LASTEXITCODE) {throw "wrong worktree"}
+          cmake -S tests/recording/windows_input_handoff_msvc -B build-fixed -A x64
+          if ($LASTEXITCODE) {throw "configure"}
+          cmake --build build-fixed --config Release
+          if ($LASTEXITCODE) {throw "native build"}
+          ctest --test-dir build-fixed -C Release -V --output-on-failure
+          if ($LASTEXITCODE) {throw "native synthetic regression failed"}
