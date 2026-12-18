@@ -1,11 +1,13 @@
 """Inspect or recover a VoxGleam PCM24 checkpoint, or verify a partial copy offline."""
 import argparse
+import errno
 from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import struct
 import sys
@@ -143,7 +145,8 @@ def checked_prefix(path, state, rate, row, destination=None, *, finalized=False)
     require(state.st_size >= 44 + size, "short_complete_prefix")
     with open_checked(path, state) as src:
         stored = src.read(44)
-        if stored == header(rate, channels, size):
+        finalized_header = stored == header(rate, channels, size)
+        if finalized_header:
             require(state.st_size == 44 + size + (size & 1), "finalized_extent_mismatch")
             if size & 1:
                 src.seek(44 + size)
@@ -166,6 +169,9 @@ def checked_prefix(path, state, rate, row, destination=None, *, finalized=False)
         if destination is not None and size & 1:
             destination.write(b"\0")
     fingerprint(path, state)
+    # A finalized odd-length payload has one mandatory RIFF padding byte.
+    # Only bytes beyond the active (placeholder-header) payload are unsealed.
+    return 0 if finalized_header else state.st_size - 44 - size
 
 
 def inventory(stage):
@@ -200,9 +206,9 @@ def inspect(stage):
     rows = []
     for name, row in stems.items():
         state = observations[name]
-        checked_prefix(stage / name, state, rate, row)
+        unsealed = checked_prefix(stage / name, state, rate, row)
         rows.append({"name": name, "channels": row[0], "checkpointBytes": row[1], "pcmSHA256": row[2],
-                     "bytesPastCheckpoint": state.st_size - 44 - row[1]})
+                     "bytesPastCheckpoint": unsealed})
     for name, s in observations.items():
         fingerprint(stage / name, s)
     require(inventory(stage) == entries
@@ -235,6 +241,30 @@ def recovery_destination(stage, output):
 
 def marker_bytes(completion):
     return (json.dumps(completion, sort_keys=True) + "\n").encode("ascii")
+
+
+def recovery_bytes(completion):
+    """Logical file sizes only; allocation overhead and free space can change."""
+    audio = sum(44 + row["checkpointBytes"] + (row["checkpointBytes"] & 1)
+                for row in completion["stems"])
+    return audio + len(marker_bytes(completion))
+
+
+def check_space(parent, needed):
+    try:
+        free = shutil.disk_usage(parent).free
+    except OSError:
+        # Capacity cannot be queried on every supported volume. Ordinary
+        # write/fsync errors still fail closed; never treat this as a reservation.
+        return
+    require(free >= needed, "insufficient_recovery_space")
+
+
+def storage_full(error):
+    return isinstance(error, OSError) and (
+        error.errno == errno.ENOSPC or
+        (hasattr(errno, "EDQUOT") and error.errno == errno.EDQUOT) or
+        getattr(error, "winerror", None) in (39, 112))
 
 
 def parse_marker(data):
@@ -303,6 +333,8 @@ def recover(args):
     require(re.fullmatch(SHA, args.confirm_review_sha256) and
             args.confirm_review_sha256 == report["reviewSHA256"], "review_not_confirmed_or_source_changed")
     destination = recovery_destination(stage, args.output)
+    completion = dict(report, status="recovered_partial_copy", sourceOverwritten=False)
+    check_space(destination.parent, recovery_bytes(completion))
     try:
         destination.mkdir(mode=0o700)  # Exclusive even for an existing empty directory.
     except FileExistsError:
@@ -322,7 +354,6 @@ def recover(args):
             os.fsync(stream.fileno())
     _, now, _, _ = inspect(args.stage)
     require(now["reviewSHA256"] == report["reviewSHA256"], "source_changed_during_copy")
-    completion = dict(report, status="recovered_partial_copy", sourceOverwritten=False)
     same_destination()
     pending = destination / MARKER_PENDING
     with pending.open("xb") as stream:
@@ -344,7 +375,9 @@ def recover(args):
     same_destination()
     try:
         os.link(pending, destination / MARKER)
-    except OSError:
+    except OSError as error:
+        if storage_full(error):
+            raise
         raise Refused("cannot_exclusively_finish_recovery_marker") from None
     pending.unlink()
     return completion
@@ -361,6 +394,8 @@ GUIDE_ERRORS = {
     "review_not_confirmed_or_source_changed": "源在预览后发生变化，已拒绝导出。停写并冻结后重新查看。",
     "source_changed_during_copy": "复制期间源发生变化，未完成恢复。",
     "recovered_copy_readback_failed": "目标副本读回复核失败，未生成完成标记。保留原目录，另选新目标重试。",
+    "insufficient_recovery_space": "目标可用空间小于副本文件大小，尚未创建目标目录。请释放空间或另选磁盘。",
+    "recovery_storage_full": "目标磁盘空间或配额不足，没有完成恢复。请保留原件，腾出空间后另选新目录。",
     "linked_entry": "请选择实际本地路径；恢复不跟随链接或系统路径别名。",
     "unreadable_or_invalid_take": "无法读取或写入所选位置。检查目录和权限后重试。",
     "recovery_permission_denied": "所选位置没有所需的读写权限。请保留源目录，另选可写的新目标。",
@@ -393,7 +428,11 @@ def guided(args):
         for stem in report["stems"]:
             name = stem["name"]
             channels = "单声道" if stem["channels"] == 1 else "立体声"
-            print(f"  {name} · {TRACK_LABEL[name]} · {channels}")
+            tail = stem["bytesPastCheckpoint"]
+            detail = f" · 将忽略 {tail} 个未校验尾部字节" if tail else ""
+            print(f"  {name} · {TRACK_LABEL[name]} · {channels}{detail}")
+        completion = dict(report, status="recovered_partial_copy", sourceOverwritten=False)
+        print(f"副本文件大小：{recovery_bytes(completion)} 字节（WAV 与清单，不含文件系统开销）。")
         if report["ignoredPendingCheckpoint"]:
             print("未提交的检查点已忽略。")
         print("仅恢复部分副本：不包含正式检查点之后的录音，不代表完整。不会修改源或覆盖目标。")
@@ -449,6 +488,8 @@ def main():
         return 0
     except (Refused, OSError, ValueError, RuntimeError) as error:
         reason = str(error) if isinstance(error, Refused) else "unreadable_or_invalid_take"
+        if storage_full(error):
+            reason = "recovery_storage_full"
         if args.mode == "guided":
             if isinstance(error, PermissionError):
                 reason = "recovery_permission_denied"

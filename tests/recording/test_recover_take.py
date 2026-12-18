@@ -1,5 +1,6 @@
 """CLI recovery against interrupted temporary snapshots of synthetic PCM24."""
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
+from io import StringIO
 import errno
 import hashlib
 import importlib.util
@@ -104,6 +105,74 @@ class Recovery(unittest.TestCase):
         tool = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(tool)
         return tool
+
+    def test_checkpoint_padding_is_not_audio_tail(self):
+        # The writer may have closed one stem before interruption. An equally
+        # long zero suffix on a still-open stem is *not* known to be padding.
+        raw = self.stage / "raw.wav"
+        raw.write_bytes(header(self.rate, 1, self.frames) + self.payload["raw.wav"] + b"\0")
+        with (self.stage / "dry.wav").open("ab") as dry:
+            dry.write(b"\0")
+        before = self.contents()
+        review = self.invoke()
+        self.assertEqual([row["bytesPastCheckpoint"] for row in review["stems"]], [0, 1, 0, 0])
+        completed = self.recover(review["reviewSHA256"])
+        self.assertEqual(completed["stems"], review["stems"])
+        self.check_output()
+        self.assertEqual(self.contents(), before)
+
+    def test_space_check_precedes_directory_and_counts_exact_logical_files(self):
+        tool = self.recovery_module()
+        before = self.contents()
+        review = self.invoke()
+        args = SimpleNamespace(stage=self.stage, output=self.output, writer_stopped=True,
+                               confirm_review_sha256=review["reviewSHA256"])
+        # Compute the threshold independently from fixture payloads (including
+        # odd RIFF pad bytes) and the documented completion marker.
+        complete = dict(review, status="recovered_partial_copy", sourceOverwritten=False)
+        size = sum(44 + len(body) + (len(body) & 1) for _, body in self.records.values())
+        size += len((json.dumps(complete, sort_keys=True) + "\n").encode("ascii"))
+        with patch("shutil.disk_usage", return_value=SimpleNamespace(free=size - 1)) as usage:
+            with self.assertRaisesRegex(tool.Refused, "^insufficient_recovery_space$"):
+                tool.recover(args)
+            usage.assert_called_once_with(self.output.parent)
+        self.assertFalse(self.output.exists())
+        with patch("shutil.disk_usage", return_value=SimpleNamespace(free=size)):
+            tool.recover(args)
+        self.assertEqual(size, sum(p.stat().st_size for p in self.output.iterdir()))
+        self.check_output()
+        self.assertEqual(self.contents(), before)
+
+    def test_unavailable_estimate_and_midwrite_full_disk_never_publish(self):
+        tool = self.recovery_module()
+        before = self.contents()
+        commands = [str(CLI), "recover", "--stage", str(self.stage), "--output", str(self.output),
+                    "--confirm-review-sha256", self.invoke()["reviewSHA256"], "--writer-stopped"]
+        err = StringIO()
+        with patch.object(sys, "argv", commands), redirect_stderr(err), \
+                patch("shutil.disk_usage", side_effect=OSError("unknown capacity")), \
+                patch.object(tool.os, "fsync", side_effect=OSError(errno.ENOSPC, "disk full")):
+            self.assertEqual(tool.main(), 1)
+        self.assertEqual(json.loads(err.getvalue()), {"error": "recovery_storage_full", "completeTake": False})
+        self.assertTrue(self.output.is_dir())
+        self.assertFalse((self.output / "RECOVERED-PARTIAL.json").exists())
+        self.invoke("verify", error="missing_recovery_marker")
+        self.assertEqual(self.contents(), before)
+
+    def test_guided_preview_distinguishes_unsealed_tail_and_padding(self):
+        (self.stage / "raw.wav").write_bytes(header(self.rate, 1, self.frames) + self.payload["raw.wav"] + b"\0")
+        with (self.stage / "wet.wav").open("ab") as wet:
+            wet.write(b"\0\0")
+        before = self.contents()
+        with self.terminal() as (see, enter, finish):
+            preview = see("确认 [EXPORT")
+            self.assertIn("wet.wav · 湿声 · 立体声 · 将忽略 2 个未校验尾部字节", preview)
+            self.assertNotIn("raw.wav · 原始干声 · 单声道 · 将忽略", preview)
+            self.assertIn("副本文件大小：", preview)
+            enter("")
+            self.assertIn("已取消", finish())
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.contents(), before)
 
     def test_readback_catches_damage_after_writing_and_withholds_marker(self):
         tool = self.recovery_module()
