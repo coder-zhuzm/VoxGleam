@@ -1,0 +1,43 @@
+name: Scene recall on deletion native proof
+on:
+  push:
+    branches: ['verify/keep-unrelated-scene-recall-20261218']
+permissions:
+  contents: read
+jobs:
+  scene-title:
+    runs-on: macos-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify deletion not alter other scene recall on native JUCE
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=a860c8bc6a60b3a755ab65a9ad06395e939ad1b8
+          base=9ed62d4c9a2a7dce70c4845a3553a5b364ee1d9a
+          test "$(git rev-parse HEAD^)" = "$src"
+          test "$(git rev-parse "$src^")" = "$base"
+          uname -sm; sw_vers -productVersion
+          juce="$RUNNER_TEMP/vox-juce"
+          git -c advice.detachedHead=false clone -q --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cat >> apps/desktop/CMakeLists.txt <<'CM'
+          add_executable(vg_working_title "${PROJECT_SOURCE_DIR}/tests/desktop/scene_working_title_fixture.cpp")
+          target_compile_features(vg_working_title PRIVATE cxx_std_20)
+          target_include_directories(vg_working_title PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+          target_compile_definitions(vg_working_title PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+          target_link_libraries(vg_working_title PRIVATE juce::juce_gui_basics juce::juce_audio_formats ${CMAKE_DL_LIBS})
+          CM
+          for f in apps/desktop/scene_rack_panel.hpp; do git show "$base:$f" > "$f"; done
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVOXGLEAM_BUILD_DESKTOP=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          cmake --build build --target vg_working_title --parallel 3
+          if build/apps/desktop/vg_working_title > "$RUNNER_TEMP/red.log" 2>&1; then echo "Old code unexpectedly passed"; exit 1; fi
+          cat "$RUNNER_TEMP/red.log"
+          grep -F 'FAIL delete unrelated row cleared recalled title' "$RUNNER_TEMP/red.log"
+          for f in apps/desktop/scene_rack_panel.hpp; do git show "$src:$f" > "$f"; done
+          cmake --build build --target vg_working_title VoxGleamDesktop --parallel 3
+          build/apps/desktop/vg_working_title
