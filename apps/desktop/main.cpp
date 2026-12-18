@@ -32,6 +32,7 @@
 #include "suggestion_panel.hpp"
 #include "recovery_handoff_panel.hpp"
 #include "trial_feature_panel.hpp"
+#include "core/playback/audition_focus.hpp"
 #include "core/use_case/suggestion_draft.hpp"
 #include "core/use_case/export_choice.hpp"
 #include "core/use_case/publish.hpp"
@@ -911,6 +912,13 @@ public:
             else if (!busy && !clipsReady && session.isDirectory())
                 session.getChildFile("analysis.json").revealToUser();
         };
+#if JUCE_WINDOWS || VG_MAC_ANALYSIS
+        addAndMakeVisible(focusDifference);
+        focusDifference.setComponentID("analysis.focusDifference");
+        focusDifference.setName(focusDifference.getButtonText());
+        focusDifference.setDescription(tr("定位当前两个匿名字母差异较集中的约三秒片段，不会开始播放或循环。"));
+        focusDifference.onClick = [this] { locateAuditionDifference(); };
+#endif
         wave.choose = [this](uint64_t l, uint64_t r) { changeRange(l, r); };
         wave.seek = [this](uint64_t at) {
             if (!source || !clipsReady || end <= start) return;
@@ -1024,6 +1032,9 @@ public:
         auto center = r.reduced(7, 9);
         auto rangeRow=center.removeFromBottom(25);
         undoRange.setBounds(rangeRow.removeFromRight(84).reduced(2,1));
+#if JUCE_WINDOWS || VG_MAC_ANALYSIS
+        focusDifference.setBounds(rangeRow.removeFromRight(86).reduced(2,1));
+#endif
         duration.setBounds(rangeRow);
         wave.setBounds(center);
         demoButton.setBounds(center.withSizeKeepingCentre(144,32).translated(0,36));
@@ -1428,6 +1439,8 @@ private:
     void invalidate() {
         closeDraft();
         listenFolder=File();
+        previousAuditionLane.reset();
+        differenceCues={};
         stopOutput(); clipsReady.reset(); session = File(); exported = File(); diagnostics = var(); previousChoice.clear(); revealed = false; chosen.reset(); selected = 0;
     }
     void statusText(const String& s) { status.setText(s, dontSendNotification); }
@@ -1455,6 +1468,7 @@ private:
 #endif
     void selectLane(size_t lane) {
         if (interactionsLocked() || !clipsReady || lane >= static_cast<size_t>(clipsReady->count)) return;
+        if (lane!=selected) previousAuditionLane=selected;
         selected = lane;
         if (output.opened()) output.player.select(lane);
         update();
@@ -1462,6 +1476,33 @@ private:
         if (smokeParent.isDirectory()) std::cerr << "AUDITION_LANE " << lane << std::endl;
 #endif
     }
+#if JUCE_WINDOWS || VG_MAC_ANALYSIS
+    [[nodiscard]] bool canLocateAuditionDifference() const {
+        return !rackVisible && !interactionsLocked() && clipsReady && previousAuditionLane &&
+            *previousAuditionLane!=selected && clipsReady->count>=2 && clipsReady->count<=4 &&
+            *previousAuditionLane<static_cast<size_t>(clipsReady->count) &&
+            selected<static_cast<size_t>(clipsReady->count);
+    }
+    void locateAuditionDifference() {
+        if (!canLocateAuditionDifference()) return;
+        if (!source || end<=start || end>source->info.totalFrames || clipsReady->length<=0 ||
+            clipsReady->rate!=source->info.sampleRate || static_cast<uint64_t>(clipsReady->length)!=end-start) {
+            statusText(tr("试听与选区不对齐，请重新生成。"));
+            return;
+        }
+        const auto [lo,hi]=std::minmax(*previousAuditionLane,selected);
+        const auto& cue=differenceCues[lo][hi];
+        const auto length=static_cast<uint64_t>(clipsReady->length);
+        if (!cue || cue->startFrame>=length || !cue->frameCount || cue->frameCount>length-cue->startFrame) {
+            statusText(tr("这两轨没有差异明显集中的片段"));
+            return;
+        }
+        const auto at=start+cue->startFrame;
+        wave.seek(at); // Reuse the regular timeline/pending seek; never start the transport.
+        statusText(tr("已定位 ") + timeAt(static_cast<double>(at)/source->info.sampleRate));
+        update();
+    }
+#endif
     void playPause() {
         if (interactionsLocked() || !clipsReady) return;
 #if VG_MAC_ANALYSIS
@@ -1733,6 +1774,9 @@ private:
     desktop::RecoveryHandoffPanel recoveryPanel;
     bool recoveryGuideOpen{};
     TextButton undoRange{tr("撤销选区")};
+#if JUCE_WINDOWS || VG_MAC_ANALYSIS
+    TextButton focusDifference{tr("定位差异")};
+#endif
     TextButton openProject{tr("打开工程")}, saveProject{tr("保存工程")}, rackTab{tr("机架")};
     // The visible recorder has no production lease and this build cannot
     // start either transport. Switch to requireOwners before binding them.
@@ -1772,6 +1816,9 @@ private:
     Wave wave;
     File dry, room, parent, session, exported;
     std::optional<Source> source;
+    using DifferenceCues=std::array<std::array<std::optional<api::SampleRange>,4>,4>;
+    DifferenceCues differenceCues{}; // Only the upper triangle; no candidate identities.
+    std::optional<size_t> previousAuditionLane;
 #if VG_MAC_ANALYSIS
     std::shared_ptr<const ClipSet> clipsReady;
 #else
@@ -1952,6 +1999,14 @@ void Workbench::update() {
 #else
     play.setEnabled(false); loop.setEnabled(false);
     refresh.setEnabled(!rackVisible && !locked && ready);
+#endif
+#if JUCE_WINDOWS || VG_MAC_ANALYSIS
+    focusDifference.setVisible(!rackVisible && ready);
+    const auto focusAllowed=canLocateAuditionDifference();
+    focusDifference.setEnabled(focusAllowed);
+    focusDifference.setTooltip(focusAllowed
+        ? tr("定位当前两轨差异最集中的片段；不开始播放、不循环。可切换两个字母并再次定位。")
+        : tr("先切到另一个字母，再定位两轨差异。"));
 #endif
     stop.setEnabled(!locked && ready);
     reveal.setEnabled(!locked && ready && !revealed); noVote.setEnabled(!locked && ready && !revealed);
@@ -2155,7 +2210,14 @@ void Workbench::startRun() {
     if (source->info.channels == 2) req.channel = static_cast<unsigned>(channel.getSelectedId() - 1);
     const auto gen = ++generation;
     busy = true; statusText(tr("分析并生成等响盲听…")); update();
-    struct Result { api::Status code{api::Status::failed}; String msg; File folder; var report; std::unique_ptr<ClipSet> audio; };
+    struct Result {
+        api::Status code{api::Status::failed};
+        String msg;
+        File folder;
+        var report;
+        std::unique_ptr<ClipSet> audio;
+        DifferenceCues cues{};
+    };
     worker = std::jthread([safe = SafePointer<Workbench>(this), req = std::move(req), gen, dest](std::stop_token token) {
         auto result = std::make_shared<Result>();
         try {
@@ -2167,17 +2229,32 @@ void Workbench::startRun() {
                 if (result->folder != dest || result->folder.isSymbolicLink())
                     throw std::runtime_error("Unexpected output directory");
                 result->report = json(result->folder.getChildFile("analysis.json"));
-                if (run.status == api::Status::success) result->audio = clips(result->folder, token);
+                if (run.status == api::Status::success) {
+                    result->audio = clips(result->folder, token);
+#if JUCE_WINDOWS || VG_MAC_ANALYSIS
+                    if (const auto* audio=result->audio.get()) {
+                        const auto length=static_cast<size_t>(audio->length);
+                        for (int i=0;i<audio->count && !token.stop_requested();++i) {
+                            const std::span<const float> a(audio->at(i),length);
+                            for (int j=i+1;j<audio->count && !token.stop_requested();++j) {
+                                const std::span<const float> b(audio->at(j),length);
+                                if (const auto cue=voxgleam::playback::suggestAuditionFocus(
+                                        a,b,static_cast<unsigned>(audio->rate),3,token))
+                                    result->cues[static_cast<size_t>(i)][static_cast<size_t>(j)]=cue->range;
+                            }
+                        }
+                    }
+#endif
+                }
             }
         } catch (const std::exception& e) {
             result->code = api::Status::failed;
             result->msg = String::fromUTF8(e.what());
         }
-        const bool cancelled = token.stop_requested();
-        MessageManager::callAsync([safe, gen, result, cancelled] {
+        MessageManager::callAsync([safe, gen, result, token] {
             if (!safe || safe->generation != gen) return;
             safe->busy = false;
-            if (cancelled || result->code == api::Status::cancelled) {
+            if (token.stop_requested() || result->code == api::Status::cancelled) {
                 auto text = tr("已取消，未显示旧结果。");
                 if (result->folder.isDirectory()) text = tr("在生成后取消；已保存的会话未删除。");
                 safe->statusText(text);
@@ -2185,6 +2262,7 @@ void Workbench::startRun() {
                 safe->session = result->folder;
                 safe->diagnostics = result->report;
                 safe->clipsReady = std::move(result->audio);
+                safe->differenceCues = std::move(result->cues);
 #if JUCE_WINDOWS || VG_MAC_ANALYSIS
                 safe->statusText(tr("盲听就绪。选择输出后播放。"));
 #else
