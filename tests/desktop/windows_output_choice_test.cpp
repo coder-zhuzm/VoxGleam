@@ -12,9 +12,11 @@ int main() {
         pick::uniqueRow(catalog,"Removed"sv)>=0 || pick::uniqueRow(colliding,""sv)>=0 ||
         pick::uniqueRow(colliding,"Headset (2)"sv)>=0 || pick::uniqueRow(colliding,"Headset"sv)!=1)
         return 1;
+    if (!pick::noInputMatch(catalog,""sv) || pick::noInputMatch(colliding,""sv))
+        return 3;
     if (!pick::confirmed(1,1,true,false) || pick::confirmed(1,0,true,false) ||
         pick::confirmed(1,-1,true,false) || pick::confirmed(-1,-1,true,false) ||
         pick::confirmed(1,1,false,false) || pick::confirmed(1,1,true,true))
         return 2;
-    std::puts("PASS selected output row: unique labels, exact resolved row, vanished and invalidated routes rejected");
+    std::puts("PASS selected output row: unique labels, exact resolved row, vanished and invalidated routes plus blank capture lookup rejected");
 }

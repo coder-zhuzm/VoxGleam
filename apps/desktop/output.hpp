@@ -47,12 +47,17 @@ public:
             return tr("输出设备列表已变化或名称不唯一。请刷新后重新选择。");
         if (clips.count<1 || clips.count>4 || clips.length<1)
             return tr("试听音轨未对齐。");
+        // JUCE indexes the input names even for its empty "no input" key.
+        // A driver with a blank capture label would make that key ambiguous.
+        if (!windowsOutput::noInputMatch(type->getDeviceNames(true),String{}))
+            return tr("输入设备名称为空，无法确认仅输出模式。未打开设备。");
         device.reset(type->createDevice(name, {}));
         if (!device) return tr("无法打开选择的输出设备。");
         // For the pinned JUCE WASAPI backend, getIndexOfDevice looks up the
         // created object's endpoint ID rather than looking up its display name.
         const auto sameOutput=[&] {
-            return windowsOutput::confirmed(row,type->getIndexOfDevice(device.get(),false),
+            return type->getIndexOfDevice(device.get(),true)<0 &&
+                windowsOutput::confirmed(row,type->getIndexOfDevice(device.get(),false),
                 type->getDeviceNames(false)==scannedOutputs,stale.load() || lost.load());
         };
         if (!sameOutput()) { close(); return tr("所选输出已变化。请刷新后重新选择。"); }
