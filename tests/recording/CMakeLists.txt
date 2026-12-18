@@ -28,3 +28,15 @@ target_include_directories(vg_raw_input_take PRIVATE "${CMAKE_CURRENT_LIST_DIR}/
 target_link_libraries(vg_raw_input_take PRIVATE Threads::Threads)
 add_test(NAME vg_raw_input_take COMMAND vg_raw_input_take)
 set_tests_properties(vg_raw_input_take PROPERTIES TIMEOUT 15)
+
+# Synthetic Windows input selection and unplug, also builds without the SDK.
+add_executable(vg_windows_input_row_lifetime windows_input_row_lifetime_test.cpp)
+target_compile_features(vg_windows_input_row_lifetime PRIVATE cxx_std_20)
+target_include_directories(vg_windows_input_row_lifetime PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../.."
+    "${CMAKE_CURRENT_LIST_DIR}/../../core/dsp/include")
+target_link_libraries(vg_windows_input_row_lifetime PRIVATE Threads::Threads)
+if(MSVC)
+  target_compile_options(vg_windows_input_row_lifetime PRIVATE /utf-8)
+endif()
+add_test(NAME vg_windows_input_row_lifetime COMMAND vg_windows_input_row_lifetime)
+set_tests_properties(vg_windows_input_row_lifetime PROPERTIES TIMEOUT 10)

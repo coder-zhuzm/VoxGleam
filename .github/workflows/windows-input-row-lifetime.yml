@@ -1,0 +1,21 @@
+name: Windows input row lifetime
+on:
+  push:
+    branches: ['dev/win-input-row-lifetime-20261218']
+permissions:
+  contents: read
+jobs:
+  fixture:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: cmake -S tests/recording -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --config Release --target vg_windows_input_row_lifetime
+      - run: ctest --test-dir build -C Release --no-tests=error -R "^vg_windows_input_row_lifetime$" --output-on-failure -V
