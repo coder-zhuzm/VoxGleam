@@ -151,17 +151,29 @@ private:
 #if defined(VOXGLEAM_COMPILE_WINDOWS_MIC_CONSENT_LOCAL_REVIEW_FIXTURE)
 struct NativeLocalReviewAccess {
     static LocalReviewResult finish(Ledger& ledger,const LocalReviewGesture& gesture,Context scope) noexcept {
-        return ledger.consumeLocalReview(gesture,scope,[](const Port& port,Context exact) noexcept {
-            // No generic/test port, view label, HRESULT, or different native
-            // capability object can reach the second real app-level check.
-            const auto* actual=dynamic_cast<const NativePort*>(&port);
-            return actual && actual->exactLocalReviewOwner(exact);
-        });
+        return ledger.consumeLocalReview(gesture,scope,&isExactOwner);
+    }
+#if defined(VOXGLEAM_COMPILE_WINDOWS_CAPTURE_EXACT_DIAGNOSTIC)
+    static bool recheck(Ledger& ledger,Context scope) noexcept {
+        return ledger.observedAllowed(scope,&isExactOwner);
+    }
+#endif
+private:
+    static bool isExactOwner(const Port& port,Context scope) noexcept {
+        // No generic/test port, view label, HRESULT, or different native
+        // capability object can reach these real app-level checks.
+        const auto* actual=dynamic_cast<const NativePort*>(&port);
+        return actual && actual->exactLocalReviewOwner(scope);
     }
 };
 LocalReviewResult completeNativeLocalReview(Ledger& ledger,const LocalReviewGesture& gesture,Context scope) noexcept {
     return NativeLocalReviewAccess::finish(ledger,gesture,scope);
 }
+#if defined(VOXGLEAM_COMPILE_WINDOWS_CAPTURE_EXACT_DIAGNOSTIC)
+bool recheckNativeExactDiagnostic(Ledger& ledger,Context scope) noexcept {
+    return NativeLocalReviewAccess::recheck(ledger,scope);
+}
+#endif
 #endif
 
 std::unique_ptr<Port> developerPort(void* ownerHwnd) {

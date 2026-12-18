@@ -84,6 +84,19 @@ public:
         return observed;
     }
     void cancelReview() noexcept {if(owner()) ledger_.cancelLocalReview();}
+#if defined(VOXGLEAM_COMPILE_WINDOWS_CAPTURE_EXACT_DIAGNOSTIC)
+    // Under the separate diagnostic profile only. Does not return a port or
+    // a permit: the second read must still use the current retained Ledger.
+    using RetainedVisit=std::shared_ptr<const Visit>;
+    [[nodiscard]] RetainedVisit currentBound() const noexcept {
+        return owner() && still(bound_) ? bound_ : nullptr;
+    }
+    template<class Reader>
+    [[nodiscard]] bool recheck(const RetainedVisit& exact,Reader&& read) noexcept {
+        static_assert(noexcept(read(ledger_,exact->scope)));
+        return owner() && still(exact) && read(ledger_,exact->scope) && still(exact);
+    }
+#endif
 private:
     [[nodiscard]] bool owner() const noexcept try {return caller()==owner_;} catch(...) {return false;}
     [[nodiscard]] bool still(const std::shared_ptr<const Visit>& exact) const noexcept {

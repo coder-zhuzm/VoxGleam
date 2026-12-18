@@ -287,6 +287,10 @@ private:
 // Same native app/user/WASAPI-free observation only. A generic injected
 // Port will be refused before the real state or Windows APIs are read.
 [[nodiscard]] LocalReviewResult completeNativeLocalReview(Ledger&,const LocalReviewGesture&,Context) noexcept;
+#if defined(VOXGLEAM_COMPILE_WINDOWS_CAPTURE_EXACT_DIAGNOSTIC)
+// Nonprompting post-activation observation only; not an activation permit.
+[[nodiscard]] bool recheckNativeExactDiagnostic(Ledger&,Context) noexcept;
+#endif
 #endif
 #endif
 }

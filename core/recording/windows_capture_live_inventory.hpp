@@ -3,6 +3,9 @@
 #include <chrono>
 #include <mutex>
 
+#if defined(VOXGLEAM_COMPILE_WINDOWS_CAPTURE_EXACT_DIAGNOSTIC)
+namespace voxgleam::recording::windows_capture_exact_diagnostic { class NativeTrial; }
+#endif
 namespace voxgleam::recording::windows_capture_live_inventory {
 namespace sel=windows_capture_selector;
 namespace mic=mic_activation;
@@ -39,6 +42,9 @@ public:
     }
 private:
     friend class WatchEpoch;
+#if defined(VOXGLEAM_COMPILE_WINDOWS_CAPTURE_EXACT_DIAGNOSTIC)
+    friend class ::voxgleam::recording::windows_capture_exact_diagnostic::NativeTrial;
+#endif
     SelectionKey(const Row& row,mic::Target target)
         :catalog_(row.identity_),generation_(row.item_.refreshed),slot_(row.item_.slot),target_(std::move(target)) {}
     std::shared_ptr<const Row::Identity> catalog_;
@@ -161,6 +167,9 @@ public:
     }
 private:
     friend class NativeWatch;
+#if defined(VOXGLEAM_COMPILE_WINDOWS_CAPTURE_EXACT_DIAGNOSTIC)
+    friend class ::voxgleam::recording::windows_capture_exact_diagnostic::NativeTrial;
+#endif
     explicit NativeSelection(SelectionKey exact) noexcept :exact_(std::move(exact)) {}
     SelectionKey exact_;
 };
