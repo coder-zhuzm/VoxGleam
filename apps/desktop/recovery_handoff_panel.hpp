@@ -53,12 +53,13 @@ public:
         outputCopy_.setTooltip(t("原文粘贴到“新目标目录路径”提示，不是命令参数。"));
         commandButton_.setTooltip(t("只复制固定命令。在同版本源码根目录运行，需要 Python 3。"));
 
-        instructions_.setComponentID("recovery.instructions");
+        instructions_.setComponentID("analysis.takeRecovery.instructions");
         instructions_.setName(t("中断录音恢复步骤"));
         instructions_.setReadOnly(true);
         instructions_.setMultiLine(true, true);
         instructions_.setScrollbarsShown(true);
-        instructions_.setText(t("确认录音已停止。在同版本源码根目录运行固定命令（需 Python 3），按提示分别粘贴两条路径。核对时长与音轨，输入 EXPORT 才另存；回车取消。"), false);
+        instructions_.setText(t("路径尚未校验。确认录音已停止，在同版本源码根目录运行（需 Python 3）：\n")
+            + command() + t("\n分别把原目录和副本路径粘贴到终端提示，不要加到命令里。核对时长与音轨，输入 EXPORT 才另存；回车取消。"), false);
         addAndMakeVisible(instructions_);
         notice_.setComponentID("recovery.status");
         notice_.setName(t("恢复交接状态"));
