@@ -1,0 +1,30 @@
+name: Verify final Windows RAW publication admission
+on:
+  push:
+    branches: [verify/windows-raw-combined-admission-20261218]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 812d244a00712ff4a5c2ff1e16d416b383f27312
+          persist-credentials: false
+      - name: Prove exact post-flush revoke and unchanged independent stage
+        shell: pwsh
+        run: |
+          $pin = '812d244a00712ff4a5c2ff1e16d416b383f27312'
+          if ((git rev-parse HEAD) -ne $pin) { throw 'Source mismatch' }
+          Write-Host "VG_CANONICAL_SOURCE=$pin"
+          foreach ($case in @('windows_staged_raw_sink','windows_raw_stage','recording/windows_destination_identity_msvc')) {
+            $build = "$env:RUNNER_TEMP/$case"
+            cmake -S "tests/$case" -B $build -G "Visual Studio 17 2022" -A x64
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cmake --build $build --config Release
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            ctest --test-dir $build -C Release --output-on-failure -V
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
