@@ -1,0 +1,44 @@
+name: One-time Windows portable source trust gate proof
+on:
+  push:
+    branches: ['verify/windows-portable-trusted-source-proof-20261219']
+permissions:
+  contents: read
+jobs:
+  native-guard:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Accept main commit and reject a real isolated branch SHA before build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $actualRecipe=git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actualRecipe -ne $env:GITHUB_SHA) { throw 'Recipe checkout pin mismatch.' }
+          $good=Join-Path $env:RUNNER_TEMP 'vg-pin-accept'
+          $bad=Join-Path $env:RUNNER_TEMP 'vg-pin-reject'
+          & ./scripts/windows-portable-test.ps1 -SourceSha 1ceaf1f7f49b716ed2c42df1b990e00b69e37503 -Scratch $good -VerifySourceOnly
+          $actual=git -C (Join-Path $good 'src') rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne '1ceaf1f7f49b716ed2c42df1b990e00b69e37503') { throw 'Positive handling did not checkout the exact main commit.' }
+          $refused=$false
+          try {
+            & ./scripts/windows-portable-test.ps1 -SourceSha 8ca7e20ca2c8b43e05e9c959d37407d759999e6f -Scratch $bad -VerifySourceOnly
+          } catch {
+            if ($_.Exception.Message -ne 'Rejected source SHA: not a commit reachable from observed main.') { throw }
+            $refused=$true
+            Write-Host 'PASS real source commit on isolated branch was rejected before checkout or build.'
+          }
+          if (!$refused -or (Test-Path -LiteralPath (Join-Path $bad 'src/CMakeLists.txt'))) {
+            throw 'The rejected source was materialized or unexpectedly passed.'
+          }
+          foreach ($root in @($good,$bad)) {
+            foreach ($leaf in @('juce','ebur128','proof','download')) {
+              if (Test-Path -LiteralPath (Join-Path $root $leaf)) { throw 'No-build preflight created downstream state.' }
+            }
+          }
+          Write-Host 'PASS exact ancestor checked out; no build, no downloads uploaded.'
