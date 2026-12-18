@@ -149,6 +149,8 @@ bool NativeTrial::testSelectedOnExplicitAction(bool directPress) noexcept {
 std::optional<Result> NativeTrial::poll() noexcept {
     return impl_->owner.poll(consent::recheckNativeExactDiagnostic);
 }
+bool NativeTrial::hasOutstanding() const noexcept {return impl_->owner.hasOutstanding();}
+bool NativeTrial::canTestSelected() const noexcept {return impl_->owner.canTestSelected();}
 
 #if defined(VOXGLEAM_TEST_WINDOWS_CAPTURE_EXACT_DIAGNOSTIC)
 namespace verification {

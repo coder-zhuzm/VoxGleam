@@ -34,7 +34,22 @@ public:
         return view_.beginRequest(explicitPress);
     }
     [[nodiscard]] bool submitAppRequest(const consent::Gesture& click,std::unique_ptr<consent::Port> port) noexcept {
-        return owner() && !inCall_ && !pending_ && view_.submitRequest(click,std::move(port));
+        if(!owner() || inCall_ || pending_) return false;
+        // The SDK can reenter during Port::start. Never report a retired
+        // trial in that interval, even before the Ledger has a pending slot.
+        CallFrame guard(inCall_);
+        return view_.submitRequest(click,std::move(port));
+    }
+    // A failed owner/in-call observation is not evidence of retirement.
+    [[nodiscard]] bool hasOutstanding() const noexcept {
+        if(!owner() || inCall_) return true;
+        const auto phase=view_.consentPhase();
+        return pending_ || phase==consent::Phase::waiting || phase==consent::Phase::retiring;
+    }
+    // Eligibility to do a fresh check, NOT an app or device grant.
+    [[nodiscard]] bool canTestSelected() const noexcept {
+        return owner() && !inCall_ && !pending_ && view_.currentBound() &&
+               view_.consentPhase()==consent::Phase::eligibleForRead;
     }
     [[nodiscard]] bool matchesConsentWindow(std::uintptr_t hwnd) const noexcept {
         const auto exact=view_.currentBound();
@@ -132,6 +147,8 @@ public:
     [[nodiscard]] bool submitAppRequest(const consent::Gesture&,void* ownerHwnd) noexcept;
     [[nodiscard]] bool testSelectedOnExplicitAction(bool directPress) noexcept;
     [[nodiscard]] std::optional<Result> poll() noexcept;
+    [[nodiscard]] bool hasOutstanding() const noexcept;
+    [[nodiscard]] bool canTestSelected() const noexcept;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

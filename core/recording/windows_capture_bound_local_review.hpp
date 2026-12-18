@@ -88,6 +88,7 @@ public:
     // Under the separate diagnostic profile only. Does not return a port or
     // a permit: the second read must still use the current retained Ledger.
     using RetainedVisit=std::shared_ptr<const Visit>;
+    [[nodiscard]] consent::Phase consentPhase() const noexcept {return ledger_.phase();}
     [[nodiscard]] RetainedVisit currentBound() const noexcept {
         return owner() && still(bound_) ? bound_ : nullptr;
     }
