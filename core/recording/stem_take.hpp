@@ -28,6 +28,27 @@ struct TakeConfig {
     Tracks tracks;
     bool interruptedRecovery{}; // Opt-in disk checkpoints; never used by the audio producer.
 };
+// Byte-only PCM24 header, shared with the isolated Windows file sink.
+// Callers still validate rate, channel count and RIFF limits.
+namespace pcm24 {
+[[nodiscard]] inline std::array<char,44> header(unsigned rate,unsigned channels,
+                                                std::uint32_t bytes) noexcept {
+    std::array<char,44> out{};
+    const auto text=[&](unsigned at,const char* four) {
+        for(unsigned i=0;i<4;++i) out[at+i]=four[i];
+    };
+    const auto le=[&](unsigned at,unsigned size,std::uint32_t value) {
+        for(unsigned i=0;i<size;++i) out[at+i]=static_cast<char>((value>>(8*i))&255u);
+    };
+    const auto stride=channels*3u;
+    text(0,"RIFF");le(4,4,36u+bytes+(bytes&1u));
+    text(8,"WAVE");text(12,"fmt ");le(16,4,16);
+    le(20,2,1);le(22,2,channels);le(24,4,rate);le(28,4,rate*stride);
+    le(32,2,stride);le(34,2,24);text(36,"data");le(40,4,bytes);
+    return out;
+}
+}
+
 using Samples = std::span<const float>;
 struct Stereo { Samples left, right; };
 struct Taps {
@@ -223,14 +244,8 @@ private:
     }
 
     void header(std::ostream& f, unsigned i, std::uint32_t bytes) const {
-        using app::detail::integer;
-        const auto channels = width(i);
-        const auto stride = channels * 3u;
-        f.write("RIFF",4); integer(f,36u + bytes + (bytes & 1u),4);
-        f.write("WAVEfmt ",8); integer(f,16,4); integer(f,1,2); integer(f,channels,2);
-        integer(f,config_.sampleRate,4); integer(f,config_.sampleRate * stride,4);
-        integer(f,stride,2); integer(f,24,2);
-        f.write("data",4); integer(f,bytes,4);
+        const auto packed=pcm24::header(config_.sampleRate,width(i),bytes);
+        f.write(packed.data(),static_cast<std::streamsize>(packed.size()));
     }
 
     bool writeSamples(unsigned i, const Slot& b) {
