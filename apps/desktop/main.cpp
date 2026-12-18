@@ -1444,7 +1444,10 @@ private:
 #elif JUCE_WINDOWS
         if (output.opened() && winOpenedItem!=devices.getSelectedId()) {
             // A still-pending ComboBox callback must not send Play to the old speaker.
-            stopOutput(); update(); return;
+            stopOutput();
+            if (devices.getSelectedId()<=0) { update(); return; }
+            // WASAPI close is synchronous. Honor this Play on the explicit new
+            // row; open() revalidates its scan before starting any stream.
         }
 #endif
         if (devices.getSelectedId() <= 0) {

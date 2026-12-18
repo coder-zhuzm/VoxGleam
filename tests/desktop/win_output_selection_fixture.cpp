@@ -1,5 +1,7 @@
 // Real JUCE Workbench/ComboBox/Play handlers, two deterministic synthetic endpoints.
-// Never constructs a WASAPI output or opens hardware. Run each case in a fresh process.
+// Never constructs a WASAPI output or opens hardware. On Windows, add
+// -DVOXGLEAM_BUILD_WIN_OUTPUT_SELECTION_FIXTURE=ON to a desktop build, build
+// target vg_win_selection, then run vg_win_selection.exe late and ... mismatch.
 #define VOXGLEAM_PROJECT_OPEN_FIXTURE 1
 #include "apps/desktop/output.hpp"
 #if !JUCE_WINDOWS
@@ -14,12 +16,13 @@ struct WinFixtureOutput {
     StringArray devices() const{return {"Built-in speakers","Headset"};}
     String backend() const{return "fixture";}
     bool opened() const{return route.isNotEmpty();}
-    bool deviceListStale() const{return false;}
+    bool stale{};
+    bool deviceListStale() const{return stale;}
     bool failed() const{return false;}
     void close(){if (opened()) ++closes; route.clear(); player.setPlaying(false);}
     String open(const String& s,const ClipSet& c){
         close(); voxgleam::playback::Clip track{c.at(0),size_t(c.length)};
-        if (!devices().contains(s) || !player.prepare(&track,1,48000)) return "fixture refused open";
+        if (stale || !devices().contains(s) || !player.prepare(&track,1,48000)) return "fixture refused open";
         ++opens;route=s;return {};
     }
 };
@@ -29,6 +32,10 @@ struct WinFixtureOutput {
 #define Output WinFixtureOutput
 #include "apps/desktop/main.cpp"
 #undef Output
+
+namespace voxgleam::rack {
+Inventory readEndpointInventory(std::stop_token) noexcept { std::abort(); }
+}
 
 namespace desktop {
 struct ProjectOpenFixture {
@@ -61,11 +68,12 @@ struct ProjectOpenFixture {
             check(w.output.route=="Built-in speakers" && !w.output.player.isPlaying(),"setup did not pause old speaker");
             int before=callbacks;w.devices.setSelectedId(2,sendNotificationAsync);
             check(callbacks==before,"selection unexpectedly synchronous");play();
-            check(!w.output.player.isPlaying() && !w.output.opened() && w.output.opens==1,"Play reused old speaker before change notification");
-            pump(before);check(!w.output.opened(),"selection silently opened replacement");play();
-            check(w.output.route=="Headset" && w.output.player.isPlaying() && w.output.opens==2,"next explicit Play did not open headset");
+            check(w.output.route=="Headset" && w.output.player.isPlaying() && w.output.opens==2 && w.output.closes==1,"Play reused old speaker before change notification");
+            pump(before);check(w.output.route=="Headset" && w.output.player.isPlaying() && w.output.opens==2,"late notification interrupted explicit switch");
             w.devices.setSelectedId(0,sendNotificationSync);
             check(!w.output.opened() && w.output.opens==2,"clearing selection opened default or kept headset");
+            w.devices.setSelectedId(1,sendNotificationSync);w.output.stale=true;play();
+            check(!w.output.opened() && w.output.opens==2 && w.devices.getSelectedId()==0,"stale list silently retried/opened a device");
         }
         w.devices.onChange=orig;window.clearContentComponent();
     }
