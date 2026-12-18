@@ -53,7 +53,10 @@ jobs:
           & $staticRecipe -Source $src -Juce $j -Ebur128 $e -Scratch $s
           foreach ($cfg in @('build','meter-build')) {
             $cache=Join-Path $s "$cfg/CMakeCache.txt"
-            if (!(Select-String -LiteralPath $cache -Pattern '^CMAKE_MSVC_RUNTIME_LIBRARY:[^=]+=MultiThreaded
+            if (!(Select-String -LiteralPath $cache -Pattern '^CMAKE_MSVC_RUNTIME_LIBRARY:[^=]+=MultiThreaded$' -Quiet)) {
+              throw "Static CRT option not set in $cfg"
+            }
+          }
           $native=Join-Path $s 'build/apps/desktop/VoxGleamDesktop_artefacts/Release'
           $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           if (!(Test-Path -LiteralPath $vswhere)) { throw 'Missing VS locator for import inspection.' }
@@ -65,22 +68,6 @@ jobs:
             $headers=& ($dump.FullName) /NOLOGO /HEADERS $bin
             if ($LASTEXITCODE -ne 0 -or !($headers | Select-String -Pattern '8664 machine \(x64\)')) { throw "Not a native x64 PE: $runtime." }
             $import=& ($dump.FullName) /NOLOGO /IMPORTS $bin
-            if ($LASTEXITCODE -ne 0 -or !$import) { throw "Unable to inspect $runtime imports." }
-            $found=@($import | Select-String -Pattern '(?i)(?:(?:msvcp|vcruntime|concrt|vcomp|msvcr|vcamp|vccorlib)\d+[a-z0-9_]*\.dll|api-ms-win-crt-[a-z0-9_-]+\.dll|ucrtbased\.dll)' -AllMatches)
-            if ($found.Count -ne 0) { $found | Write-Host; throw "Dynamic Microsoft runtime imported by $runtime." }
-            Write-Host "PASS $runtime inspected: no dynamic Microsoft VC runtime in normal or delay imports."
-          } -Quiet)) {
-              throw "Static CRT option not set in $cfg"
-            }
-          }
-          $native=Join-Path $s 'build/apps/desktop/VoxGleamDesktop_artefacts/Release'
-          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-          if (!(Test-Path -LiteralPath $vswhere)) { throw 'Missing VS locator for import inspection.' }
-          $vs=(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
-          $dump=(Get-ChildItem -Path (Join-Path $vs 'VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe') -File | Sort-Object FullName -Descending | Select-Object -First 1)
-          if (!$dump) { throw 'Missing native x64 import inspector.' }
-          foreach ($runtime in @('VoxGleam.exe','ebur128.dll')) {
-            $import=& ($dump.FullName) /NOLOGO /IMPORTS (Join-Path $native $runtime)
             if ($LASTEXITCODE -ne 0 -or !$import) { throw "Unable to inspect $runtime imports." }
             $found=@($import | Select-String -Pattern '(?i)(?:(?:msvcp|vcruntime|concrt|vcomp|msvcr|vcamp|vccorlib)\d+[a-z0-9_]*\.dll|api-ms-win-crt-[a-z0-9_-]+\.dll|ucrtbased\.dll)' -AllMatches)
             if ($found.Count -ne 0) { $found | Write-Host; throw "Dynamic Microsoft runtime imported by $runtime." }
