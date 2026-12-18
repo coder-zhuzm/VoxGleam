@@ -1,0 +1,26 @@
+name: Windows read-only directory identity
+on:
+  push:
+    branches: ['verify/win-ntfs-directory-identity-20261218']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 8d70f6e937f1f884e9ecae80ee5d7625e68be4ea
+          persist-credentials: false
+      - name: Verify opened NTFS directory, no audio and no production writer
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '8d70f6e937f1f884e9ecae80ee5d7625e68be4ea') {throw "wrong source"}
+          Write-Host "VG_CANONICAL_SOURCE=$(git rev-parse HEAD)"
+          cmake -S tests/recording/windows_destination_identity_msvc -B build-identity -A x64
+          if ($LASTEXITCODE) {throw "configure"}
+          cmake --build build-identity --config Release
+          if ($LASTEXITCODE) {throw "build"}
+          ctest --test-dir build-identity -C Release -V --output-on-failure
+          if ($LASTEXITCODE) {throw "native identity regression"}
