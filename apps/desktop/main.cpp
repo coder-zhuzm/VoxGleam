@@ -48,6 +48,7 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <new>
 #include <thread>
 #include <iostream>
 
@@ -2233,15 +2234,20 @@ void Workbench::startRun() {
                     result->audio = clips(result->folder, token);
 #if JUCE_WINDOWS || VG_MAC_ANALYSIS
                     if (const auto* audio=result->audio.get()) {
-                        const auto length=static_cast<size_t>(audio->length);
-                        for (int i=0;i<audio->count && !token.stop_requested();++i) {
-                            const std::span<const float> a(audio->at(i),length);
-                            for (int j=i+1;j<audio->count && !token.stop_requested();++j) {
-                                const std::span<const float> b(audio->at(j),length);
-                                if (const auto cue=voxgleam::playback::suggestAuditionFocus(
-                                        a,b,static_cast<unsigned>(audio->rate),3,token))
-                                    result->cues[static_cast<size_t>(i)][static_cast<size_t>(j)]=cue->range;
+                        try {
+                            const auto length=static_cast<size_t>(audio->length);
+                            for (int i=0;i<audio->count && !token.stop_requested();++i) {
+                                const std::span<const float> a(audio->at(i),length);
+                                for (int j=i+1;j<audio->count && !token.stop_requested();++j) {
+                                    const std::span<const float> b(audio->at(j),length);
+                                    if (const auto cue=voxgleam::playback::suggestAuditionFocus(
+                                            a,b,static_cast<unsigned>(audio->rate),3,token))
+                                        result->cues[static_cast<size_t>(i)][static_cast<size_t>(j)]=cue->range;
+                                }
                             }
+                        } catch (const std::bad_alloc&) {
+                            // Cue indexing is optional: keep the decoded session.
+                            result->cues={};
                         }
                     }
 #endif
