@@ -447,3 +447,21 @@ if(VOXGLEAM_BUILD_MAC_SELECTION_FIXTURE)
     ${VOX_DESKTOP_CORE_AUDIO} ${VOX_DESKTOP_CORE_FOUNDATION} ${CMAKE_DL_LIBS})
   add_test(NAME vg_mac_selection_window COMMAND vg_mac_selection)
 endif()
+
+# Isolated proof branch only; no packaging or device enumeration here.
+if(NOT APPLE OR NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  message(FATAL_ERROR "The native project folder alias proof requires macOS.")
+endif()
+add_executable(vg_native_project_folder_alias "${PROJECT_SOURCE_DIR}/tests/desktop/native_project_folder_alias_proof.cpp")
+target_include_directories(vg_native_project_folder_alias PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+target_compile_features(vg_native_project_folder_alias PRIVATE cxx_std_20)
+target_compile_definitions(vg_native_project_folder_alias PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1
+  JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=0
+  JUCE_USE_OGGVORBIS=0 JUCE_USE_FLAC=0 VOXGLEAM_DESKTOP_SMOKE=0)
+target_link_libraries(vg_native_project_folder_alias PRIVATE
+  juce::juce_gui_basics juce::juce_audio_formats ${CMAKE_DL_LIBS}
+  ${VOX_DESKTOP_CORE_AUDIO} ${VOX_DESKTOP_CORE_FOUNDATION})
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/project_proof_no_inventory.cpp"
+  "#include \"core/rack/endpoint_inventory.hpp\"\nnamespace voxgleam::rack { Inventory readEndpointInventory(std::stop_token) noexcept { return {}; } }\n")
+target_sources(vg_native_project_folder_alias PRIVATE
+  "${CMAKE_CURRENT_BINARY_DIR}/project_proof_no_inventory.cpp")

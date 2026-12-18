@@ -1,0 +1,60 @@
+name: Mac project folder alias save and reopen
+on:
+  push:
+    branches: ['verify/project-folder-alias-macos-20261218']
+permissions:
+  contents: read
+jobs:
+  native-project-folder-alias:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Compare unchanged and fixed project paths on native macOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          [[ "$(sw_vers -productVersion)" == 27.* ]]
+          test "$(git rev-parse HEAD^)" = 2d74e6b6d9a6d785f87785cdcf59eb082b1fcc5f
+          sw_vers
+          xcodebuild -version
+          juce="$RUNNER_TEMP/vg-alias-JUCE"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DVOXGLEAM_BUILD_DESKTOP=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          export VG_ALIAS_DIR="$(mktemp -d /tmp/vg-project-folder-alias.XXXXXXXX)"
+          test "$VG_ALIAS_DIR" != "$(cd "$VG_ALIAS_DIR" && pwd -P)"
+          python3 - <<'PY'
+          import os, pathlib, wave
+          root = pathlib.Path(os.environ["VG_ALIAS_DIR"])
+          for label in ("old", "fixed"):
+              dst = root / label
+              dst.mkdir()
+              with wave.open(str(dst / "fixture.wav"), "wb") as w:
+                  w.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+                  w.writeframes(bytes(96000))
+          PY
+          path=apps/desktop/project.hpp
+          before=0ea3f3a9e5742db1bba81ba081aac880298c69c1
+          after=2d74e6b6d9a6d785f87785cdcf59eb082b1fcc5f
+          exe=build/apps/desktop/vg_native_project_folder_alias
+          hash_before=$(shasum -a 256 "$VG_ALIAS_DIR/old/fixture.wav" | cut -d' ' -f1)
+          git show "$before:$path" > "$path"
+          cmake --build build --target vg_native_project_folder_alias --parallel 3
+          old_result=0
+          "$exe" "$VG_ALIAS_DIR/old" > "$RUNNER_TEMP/vg-alias-old.log" 2>&1 || old_result=$?
+          test "$old_result" = 1
+          grep -F 'macOS native alias save failed:' "$RUNNER_TEMP/vg-alias-old.log" | grep -F 'dot-path or ambiguous filename forbidden in project'
+          test ! -e "$VG_ALIAS_DIR/old/mac-save.vgproject"
+          git show "$after:$path" > "$path"
+          cmake --build build --target vg_native_project_folder_alias VoxGleamDesktop --parallel 3
+          "$exe" "$VG_ALIAS_DIR/fixed" | tee "$RUNNER_TEMP/vg-alias-fixed.log"
+          grep -F 'PASS: actual Workbench saved and reopened a source selected through macOS /tmp' "$RUNNER_TEMP/vg-alias-fixed.log"
+          test -f "$VG_ALIAS_DIR/fixed/mac-save.vgproject"
+          for label in old fixed; do
+            test "$hash_before" = "$(shasum -a 256 "$VG_ALIAS_DIR/$label/fixture.wav" | cut -d' ' -f1)"
+          done
