@@ -26,6 +26,8 @@
 
 - **Windows 录音输入预览：**可选设备页显式刷新才显示麦克风接口，同名按行区分，取消／离页拒绝旧结果。[Windows 和 Linux 实窗](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50205908402)通过合成数据回归，Windows 可选客户端也完成原生链接。默认关闭；不请求授权、不开流、无新包，未验证真实硬件。
 
+- **Windows 明示授权开发候选：**[Windows 与 Linux](https://github.com/coder-zhuzm/VoxGleam/actions/runs/50207197300)各通过 15 项合成用例，Windows 还编译对应 SDK 对象；模拟当前点击、同一权限对象及撤销／晚回调。候选独立，未接 Workbench、Broker、真实授权或录音。
+
 ### Windows 便携 ZIP 与麦克风许可夹具
 
 - Windows 常规 ZIP 的打包和下载验包都核查程序与计量 DLL 的普通及延迟导入；诊断暂存可报告外部 VC++ 依赖，但不能因此生成常规 ZIP。原运行库版的两份真实二进制被拦；已交付的静态 VC++ 版两份二进制通过重新暂存、只在本地生成常规 ZIP、解包前重扫。未重新打包发布或修改已交付版本。[维护流程](acceptance/D8-reproducible-archive.md)
