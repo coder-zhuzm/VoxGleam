@@ -1,0 +1,40 @@
+name: Verify mounted Windows engineering route without capture
+on:
+  push:
+    branches: [verify/windows-mounted-reviewed-combined-20261218]
+permissions:
+  contents: read
+jobs:
+  native-mount:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 3e3df102107517a0ec9fad54fa9b051d0c6efb3b
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: juce-framework/JUCE
+          ref: d6181bde38d858c283c3b7bf699ce6340c050b5d
+          path: juce-checkout
+          persist-credentials: false
+      - name: Build exact default-off profile and exercise its actual mounted route
+        shell: pwsh
+        run: |
+          $pin = '3e3df102107517a0ec9fad54fa9b051d0c6efb3b'
+          if ((git rev-parse HEAD) -ne $pin) { throw 'Source mismatch' }
+          if ((git -C juce-checkout rev-parse HEAD) -ne 'd6181bde38d858c283c3b7bf699ce6340c050b5d') { throw 'JUCE mismatch' }
+          Write-Host "VG_CANONICAL_SOURCE=$pin"
+          $source = 'tests/windows_capture_bridge/mounted_reviewed_profile'
+          $off = "$env:RUNNER_TEMP/vg-mounted-off"
+          cmake -S $source -B $off -G "Visual Studio 17 2022" -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-ChildItem $off -Recurse -Filter VGWindowsMountedReviewedProfile.vcxproj).Count -ne 0) { throw 'Default unexpectedly enabled profile' }
+          Write-Host 'PASS default engineering configure has no mounted target.'
+          $build = "$env:RUNNER_TEMP/vg-mounted-native"
+          cmake -S $source -B $build -G "Visual Studio 17 2022" -A x64 "-DVOXGLEAM_JUCE_SOURCE_DIR=$pwd/juce-checkout" -DVOXGLEAM_BUILD_WINDOWS_REVIEWED_ENGINEERING_PROFILE=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build $build --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir $build -C Release --output-on-failure -V
