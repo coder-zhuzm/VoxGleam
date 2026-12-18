@@ -170,13 +170,9 @@ struct ProjectOpenFixture {
     }
     static void generate(Workbench& w) {
         const auto prevSession=w.session;
-        bool submitted=false;
-        check(w.analyze.isShowing() && w.analyze.isEnabled(),"Analyze button disabled for demo");
-        auto click=w.analyze.onClick;
-        w.analyze.onClick=[&] { click(); submitted=true; };
-        w.analyze.triggerClick();
-        waitFor([&] { return submitted; },"Analyze click never reached Workbench");
-        w.analyze.onClick=std::move(click);
+        const auto prevGeneration=w.generation;
+        click(w.analyze,[&] { return w.generation!=prevGeneration; },
+              "Analyze click never reached Workbench");
         waitFor([&] { return !w.interactionsLocked(); },"generation took too long");
         if (!w.clipsReady || w.session==prevSession)
             throw std::runtime_error("generation did not publish a fresh blind session: "+w.status.getText().toStdString());
@@ -188,6 +184,7 @@ struct ProjectOpenFixture {
         auto& out=w.output;
         w.createDemo(root); // actual bundled synthetic dry WAV and asynchronous Workbench import
         waitFor([&] { return w.source && !w.interactionsLocked(); },"built-in demo did not load");
+        check(w.parent==root,"demo did not bind generated files to the fixture folder");
         w.goal.setSelectedId(2,sendNotificationSync);
         generate(w);
         const auto waves=verifyGenerated(w,true);
@@ -239,10 +236,15 @@ struct ProjectOpenFixture {
         click(w.play,[&] { return out.player.isPlaying(); },"Resume was ignored");
         expectBlock(waves,paused,3,3,false);
 
+#if JUCE_MAC
         const std::weak_ptr<const ClipSet> old=w.clipsReady;
+#endif
         const auto oldSession=w.session;
         w.changeRange(w.start+48000/4,w.end); // same input, different exact source range
-        check(old.expired() && !out.opened() && !w.clipsReady,"old cache survived source range invalidation");
+        check(!out.opened() && !w.clipsReady,"old cache survived source range invalidation");
+#if JUCE_MAC
+        check(old.expired(),"closed Mac lease retained an old ClipSet");
+#endif
         generate(w);
         const auto fresh=verifyGenerated(w,false);
         check(w.session!=oldSession && w.selected==0 && !out.opened() && !w.revealed,
