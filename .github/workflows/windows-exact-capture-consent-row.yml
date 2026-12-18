@@ -1,0 +1,36 @@
+name: Windows exact capture row and same-process permission gesture
+on:
+  push:
+    branches: ['dev/windows-exact-capture-consent-row-20261218']
+permissions:
+  contents: read
+jobs:
+  foreground-host:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Link the actual opt-in executable (do not launch); run fake UI only
+        run: |
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git JUCE
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((git -C JUCE rev-parse HEAD) -ne 'd6181bde38d858c283c3b7bf699ce6340c050b5d') { throw 'JUCE mismatch' }
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER=ON -DVOXGLEAM_ENABLE_WINDOWS_MIC_CONSENT_HOST=ON -DVOXGLEAM_ENABLE_WINDOWS_CAPTURE_INTERFACE_PREVIEW=ON -DVOXGLEAM_ENABLE_WINDOWS_EXACT_CONSENT_ROW=ON -DVOXGLEAM_BUILD_WINDOWS_CONSENT_HOST_FIXTURE=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$pwd/JUCE" "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/MAP /INCREMENTAL:NO"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --config Release --target VoxGleamDesktop VGConsentHostFixture --parallel 3
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $app = @(Get-ChildItem build -Recurse -File -Filter VoxGleam.exe)
+          $maps = @(Get-ChildItem build -Recurse -File -Filter *.map)
+          $hostMap = @($maps | Where-Object { Select-String -Path $_.FullName -SimpleMatch '?developerPort@' -Quiet })
+          if ($app.Count -ne 1 -or $hostMap.Count -ne 1) { throw 'Unproven native target/port ownership' }
+          $m = Get-Content -Raw $hostMap[0].FullName
+          if ($m -notmatch 'windows_capture_selector.obj' -or $m -notmatch 'windows_mic_consent_candidate.obj' -or $m -notmatch 'nativeConsentHostPorts' -or $m -notmatch '(?m)^\s*VoxGleam\s*\r?$') { throw 'Wrong product link-map identity' }
+          $fm = @($maps | Where-Object { $_.Name -eq 'VGConsentHostFixture.map' })
+          if ($fm.Count -ne 1 -or (Select-String -Path $fm[0].FullName -Pattern 'windows_mic_consent_candidate.obj|windows_capture_selector.obj' -Quiet)) { throw 'Fixture linked native permission provider' }
+          Write-Output "PASS actual target VoxGleam.exe linked native developer consent port; no launch, no real prompt, no mic"
+          $fixture = @(Get-ChildItem build -Recurse -File -Filter VGConsentHostFixture.exe)
+          if ($fixture.Count -ne 1) { throw 'No unique isolated UI fixture' }
+          & $fixture[0].FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

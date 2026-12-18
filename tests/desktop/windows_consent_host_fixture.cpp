@@ -51,9 +51,24 @@ void pointer(juce::Button& b,bool down) {
     auto& target=static_cast<juce::Component&>(b);
     if(down)target.mouseDown(e);else target.mouseUp(e);
 }
+#ifdef VOXGLEAM_WIN_EXACT_CONSENT_ROW
+namespace cap=voxgleam::recording::windows_capture;
+namespace sel=voxgleam::recording::windows_capture_selector;
+struct ExactFake final : cap::RefreshReader {
+    std::atomic_uint reads{};
+    sel::Read read(const sel::Refresh& ticket) override {
+        if (!ticket.claim()) return {};
+        ++reads;
+        return {sel::Status::listed,{{L"opaque-a",L"Mic",true,true},{L"opaque-b",L"Mic",true,true},{L"not-capture",L"Mic",true,false}},0};
+    }
+};
+#endif
 void run() {
     auto counts=std::make_shared<Counts>();unsigned identityQueries{};
     std::atomic_uint reads{};
+#ifdef VOXGLEAM_WIN_EXACT_CONSENT_ROW
+    auto exact=std::make_shared<ExactFake>();
+#endif
     auto pageOwner=std::make_unique<desktop::WinDevicePickerPanel>(desktop::WinDevicePickerPanel::Readers{
         [&](std::stop_token) {
             ++reads;
@@ -62,7 +77,13 @@ void run() {
                 wa::RegistryEndpoint{wa::Flow::capture,true,L"fake-target",{},L"Mic",container,false,wa::EndpointKind::microphone},
                 wa::RegistryEndpoint{wa::Flow::playback,true,L"fake-output",{},L"Speaker",container,false,wa::EndpointKind::speakers}};
             return wa::CatalogRead{{voxgleam::rack::InventoryStatus::ok},wa::EndpointCatalog::fromRegistry(rows)};
-        },{}, {},{
+        },{},
+#ifdef VOXGLEAM_WIN_EXACT_CONSENT_ROW
+        {exact,cap::systemRefreshExecutor()},
+#else
+        {},
+#endif
+        {
           [&](void* h){++identityQueries;return desktop::ConsentIdentity{3,5,h?7u:0u};},
           [counts](void*) {++counts->made;return std::make_unique<Fake>(counts);}
         }});
@@ -77,9 +98,32 @@ void run() {
     auto select=[&] {
         refresh.onClick();until([&]{return input.getNumItems()!=0;},"no synthetic catalog");
         input.setSelectedId(input.getItemId(0),juce::sendNotificationSync);
+#ifdef VOXGLEAM_WIN_EXACT_CONSENT_ROW
+        need(!ask.isEnabled()&&!output.getSelectedId(),"generic endpoint unlocked permission");
+        auto& exactRefresh=get<juce::Button>(page,"winCapturePreview.refresh");
+        auto& list=get<juce::ComboBox>(page,"winCapturePreview.list");
+        exactRefresh.onClick();
+        until([&]{return list.getNumItems()==2;},"capture enumeration did not filter to exact rows");
+        need(!ask.isEnabled() && !list.getSelectedId(),"new catalog automatically selected or requested");
+        list.setSelectedId(list.getItemId(1),juce::sendNotificationSync);
+        until([&]{return ask.isEnabled();},"explicit WinRT row failed to scope control");
+#else
         need(ask.isEnabled()&&!output.getSelectedId(),"selecting input opened or selected output");
+#endif
     };
+#ifdef VOXGLEAM_WIN_EXACT_CONSENT_ROW
+    need(!exact->reads,"showing view enumerated exact devices");
+#endif
     select();
+#ifdef VOXGLEAM_WIN_EXACT_CONSENT_ROW
+    auto& list=get<juce::ComboBox>(page,"winCapturePreview.list");
+    need(!list.getItemText(0).contains("opaque") && !list.getItemText(1).contains("opaque"),"raw interface ID shown");
+    pointer(ask,true);
+    list.setSelectedId(list.getItemId(0),juce::sendNotificationSync);
+    list.setSelectedId(list.getItemId(1),juce::sendNotificationSync);
+    pointer(ask,false);
+    need(!counts->made && !counts->started,"A-B-A exact-row change reused stale gesture");
+#endif
     ask.triggerClick();pump();
     need(!counts->made&&!counts->started,"programmatic click issued request");
     pointer(ask,true);page.invalidateDeviceInventory();select();pointer(ask,false);
@@ -104,6 +148,9 @@ void run() {
     const auto beforeShutdown=counts->checked;
     pointer(ask,true);pointer(ask,false);pump();
     need(!pageOwner && counts->started==3 && counts->checked==beforeShutdown,"reentrant shutdown accepted or replayed");
+#ifdef VOXGLEAM_WIN_EXACT_CONSENT_ROW
+    std::puts("PASS exact WinRT input row / fake-only foreground host: generic MMDevice cannot unlock; duplicate labels, A-B-A during gesture, stale catalog, departure, implicit requests blocked");
+#endif
     std::puts("PASS actual picker / foreground-check control (fake): no automatic or triggerClick request; stale press, explicit click, same-object check, revocation, late leave and reentrant shutdown; no device or native permission API");
 }
 }

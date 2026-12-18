@@ -60,14 +60,21 @@ if(VOXGLEAM_BUILD_WINDOWS_CAPTURE_PREVIEW_FIXTURE)
 endif()
 
 # A private *target-identity* trial in the same VoxGleamDesktop executable.
-# Option is deliberately exclusive of the read-only privacy/preview profiles.
+# Combining preview and app permission requires a separate explicit opt-in.
+option(VOXGLEAM_ENABLE_WINDOWS_EXACT_CONSENT_ROW "Scope app permission check to a selected WinRT capture row (private)" OFF)
 option(VOXGLEAM_ENABLE_WINDOWS_MIC_CONSENT_HOST "Present an explicit foreground app permission check (never opens audio)" OFF)
+if(VOXGLEAM_ENABLE_WINDOWS_EXACT_CONSENT_ROW AND (NOT VOXGLEAM_ENABLE_WINDOWS_CAPTURE_INTERFACE_PREVIEW OR NOT VOXGLEAM_ENABLE_WINDOWS_MIC_CONSENT_HOST))
+  message(FATAL_ERROR "Exact capture-row consent requires both the native preview and explicit permission host.")
+endif()
 if(VOXGLEAM_ENABLE_WINDOWS_MIC_CONSENT_HOST)
   if(NOT WIN32 OR NOT CMAKE_HOST_WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8
       OR NOT TARGET VoxGleamDesktop OR NOT VOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER
-      OR VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE OR VOXGLEAM_ENABLE_WINDOWS_CAPTURE_INTERFACE_PREVIEW
+      OR VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE OR (VOXGLEAM_ENABLE_WINDOWS_CAPTURE_INTERFACE_PREVIEW AND NOT VOXGLEAM_ENABLE_WINDOWS_EXACT_CONSENT_ROW)
       OR VOXGLEAM_ENABLE_WINDOWS_MIC_PRIVACY_PRESENTER OR VOXGLEAM_ENABLE_DESKTOP_SMOKE)
     message(FATAL_ERROR "Use a separate native Windows x64 MSVC direction-picker developer build; disable other device presenters and smoke.")
+  endif()
+  if(VOXGLEAM_ENABLE_WINDOWS_EXACT_CONSENT_ROW)
+    target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_WIN_EXACT_CONSENT_ROW=1)
   endif()
   target_sources(VoxGleamDesktop PRIVATE "${CMAKE_CURRENT_LIST_DIR}/win_mic_consent_host.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../../core/recording/windows_mic_consent_candidate.cpp")
@@ -83,6 +90,10 @@ if(VOXGLEAM_BUILD_WINDOWS_CONSENT_HOST_FIXTURE)
   target_include_directories(VGConsentHostFixture PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
   target_compile_features(VGConsentHostFixture PRIVATE cxx_std_20)
   target_compile_definitions(VGConsentHostFixture PRIVATE VOXGLEAM_WIN_MIC_CONSENT_FIXTURE=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)
+  if(VOXGLEAM_ENABLE_WINDOWS_EXACT_CONSENT_ROW)
+    target_compile_definitions(VGConsentHostFixture PRIVATE VOXGLEAM_WIN_EXACT_CONSENT_ROW=1 NOMINMAX _WIN32_WINNT=0x0A00)
+    target_sources(VGConsentHostFixture PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../core/recording/windows_input_refresh_executor.cpp")
+  endif()
   if(MSVC)
     target_compile_options(VGConsentHostFixture PRIVATE /utf-8)
   endif()
