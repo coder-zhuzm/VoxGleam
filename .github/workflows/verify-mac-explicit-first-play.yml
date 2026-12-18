@@ -1,0 +1,38 @@
+name: Mac explicit audition route change
+on:
+  push:
+    branches: ['verify/mac-explicit-first-play-20261218']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: xcode-27
+    timeout-minutes: 27
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: a00d4b62ccf2d382e3d85ead2b9c10e4e2785e8b
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Compare the actual pre-fix and fixed Workbench on Apple Silicon
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = a00d4b62ccf2d382e3d85ead2b9c10e4e2785e8b
+          test "$(git rev-parse HEAD^)" = 7620edea631f3b3fc002f1d625fbbbaf5141731f
+          echo VG_CANONICAL_SOURCE=$(git rev-parse HEAD)
+          juce="$RUNNER_TEMP/juce"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          git show HEAD^:apps/desktop/main.cpp > apps/desktop/main.cpp
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT=ON -DBUILD_TESTING=ON -DVOXGLEAM_BUILD_MAC_SELECTION_FIXTURE=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          cmake --build build --target vg_mac_selection --parallel 3
+          if ctest --test-dir build -R '^vg_mac_selection_window$' --no-tests=error -V > "$RUNNER_TEMP/before" 2>&1; then
+            cat "$RUNNER_TEMP/before"; exit 1
+          fi
+          cat "$RUNNER_TEMP/before"
+          grep -F 'FAIL first explicit Play did not start newly selected Mac output' "$RUNNER_TEMP/before"
+          git restore apps/desktop/main.cpp
+          git diff --exit-code
+          cmake --build build --target VoxGleamDesktop vg_mac_selection --parallel 3
+          ctest --test-dir build -R '^vg_mac_selection_window$' --no-tests=error -V
