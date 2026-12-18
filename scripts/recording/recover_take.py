@@ -299,11 +299,14 @@ def parse_marker(data):
         body += f"stem {row['name']} {row['channels']} {row['checkpointBytes']} {row['pcmSHA256']}\n"
     encoded = body.encode("ascii")
     record = encoded + f"seal {hashlib.sha256(encoded).hexdigest()}\n".encode("ascii")
-    require(hashlib.sha256(record).hexdigest() == entry["checkpointSHA256"], bad)
-    return parse(record, entry["takeStage"])
+    checkpoint_sha256 = hashlib.sha256(record).hexdigest()
+    require(checkpoint_sha256 == entry["checkpointSHA256"], bad)
+    return parse(record, entry["takeStage"]), checkpoint_sha256
 
 
-def verify_copy(output, *, pending=None):
+def verify_copy(output, *, pending=None, expected_checkpoint=None):
+    if expected_checkpoint is not None:
+        require(re.fullmatch(SHA, expected_checkpoint), "invalid_expected_checkpoint_sha256")
     target = directory(output)
     initial = stat_plain(target, directory=True)
     marker = MARKER if pending is None else MARKER_PENDING
@@ -313,7 +316,9 @@ def verify_copy(output, *, pending=None):
     data = read_record(target / marker, states[marker])
     if pending is not None:
         require(data == marker_bytes(pending), "written_marker_mismatch")
-    rate, first, frames, stems = parse_marker(data)
+    (rate, first, frames, stems), checkpoint_sha256 = parse_marker(data)
+    if expected_checkpoint is not None:
+        require(checkpoint_sha256 == expected_checkpoint, "unexpected_recovery_checkpoint")
     require(entries == {marker, *stems}, "unexpected_or_missing_copy_entries")
     require(sum(row[1] for row in stems.values()) <= MAX_TOTAL, "recovery_budget_exceeded")
     for name, row in stems.items():
@@ -323,8 +328,11 @@ def verify_copy(output, *, pending=None):
         fingerprint(target / name, state)
     require(entries == inventory(target) and key(initial) == key(stat_plain(directory(target), directory=True)),
             "copy_inventory_changed")
-    return {"schema": 1, "status": "verified_partial_copy", "completeTake": False, "bits": 24,
-            "rate": rate, "firstFrame": first, "checkpointFrames": frames, "stems": list(stems)}
+    result = {"schema": 1, "status": "verified_partial_copy", "completeTake": False, "bits": 24,
+              "rate": rate, "firstFrame": first, "checkpointFrames": frames, "stems": list(stems)}
+    if expected_checkpoint is not None:
+        result["matchedCheckpointSHA256"] = checkpoint_sha256
+    return result
 
 
 def recover(args):
@@ -470,6 +478,8 @@ def main():
     guide = sub.add_parser("guided", help="交互式查看与另存中断录音的部分副本")
     verify = sub.add_parser("verify", help="只读核对部分副本的清单、WAV 格式和逐轨 PCM 摘要")
     verify.add_argument("--output", required=True, help="包含 RECOVERED-PARTIAL.json 的副本目录")
+    verify.add_argument("--expect-checkpoint-sha256", metavar="HEX",
+                        help="与此前 inspect 独立保留的 checkpointSHA256 匹配；仍逐轨复核 PCM")
     guide.add_argument("--stage", help="已停止的中断目录；不填则手动输入")
     guide.add_argument("--output", help="新目录，名称以 -recovered 结尾；不填则手动输入")
     second.add_argument("--output", required=True, type=Path)
@@ -481,7 +491,8 @@ def main():
         if args.mode == "guided":
             return guided(args)
         if args.mode == "verify":
-            result = verify_copy(chosen_path(args.output, ""))
+            result = verify_copy(chosen_path(args.output, ""),
+                                 expected_checkpoint=args.expect_checkpoint_sha256)
         else:
             result = inspect(args.stage)[1] if args.mode == "inspect" else recover(args)
         print(json.dumps(result, indent=2, sort_keys=True))
