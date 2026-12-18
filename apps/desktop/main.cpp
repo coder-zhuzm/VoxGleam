@@ -819,8 +819,10 @@ public:
         clock.setFont(Font(FontOptions(17.5f)));
         dryLine.setFont(Font(FontOptions(13.5f)));
         goal.addItem(tr("自然"), 1); goal.addItem(tr("清晰"), 2); goal.addItem(tr("温暖"), 3);
+        goal.setTitle(tr("候选优先方向"));
+        goal.setTooltip(tr("候选优先，不调节力度"));
         goal.setSelectedId(1, dontSendNotification);
-        goal.onChange = [this] { invalidate(); statusText(tr("目标已更改，需重新生成盲听。")); update(); };
+        goal.onChange = [this] { invalidate(); statusText(tr("已切换候选优先方向，请重新生成盲听。")); update(); };
         channel.addItem(tr("左声道"), 1); channel.addItem(tr("右声道"), 2);
         channel.setTextWhenNothingSelected(tr("选择声道…"));
         channel.onChange = [this] { rangeUndo.reset(); invalidate(); statusText(tr("已切换声道，请生成新的盲听。")); update(); };

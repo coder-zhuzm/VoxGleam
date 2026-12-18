@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <stop_token>
@@ -30,6 +31,7 @@ struct Moment {
 struct Block {
     Moment moment;
     std::size_t frames{};
+    std::uint16_t supported{};
     bool active{};
 };
 
@@ -45,7 +47,10 @@ inline double fraction(Moment a) noexcept {
 // Work off the audio callback and away from interactive event processing.
 // Linear scan over at most 180 s of mono audio (the offline selection cap).
 // 50 ms blocks, starts every 250 ms; no copies or writes to audio. Requires
-// both clips active on at least 80% of the candidate window. The -40 dB
+// both clips active on at least 80% of the candidate window. Block activity
+// is signal support, not voicing: each track needs adequate RMS and both
+// must exceed the absolute amplitude floor on at least 10% of its frames.
+// This rejects bursts carried by a handful of clicks. The -40 dB
 // absolute and +3 dB concentration gates are conservative objective filters,
 // not tested thresholds of audibility. A uniform change yields no suggestion.
 [[nodiscard]] inline std::optional<AuditionFocus> suggestAuditionFocus(
@@ -72,7 +77,9 @@ inline double fraction(Moment a) noexcept {
             const double x=a[base+i],y=b[base+i];
             // Blind playback is finite and peak-safe; do not rank invalid data.
             if (!std::isfinite(x) || !std::isfinite(y) || std::abs(x)>1. || std::abs(y)>1.) return {};
-            block.moment.xx+=x*x; block.moment.xy+=x*y; block.moment.yy+=y*y;
+            const auto xx=x*x,yy=y*y;
+            block.moment.xx+=xx; block.moment.xy+=x*y; block.moment.yy+=yy;
+            block.supported+=(xx>=minPower && yy>=minPower);
         }
         const auto n=static_cast<double>(block.frames);
         peakX=std::max(peakX,block.moment.xx/n);
@@ -84,7 +91,8 @@ inline double fraction(Moment a) noexcept {
     focus_detail::Moment full;
     for (auto& block:blocks) {
         const auto n=static_cast<double>(block.frames);
-        block.active=block.moment.xx>=gateX*n && block.moment.yy>=gateY*n;
+        block.active=10*block.supported>=block.frames &&
+                     block.moment.xx>=gateX*n && block.moment.yy>=gateY*n;
         if (block.active) full+=block.moment;
     }
     const auto global=focus_detail::fraction(full);

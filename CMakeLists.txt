@@ -99,6 +99,13 @@ if(BUILD_TESTING)
   target_include_directories(vg_mp3_progress_wait PRIVATE "${PROJECT_SOURCE_DIR}")
   add_test(NAME vg_mp3_progress_wait COMMAND vg_mp3_progress_wait)
   set_tests_properties(vg_mp3_progress_wait PROPERTIES TIMEOUT 10)
+
+  add_executable(vg_audition_focus tests/desktop/audition_focus_fixture.cpp)
+  target_compile_features(vg_audition_focus PRIVATE cxx_std_20)
+  target_include_directories(vg_audition_focus PRIVATE "${PROJECT_SOURCE_DIR}")
+  add_test(NAME vg_audition_focus COMMAND vg_audition_focus)
+  set_tests_properties(vg_audition_focus PROPERTIES TIMEOUT 20)
+
   set_tests_properties(vg_suggestion_snapshot PROPERTIES TIMEOUT 20)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   add_executable(vg_d5_generated_manifest_fixture tests/rack/vst3_generated_manifest_fixture.cpp)

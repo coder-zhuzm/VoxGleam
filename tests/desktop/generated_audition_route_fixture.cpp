@@ -241,7 +241,10 @@ struct ProjectOpenFixture {
         w.createDemo(root); // actual bundled synthetic dry WAV and asynchronous Workbench import
         waitFor([&] { return w.source && !w.interactionsLocked(); },"built-in demo did not load");
         check(w.parent==root,"demo did not bind generated files to the fixture folder");
+        check(w.goal.getTitle()==tr("候选优先方向") &&
+              w.goal.getTooltip()==tr("候选优先，不调节力度"),"goal control misstates the listening difference");
         w.goal.setSelectedId(2,sendNotificationSync);
+        check(w.status.getText()==tr("已切换候选优先方向，请重新生成盲听。"),"goal change notice lost the priority distinction");
         generate(w);
         const auto waves=verifyGenerated(w,true);
         const auto demoFocus=verifyFocusPairs(w,waves);
