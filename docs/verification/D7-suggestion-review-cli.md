@@ -66,6 +66,8 @@ Version 2 retains the exact numerical diff and adds a `processing` object:
 
 All report `audibilityTested: false`. This compares the DSP settings that would be used under the same initial conditions, not sound on a specific WAV, a live project, or an original-versus-draft A/B result. It does not open any audio. The default report, `explain-v1`, and `--verify-saved-tone-stdin` retain their existing contracts. Version 2 is still not importable or applicable.
 
+When a paired review rejects its saved baseline, v2 keeps the `invalid_saved_tone_baseline` code but also explains why if the first object could be delimited. For example, omitting `comp.attackMs` names that missing parameter (without inventing a line or range); an out-of-range ratio gives its allowed bounds and its line in the baseline, not in the second proposal. Unknown field names and rejected values are never echoed. If the baseline's boundary cannot be identified, the message stays generic. The proposal is not reviewed until the baseline is valid.
+
 ## Concentrated verification after testing resumes
 Use the existing optional CMake target voxgleam-suggestion-review (enable VOXGLEAM_BUILD_LOCAL_REVIEW_TOOLS). It needs no JUCE/audio device beyond the header-only parameter validator. Combine native checks with the next Windows/macOS batch.
 

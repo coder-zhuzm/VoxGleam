@@ -182,9 +182,9 @@ std::string changes(const dsp::Params& before,const dsp::Params& after,std::stri
 
 enum class ExplainOutcome { preview, unchanged, rejected };
 
-// Reader offsets are useful only as a line number in the proposal. Never
+// Reader offsets are useful only as a line number in the selected document. Never
 // serialize a rejected key/value or any excerpt of the input.
-std::size_t proposalLine(std::string_view input,const review::Problem& problem) noexcept {
+std::size_t inputLine(std::string_view input,const review::Problem& problem) noexcept {
     if (!problem.length || problem.offset>=input.size() || problem.length>input.size()-problem.offset)
         return 0;
     std::size_t line=1;
@@ -212,8 +212,9 @@ struct Explanation {
     const char* code; // Fixed tokens only, not text from the input.
     const char* hint;
     bool baselineProblem{};
-    std::string_view proposal{};
+    std::string_view inputText{};
     review::Problem problem{};
+    const char* reason{}; // Optional, fixed category for a rejected saved baseline.
 };
 std::string explain(const dsp::Params& before,const dsp::Params& after,std::string_view baseline,
                     const Explanation& info,bool includeProcessing) {
@@ -230,14 +231,16 @@ std::string explain(const dsp::Params& before,const dsp::Params& after,std::stri
        <<(info.baselineProblem?"baseline":"proposal")<<"\"";
     if (info.hint) out<<",\"hint\":\""<<info.hint<<"\"";
     const auto& p=info.problem;
-    if (auto line=proposalLine(info.proposal,p)) out<<",\"line\":"<<line;
+    if (info.reason) out<<",\"reason\":\""<<info.reason<<"\"";
+    if (auto line=inputLine(info.inputText,p)) out<<",\"line\":"<<line;
     // Reader::Problem.parameter only references fixed whitelist literals;
     // forbidden/duplicate keys have no parameter and cannot be echoed here.
     if (!p.parameter.empty()) {
         out<<",\"parameter\":\""<<p.parameter<<"\"";
+        // A missing field has no submitted value, source line or numeric range.
         if (p.hint==review::Hint::decimal) {
             out<<",\"maxDecimalPlaces\":6,\"allowsNull\":"<<(p.parameter=="hpfHz"?"true":"false");
-        } else {
+        } else if (p.hint!=review::Hint::missingToneParameter) {
             out<<(p.hint==review::Hint::eqNeedsFrequency?",\"frequencyRangeHz\":{":",\"range\":{")
                <<"\"min\":"<<p.low<<",\"max\":"<<p.high<<"}";
             if (p.parameter=="hpfHz") out<<",\"allowsNull\":true";
@@ -333,9 +336,21 @@ int main(int argc,char** argv) try {
     if (pair) {
         const auto split=baselineEnd(proposal);
         const auto saved=split ? readBaseline(proposal.substr(0,*split)) : SavedTone{};
-        if (saved.error!=review::Error::ok)
+        if (saved.error!=review::Error::ok) {
+            // Only diagnose a delimited first document. Without its boundary
+            // there is no trustworthy input slice for a field or line hint.
+            if (includeProcessing && split) {
+                const bool missing=saved.problem.hint==review::Hint::missingToneParameter;
+                const auto hint=missing ? "include_missing_tone_parameter" :
+                    saved.error==review::Error::syntax && saved.problem.hint==review::Hint::none
+                        ? "use_one_bare_saved_tone_object" : hintFor(saved.error,saved.problem.hint);
+                return reportRejection({ExplainOutcome::rejected,"invalid_saved_tone_baseline",hint,true,
+                                        proposal.substr(0,*split),saved.problem,
+                                        missing?"incomplete_saved_tone":category(saved.error)});
+            }
             return reportRejection({ExplainOutcome::rejected,"invalid_saved_tone_baseline",
                                     "use_complete_13_parameter_snapshot",true});
+        }
         baseline=saved.tone;
         proposal.remove_prefix(*split);
         // Account for the saved file's one optional record newline. Any

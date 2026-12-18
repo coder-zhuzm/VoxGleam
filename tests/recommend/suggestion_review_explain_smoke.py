@@ -163,6 +163,40 @@ def test(folder: Path):
     processing(settings_report, "not_evaluated", expected=4)
     run(change, (*NEUTRAL, *PROCESSING, "--apply"), 2)
 
+    # Paired v2 pinpoints a *baseline* problem without echoing values, leaking
+    # unknown keys, or changing the historical default / explain-v1 payload.
+    missing = {k: v for k, v in TONE.items() if k != "comp.attackMs"}
+    for baseline_bytes, details, forbidden in (
+        (v1(**missing), {"reason": "incomplete_saved_tone", "hint": "include_missing_tone_parameter",
+                         "parameter": "comp.attackMs"}, None),
+        (v1(**{**TONE, "comp.ratio": 97}).replace(b'"comp.ratio"', b'\r\n"comp.ratio"'),
+         {"reason": "out_of_range", "hint": "use_allowed_parameter_range", "parameter": "comp.ratio",
+          "line": 2, "range": {"min": 1, "max": 3}}, b"97"),
+        (v1(**{**TONE, "comp.ratio": 2}).replace(b'"comp.ratio": 2', b'"comp.ratio": 2e-19'),
+         {"reason": "invalid_syntax", "hint": "use_fixed_decimal", "parameter": "comp.ratio",
+          "line": 1, "maxDecimalPlaces": 6, "allowsNull": False}, b"2e-19"),
+        (v1(**{**TONE, PRIVATE: 1}),
+         {"reason": "forbidden_field", "hint": "remove_fields_not_in_v1", "line": 1}, PRIVATE.encode()),
+    ):
+        payload = baseline_bytes + b"\r\n" + change
+        result = run(payload, (*PAIRED, *PROCESSING), 4)
+        report = json.loads(result.stdout)
+        assert not result.stderr and (not forbidden or forbidden not in result.stdout)
+        assert report["validation"] == {"code": "invalid_saved_tone_baseline", "input": "baseline", **details}
+        assert report["status"] == "rejected" and report["changes"] == []
+        assert report["processing"] == {"comparison": "not_evaluated", "audibilityTested": False}
+        assert all(report[k] is False for k in ("projectBound", "applied", "applicable"))
+        old, _ = review(payload, 4, "rejected", PAIRED)
+        assert old["validation"] == {"code": "invalid_saved_tone_baseline", "input": "baseline",
+                                     "hint": "use_complete_13_parameter_snapshot"}
+        old_default = run(payload, PAIRED, 4)
+        assert old_default.stderr.strip() == b"Review refused: invalid_saved_tone_baseline."
+        assert not old_default.stdout
+    # An unframed first document cannot safely locate a validation error.
+    refused = run(b"not a baseline\n" + change, (*PAIRED, *PROCESSING), 4)
+    assert json.loads(refused.stdout)["validation"] == {
+        "code": "invalid_saved_tone_baseline", "input": "baseline", "hint": "use_complete_13_parameter_snapshot"}
+
     rejected_pipe = subprocess.run([EXE, *NEUTRAL, *EXPLAIN], input=change, cwd=folder,
                                    capture_output=True, timeout=8)
     assert rejected_pipe.returncode == 3 and not rejected_pipe.stdout
