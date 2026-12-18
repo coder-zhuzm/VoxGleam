@@ -152,6 +152,17 @@ void run() {
     counts->done=false;counts->live=true;
     pointer(ask,true);pointer(ask,false);need(counts->started==2,"explicit second action not admitted");
     const auto checked=counts->checked;
+#ifdef VOXGLEAM_WIN_EXACT_CONSENT_ROW
+    // A prior request may have genuinely started in the OS. Clearing the
+    // view cannot undo that request, but must retire its result even when
+    // the same still-listed row is selected again before its completion.
+    const auto duringPending=list.getSelectedId();
+    clear.onClick();
+    list.setSelectedId(duringPending,juce::sendNotificationSync);
+    counts->done=true;pump(600);
+    need(counts->started==2 && counts->checked==checked && !status.getText().contains(juce::String::fromUTF8("本次复查允许")),
+         "old pending result attached to the cleared/reselected row");
+#endif
     page.leave();page.setVisible(false);counts->done=true;pump();page.entered();page.setVisible(true);
     need(!ask.isEnabled() && counts->checked==checked && !output.getSelectedId(),"late grant carried into new view");
     need(counts->made==2 && counts->started==2,"navigation automatically requested consent");
