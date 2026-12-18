@@ -118,6 +118,20 @@ void run() {
 #ifdef VOXGLEAM_WIN_EXACT_CONSENT_ROW
     auto& list=get<juce::ComboBox>(page,"winCapturePreview.list");
     need(!list.getItemText(0).contains("opaque") && !list.getItemText(1).contains("opaque"),"raw interface ID shown");
+    auto& clear=get<juce::Button>(page,"winCapturePreview.clear");
+    const auto exactReads=exact->reads.load(), genericReads=reads.load();
+    const auto previous=list.getSelectedId();
+    need(clear.isShowing() && clear.isEnabled() && previous!=0,"no clear action for selected microphone");
+    pointer(ask,true);clear.onClick();pointer(ask,false);
+    until([&]{return !ask.isEnabled();},"cleared input still eligible for permission check");
+    need(!counts->made && !counts->started && list.getNumItems()==2 && !list.getSelectedId() &&
+         !clear.isShowing() && !output.getSelectedId(),"clearing lost catalog, chose default or requested permission");
+    list.setSelectedId(previous,juce::sendNotificationSync);
+    until([&]{return ask.isEnabled();},"same microphone could not be explicitly reselected");
+    pointer(ask,true);clear.onClick();
+    list.setSelectedId(previous,juce::sendNotificationSync);pointer(ask,false);
+    need(!counts->made && !counts->started && exact->reads==exactReads && reads==genericReads &&
+         clear.isShowing(),"clear/reselect reused a stale press or enumerated devices");
     pointer(ask,true);
     list.setSelectedId(list.getItemId(0),juce::sendNotificationSync);
     list.setSelectedId(list.getItemId(1),juce::sendNotificationSync);

@@ -22,7 +22,7 @@ public:
 #endif
     explicit WinCaptureInterfacePreview(CapturePorts ports) : refresh_(std::move(ports)) {
         addAndMakeVisible(title_); addAndMakeVisible(list_); addAndMakeVisible(ask_);
-        addAndMakeVisible(cancel_); addAndMakeVisible(note_);
+        addAndMakeVisible(cancel_); addChildComponent(clearSelection_); addAndMakeVisible(note_);
         title_.setText(t("录音输入预览"),juce::dontSendNotification);
         title_.setFont(title_.getFont().boldened());
         list_.setComponentID("winCapturePreview.list");
@@ -32,11 +32,24 @@ public:
         ask_.setButtonText(t("刷新麦克风"));
         cancel_.setComponentID("winCapturePreview.cancel");
         cancel_.setButtonText(t("取消刷新"));
+        clearSelection_.setComponentID("winCapturePreview.clear");
+        clearSelection_.setButtonText(t("清除选择"));
+        clearSelection_.setTooltip(t("只取消当前麦克风预览，不改变 Windows 权限或设备。"));
         note_.setComponentID("winCapturePreview.status");
         note_.setMinimumHorizontalScale(.8f);
         ask_.onClick=[this]{begin();};
         cancel_.onClick=[this]{
             if (active_ && refresh_.state()==State::reading) reset(Status::cancelled);
+        };
+        clearSelection_.onClick=[this]{
+            if (!active_ || !isShowing() || refresh_.state()!=State::idle ||
+                status_!=Status::listed || !selected_ || selected_!=list_.getSelectedId()) return;
+            // No new catalog or authority. A later choice (even of the same row)
+            // acquires a fresh visit before it can scope an explicit permission check.
+            selected_=0;
+            list_.setSelectedId(0,juce::dontSendNotification);
+            update();
+            list_.grabKeyboardFocus();
         };
         list_.onChange=[this]{select();};
         update();
@@ -59,7 +72,7 @@ public:
         auto r=getLocalBounds();
         title_.setBounds(r.removeFromTop(24));
         auto row=r.removeFromTop(30);
-        cancel_.setBounds(row.removeFromRight(98)); row.removeFromRight(6);
+        cancel_.setBounds(row.removeFromRight(98)); clearSelection_.setBounds(cancel_.getBounds()); row.removeFromRight(6);
         ask_.setBounds(row.removeFromRight(106)); row.removeFromRight(6);
         list_.setBounds(row);
         note_.setBounds(r.removeFromTop(27));
@@ -146,6 +159,9 @@ private:
         const auto state=refresh_.state();
         const auto ready=active_ && state==State::idle;
         ask_.setEnabled(ready && refresh_.available());
+        const bool canClear=ready && status_==Status::listed && selected_!=0;
+        clearSelection_.setVisible(canClear);
+        cancel_.setVisible(!canClear);
         cancel_.setEnabled(active_ && state==State::reading);
         list_.setEnabled(ready && !rows_.empty());
         auto copy=t("仅预览设备 · 不申请麦克风权限，不开始录音");
@@ -172,7 +188,7 @@ private:
     voxgleam::recording::windows_capture::AsyncRefresh refresh_;
     juce::Label title_,note_;
     juce::ComboBox list_;
-    juce::TextButton ask_,cancel_;
+    juce::TextButton ask_,cancel_,clearSelection_;
     std::vector<MenuRow> rows_;
     Status status_{Status::idle};
     int lastMenuId_{},selected_{};
