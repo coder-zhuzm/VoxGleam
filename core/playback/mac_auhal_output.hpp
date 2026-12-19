@@ -118,7 +118,8 @@ public:
         if constexpr (requires { Route::renderDevice(key,out.data(),data->mNumberBuffers,frames); }) {
             const auto outcome=Route::renderDevice(key,out.data(),data->mNumberBuffers,frames);
             if (flags && outcome!=SubmitBlock::audio) *flags|=kAudioUnitRenderAction_OutputIsSilence;
-            return outcome==SubmitBlock::drop?kAudio_ParamError:noErr;
+            return outcome==SubmitBlock::drop?static_cast<OSStatus>(kAudio_ParamError):
+                                              static_cast<OSStatus>(noErr);
         } else {
             if (!Route::render(key,out.data(),data->mNumberBuffers,frames) && flags)
                 *flags|=kAudioUnitRenderAction_OutputIsSilence;
