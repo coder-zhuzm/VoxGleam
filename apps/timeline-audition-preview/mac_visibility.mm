@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #import <AppKit/AppKit.h>
-#include "apps/timeline-audition-preview/mac_visibility.hpp"
+#include "apps/timeline-audition-preview/mac_visibility_native.hpp"
 
 namespace voxgleam::desktop::timeline_audition_preview {
 namespace {

@@ -71,3 +71,15 @@ app.voxgleam.timeline-audition-preview. Opt-in requires
 without other desktop/audio profiles. Native validation here is a compile/link
 and plist check only. Physical endpoint enumeration, audible playback, device
 changes and actual halt/drain remain a later explicit human acceptance step.
+
+Optional AppKit-only notification canary, on a disposable Apple GUI session:
+
+    xcrun clang++ -std=c++20 -arch arm64 -mmacosx-version-min=27.0 -fobjc-arc -fblocks -I. \
+      tests/desktop/timeline_appkit_visibility_canary.mm apps/timeline-audition-preview/mac_visibility.mm \
+      -framework AppKit -o /tmp/vg-timeline-visibility-canary
+
+The canary links no JUCE or audio hardware framework, creates two transient
+synthetic windows, then posts local AppKit notifications. It checks the exact
+miniaturize/app-hide scope and synchronous delivery, plus non-triggering focus,
+normal sheet and unrelated window events. An unavailable graphical session
+returns 77; treat that as a skip, not a pass.

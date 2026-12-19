@@ -1,17 +1,9 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#include "apps/timeline-audition-preview/visibility_fence.hpp"
+#include "apps/timeline-audition-preview/mac_visibility_native.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace voxgleam::desktop::timeline_audition_preview {
-struct NativeVisibility {
-    virtual ~NativeVisibility()=default;
-};
-// Observe the exact NSWindow for this preview only. No device APIs. Native
-// events call the fence synchronously, not on a queued main runloop block.
-[[nodiscard]] std::unique_ptr<NativeVisibility> watchNativeVisibility(
-    void* juceView,std::shared_ptr<VisibilityFence> fence) noexcept;
-
 class WindowVisibility final:private juce::ComponentMovementWatcher {
 public:
     [[nodiscard]] static std::unique_ptr<WindowVisibility> watch(juce::Component& component,
