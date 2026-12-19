@@ -81,6 +81,19 @@ public:
     virtual void abandon() noexcept=0;
 };
 
+// Optional descriptor-pinned publisher for an explicit RAW+printed-vocal
+// pair. Receives the same packed data as the file writer, only on its
+// serialized non-RT owner. wet=false means mono physical RAW; wet=true
+// means stereo printed vocal. A publisher may report success only if
+// both WAVs were finalized and published together, with no replacement.
+class PrintedTakeSink {
+public:
+    virtual ~PrintedTakeSink()=default;
+    virtual bool appendPackedPairTrack(bool wet,std::span<const char>) noexcept=0;
+    virtual TakeStatus publishPair(std::uint64_t frames) noexcept=0;
+    virtual void abandon() noexcept=0;
+};
+
 // Construct on a non-RT control/worker thread before exposing to the producer.
 // push(): one audio producer only, no file access, allocation, lock or wait.
 // drain(): one background consumer. Poll regularly; the queue is bounded,
@@ -95,13 +108,16 @@ public:
     static constexpr unsigned queueBlocks = 32;
 
     StemTake(const std::filesystem::path& destination, TakeConfig config,
-             std::shared_ptr<RawTakeSink> rawOnlySink={})
-        : config_(config), first_(config.firstFrame), next_(first_.value_or(0)), rawSink_(std::move(rawOnlySink)) {
+             std::shared_ptr<RawTakeSink> rawOnlySink={},
+             std::shared_ptr<PrintedTakeSink> printedSink={})
+        : config_(config), first_(config.firstFrame), next_(first_.value_or(0)),
+          rawSink_(std::move(rawOnlySink)), printedSink_(std::move(printedSink)) {
         const auto t = config.tracks;
         enabled_ = {t.raw, t.dry, t.wet, t.mix};
         if ((config.sampleRate != 44100 && config.sampleRate != 48000) ||
             !(t.raw || t.dry || t.wet || t.mix) ||
             (rawSink_ && (!t.raw || t.dry || t.wet || t.mix || config.interruptedRecovery)) ||
+            (printedSink_ && (rawSink_ || !t.raw || t.dry || !t.wet || t.mix || config.interruptedRecovery)) ||
             destination.empty() || destination.filename().empty() ||
             destination.filename() == "." || destination.filename() == "..") {
             fail(TakeStatus::badConfig);
@@ -109,7 +125,7 @@ public:
         }
         try {
             slots_ = std::make_unique<Slot[]>(queueBlocks);
-            if (rawSink_) return;
+            if (rawSink_ || printedSink_) return;
             // Freeze relative paths now, not at the time of publication.
             batch_.emplace(std::filesystem::absolute(destination), false);
             if (config_.interruptedRecovery) recovery::reserveTakeIdentity(*batch_);
@@ -127,7 +143,9 @@ public:
         }
     }
 
-    ~StemTake() { if(rawSink_ && status()!=TakeStatus::published) rawSink_->abandon(); }
+    ~StemTake() {
+        if(status()!=TakeStatus::published) abandonSink();
+    }
 
     [[nodiscard]] TakeStatus status() const noexcept {
         return state_.load(std::memory_order_acquire);
@@ -240,7 +258,12 @@ private:
             try { f.close(); } catch (...) { /* original error is latched */ }
         }
         batch_.reset();
+        abandonSink();
+    }
+    void abandonSink() noexcept {
         if(rawSink_) rawSink_->abandon();
+        // The pair publisher owns both handles; abandon it only once.
+        if(printedSink_) { printedSink_->abandon(); printedSink_.reset(); }
     }
 
     void header(std::ostream& f, unsigned i, std::uint32_t bytes) const {
@@ -264,6 +287,11 @@ private:
         }
         if(rawSink_) {
             if(!rawSink_->appendPacked({packed.data(),n})) return fail(TakeStatus::writeFailed);
+            return true;
+        }
+        if(printedSink_) {
+            if(!printedSink_->appendPackedPairTrack(i==2,{packed.data(),n}))
+                return fail(TakeStatus::writeFailed);
             return true;
         }
         streams_[i].write(packed.data(), static_cast<std::streamsize>(n));
@@ -292,8 +320,8 @@ private:
             fail(TakeStatus::frameGap);
             return;
         }
-        if(rawSink_) {
-            const auto outcome=rawSink_->publishRaw(written_);
+        if(rawSink_ || printedSink_) {
+            const auto outcome=rawSink_?rawSink_->publishRaw(written_):printedSink_->publishPair(written_);
             if(outcome==TakeStatus::published) state_.store(outcome,std::memory_order_release);
             else fail(outcome==TakeStatus::destinationExists || outcome==TakeStatus::writeFailed?
                       outcome:TakeStatus::publishFailed);
@@ -340,5 +368,6 @@ private:
     std::optional<app::detail::Batch> batch_;
     std::array<std::ofstream,4> streams_;
     std::shared_ptr<RawTakeSink> rawSink_;
+    std::shared_ptr<PrintedTakeSink> printedSink_;
 };
 } // namespace voxgleam::recording

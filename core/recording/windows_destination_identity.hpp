@@ -351,6 +351,7 @@ public:
 private:
     friend OpenResult openExisting(std::wstring_view,ReadScope) noexcept;
     friend class ReadOnlyFolderReview;
+    friend class WindowsPairDevelopmentOwner;
     Directory(std::vector<detail::Handle> h,FileIdentity id,detail::NtOpen open,std::wstring leaf) noexcept
         :chain_(std::move(h)),id_(id),open_(open),leaf_(std::move(leaf)) {}
     [[nodiscard]] bool matches(const std::shared_ptr<const detail::StagingScope>& scope) const {
