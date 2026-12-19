@@ -12,6 +12,9 @@ class WinCaptureInterfacePreview final : public juce::Component, private juce::T
 public:
 #ifdef VOXGLEAM_WIN_EXACT_CONSENT_ROW
     struct Selection { std::uint64_t catalog{},slot{},visit{}; };
+#if defined(VOXGLEAM_WIN_DESTINATION_READ_REVIEW)
+    std::function<void(Selection)> folderReviewScopeChanged;
+#endif
     // Local opaque view coordinates, never an interface path or permission.
     // visit distinguishes A -> B -> A between two observations.
     [[nodiscard]] Selection currentConsentRow() const {
@@ -182,6 +185,9 @@ private:
         }
         note_.setText(copy,juce::dontSendNotification);
         note_.setTooltip(copy);
+#if defined(VOXGLEAM_WIN_DESTINATION_READ_REVIEW)
+        if(folderReviewScopeChanged) folderReviewScopeChanged(currentConsentRow());
+#endif
     }
 
     voxgleam::recording::windows_capture_selector::Session session_;

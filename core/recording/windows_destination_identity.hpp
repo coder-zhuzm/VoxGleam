@@ -270,6 +270,7 @@ struct DedicatedReview {
     std::optional<EmptyFolderReceipt> receipt;
 };
 
+enum class ReadScope { metadata, securityDescriptor };
 struct OpenResult;
 class Directory final {
 public:
@@ -348,7 +349,8 @@ public:
     void invalidateDedicatedReview() noexcept {dedicated_.reset();}
 
 private:
-    friend OpenResult openExisting(std::wstring_view) noexcept;
+    friend OpenResult openExisting(std::wstring_view,ReadScope) noexcept;
+    friend class ReadOnlyFolderReview;
     Directory(std::vector<detail::Handle> h,FileIdentity id,detail::NtOpen open,std::wstring leaf) noexcept
         :chain_(std::move(h)),id_(id),open_(open),leaf_(std::move(leaf)) {}
     [[nodiscard]] bool matches(const std::shared_ptr<const detail::StagingScope>& scope) const {
@@ -371,7 +373,8 @@ struct OpenResult {
     std::optional<Directory> directory;
 };
 
-[[nodiscard]] inline OpenResult openExisting(std::wstring_view name) noexcept try {
+[[nodiscard]] inline OpenResult openExisting(std::wstring_view name,
+                                             ReadScope scope=ReadScope::metadata) noexcept try {
     if(!detail::safeName(name)) return {Status::unsafeName,{}};
     const wchar_t driveRoot[]{name[0],L':',L'\\',L'\0'};
     if(GetDriveTypeW(driveRoot)!=DRIVE_FIXED) return {Status::notFixed,{}};
@@ -404,7 +407,12 @@ struct OpenResult {
         const auto slash=name.find(L'\\');
         const auto parent=chain.back().get();
         if(const auto state=detail::directoryType(parent);state!=Status::ready) return {state,{}};
-        auto entryHandle=detail::openChild(open,parent,name.substr(0,slash));
+        // Metadata/identity walk for all ancestors as before. READ_CONTROL
+        // is read-only and requested on the final component only for an
+        // explicit security observation. There is no downgrade/path reopen.
+        const ACCESS_MASK access=detail::readDirectory |
+            (slash==std::wstring_view::npos && scope==ReadScope::securityDescriptor?READ_CONTROL:0u);
+        auto entryHandle=detail::openChild(open,parent,name.substr(0,slash),access);
         if(!entryHandle) return {Status::openFailed,{}};
         if(const auto state=detail::directoryType(entryHandle.get());state!=Status::ready) return {state,{}};
         const auto id=detail::identity(entryHandle.get());
