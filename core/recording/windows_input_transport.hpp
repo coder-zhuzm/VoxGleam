@@ -233,26 +233,11 @@ public:
 private:
     [[nodiscard]] raw::Feed feed(raw::Take& take,Id id,const raw::Choice& selected,
                                  const wf::NativeFormat& format,const wf::PacketView& packet) noexcept {
-        static_assert(std::numeric_limits<float>::is_iec559 && std::endian::native==std::endian::little);
-        const auto n=packet.frames;
-        const bool shape=n && n<=StemTake::maxFrames &&
-            (packet.silent || packet.interleaved.size()==std::size_t(n)*format.bytesPerFrame);
-        std::array<Samples,32> lanes{};
-        if (shape && packet.positionKnown && !packet.discontinuity) {
-            for (unsigned c=0;c<format.channels;++c) {
-                auto& samples=scratch_[c];
-                if (packet.silent) std::fill_n(samples.begin(),n,0.f);
-                else for (std::size_t i=0;i<n;++i)
-                    std::memcpy(&samples[i],packet.interleaved.data()+
-                                (i*format.channels+c)*sizeof(float),sizeof(float));
-                lanes[c]={samples.data(),n};
-            }
-        }
-        return take.feed(id,{selected.input,selected.incarnation,packet.position,
-            {lanes.data(),shape?format.channels:0},packet.positionKnown,packet.discontinuity});
+        const auto projected=scratch_.project(selected,format,packet);
+        return take.feed(id,projected.rawPacket);
     }
     const bool enabled_;
     Id quarantined_{};
-    std::array<std::array<float,StemTake::maxFrames>,32> scratch_{}; // allocate on owning worker before preparing
+    wf::PacketScratch scratch_;
 };
 }
