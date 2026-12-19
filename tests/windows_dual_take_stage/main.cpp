@@ -12,6 +12,7 @@ namespace vg=voxgleam::recording;
 namespace id=vg::windows_destination_identity;
 namespace pair=vg::windows_printed_vocal_destination;
 namespace acl=vg::windows_folder_acl_observation;
+namespace receipt=vg::windows_pair_publication;
 namespace fs=std::filesystem;
 using Owner=id::WindowsPairDevelopmentOwner;
 using Status=vg::TakeStatus;
@@ -68,12 +69,13 @@ std::unique_ptr<Owner> bindExact(const fs::path& p,std::uint64_t epoch=generatio
     require(read.status==id::Status::ready && read.directory.has_value(),"read-only fixed NTFS handle chain");
     return Owner::bind(std::move(*read.directory),epoch);
 }
-std::shared_ptr<pair::Writer> writer(Owner& owner,const wchar_t* leaf=L"take") {
+std::shared_ptr<pair::Writer> writer(Owner& owner,const wchar_t* leaf=L"take",
+                                     std::shared_ptr<receipt::Witness> witness={}) {
     auto intent=owner.authorize(Owner::Action::explicitlyApprovedDevelopmentCreation,generation);
     require(intent.has_value(),"explicit dev intent");
     auto lease=owner.take(std::move(*intent),generation);
     require(lease.has_value(),"same-object protected parent creation lease");
-    return pair::Writer::begin(std::move(*lease),leaf,48000);
+    return pair::Writer::begin(std::move(*lease),leaf,48000,std::move(witness));
 }
 std::string read(const fs::path& p) {
     std::ifstream file(p,std::ios::binary);
@@ -194,6 +196,35 @@ void run() {
         require(take.finish(position+1).status!=Status::published && stageIn(root).empty() &&
                 read(root/L"take"/L"original")=="intact" && !fs::exists(root/L"take"/L"raw.wav"),"late collision touched original");
     }
+    {
+        Temp t;
+        const auto root=makeRoot(t,L"successful-rename-missing-readback",test.sid);
+        auto owner=bindExact(root);
+        auto proof=std::make_shared<receipt::Witness>();
+        require(owner && proof->read().outcome==receipt::Outcome::unobserved,"fresh one-shot witness");
+        auto out=writer(*owner,L"take",proof);
+        require(out && proof->read().outcome==receipt::Outcome::unobserved,"staging is not publication");
+        out->failPostRenameReadbackForTest();
+        {
+            vg::StemTake take(root/L"take",config(),{},out);
+            submit(take);
+            require(take.finish(position+1).status==Status::publishFailed &&
+                    proof->read().outcome==receipt::Outcome::admittedUnverified && !proof->read().frames,
+                    "successful rename with missing readback is unknown, never a negative receipt");
+        }
+        owner->revoke();
+        require(out->publishPair(1)!=Status::published,"unknown receipt can't authorize blind retry");
+        out.reset();owner.reset();
+        require(proof->read().outcome==receipt::Outcome::admittedUnverified && stageIn(root).empty(),
+                "cleanup and late veto do not downgrade an admitted unknown");
+        verifyData(root/L"take"); // confirms the fixture induced actual success, not a fake kernel return
+        const auto other=makeRoot(t,L"no-witness-reuse",test.sid);
+        auto rejected=bindExact(other);
+        require(rejected && !writer(*rejected,L"other",proof) && fs::is_empty(other) &&
+                proof->read().outcome==receipt::Outcome::admittedUnverified,
+                "another native writer cannot attach or clear the first attempt's witness");
+    }
+    std::cout<<"PASS real NTFS rename retained both WAVs when post-commit evidence was unknown\n";
     {
         Temp t;
         const auto root=makeRoot(t,L"write-fault",test.sid);

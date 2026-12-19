@@ -42,3 +42,26 @@ capture ports/cookies/permissions in this test are synthetic even on native
 Windows. Nonfixture ports are rejected before any method. This code does not
 mount a product feature, display a chooser or prove real device authorization,
 Win10/11 same-target driver/Stop behavior, release signing, or a Mic grant.
+
+## Writer witness
+
+The same-worker `Session::writerReceipt()` observes its own native writer,
+not a legacy `TakeStatus` and not a path. Binding the scope alone reports
+no proof. The writer issues a definite no-rename result only before
+kernel submission or on an explicit no-replace collision; its normal
+cleanup is unchanged in those cases. A previously activated native
+writer never resubmits. Any other ambiguous admitted result retains the
+possibly committed output and has no verified frame count. After native
+success, both sealed WAV identities, bounded exact headers/shapes, the
+expected entry names, and their exact same final directory are rechecked
+before positive receipt. This is not a full content digest or a proof
+against another process with equivalent user privileges.
+
+The standalone `tests/windows_dual_take_stage` target also injects
+post-success readback loss under its existing test-only definition. Its
+real local NTFS rename must leave both expected WAVs byte-identical even
+after explicit cancellation and destruction; the receipt remains unknown,
+and cannot be reused for another writer. No production enablement here.
+The Workbench must combine the exact receipt with independent terminal
+capture/worker evidence, never resolve an unobserved/unknown result from
+generic failure or absence of a file.
