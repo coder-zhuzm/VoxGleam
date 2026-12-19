@@ -1,0 +1,123 @@
+# Proof-only template. Never merge into the normal product release/build branch.
+name: Windows reviewed pair writer proof
+on:
+  push:
+    branches: [verify/windows-reviewed-writer-20261220]
+permissions:
+  contents: read
+concurrency:
+  group: windows-reviewed-writer-proof
+  cancel-in-progress: false
+jobs:
+  x64-synthetic:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      EXACT_SOURCE: 876ebbbc83b5e1bd28b3d941153d831860c2728e
+      EXACT_TREE: '61fb5741baada5a046807b468d144560f1f384b0'
+      PROOF_PATH: '.github/workflows/windows-reviewed-writer-proof.yml'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact source, build isolated MSVC x64 fixtures, audit then run
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $source = (Get-Location).Path
+          $parent, $parentTree = git rev-parse 'HEAD^1' 'HEAD^1^{tree}'
+          if ($parent -cne $env:EXACT_SOURCE -or $parentTree -cne $env:EXACT_TREE) {
+            throw "Unexpected reviewed proof source: $parent / $parentTree"
+          }
+          if ((git rev-list --parents -n 1 HEAD).Split(' ').Length -ne 2) { throw 'Proof must be a single-child commit' }
+          if ((git diff --name-status 'HEAD^1' HEAD) -cne "A`t$env:PROOF_PATH") {
+            throw 'Proof commit must only add its own workflow'
+          }
+          # No native writer admission, exact fixture gate or paired session in normal product source.
+          $mounts = @(git ls-files -- CMakeLists.txt 'cmake/*' 'apps/*' 'plugins/*' |
+            ForEach-Object { Select-String -LiteralPath $_ -Pattern 'windows_reviewed_pair_writer_fixture|windows_reviewed_pair_fixture_gate|windows_pair_session\.hpp|VOXGLEAM_ENABLE_WINDOWS_PRIVATE_PAIR_CANDIDATE' })
+          if ($mounts.Count) { throw 'Unexpected normal-product fixture mount' }
+
+          $scratch = Join-Path $env:RUNNER_TEMP ("vg-reviewed-pair-" + [guid]::NewGuid().ToString('N'))
+          $build = Join-Path $scratch 'build'
+          $writerTemp = Join-Path $scratch 'writer NTFS'
+          $lifecycleTemp = Join-Path $scratch 'lifecycle NTFS'
+          $oldTemp = $env:TEMP
+          $oldTmp = $env:TMP
+          New-Item -ItemType Directory -Path $scratch | Out-Null
+          try {
+            New-Item -ItemType Directory -Path $writerTemp,$lifecycleTemp | Out-Null
+            # No product CMake, native activation SDK sources, runtime libraries from a package,
+            # or release flags. The controlled writer macro is confined to stand-alone NTFS fixtures.
+            @'
+          cmake_minimum_required(VERSION 3.22)
+          project(VoxGleamReviewedWriterProof LANGUAGES CXX)
+          if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+            message(FATAL_ERROR "Native MSVC x64 required")
+          endif()
+          enable_testing()
+          get_filename_component(tool_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+          file(WRITE "${CMAKE_BINARY_DIR}/dumpbin.path" "${tool_dir}/dumpbin.exe")
+          set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+          function(fixture target file)
+            add_executable("${target}" "${VOX_SOURCE}/${file}")
+            target_include_directories("${target}" PRIVATE "${VOX_SOURCE}" "${VOX_SOURCE}/core/dsp/include")
+            target_compile_features("${target}" PRIVATE cxx_std_20)
+            target_compile_definitions("${target}" PRIVATE NOMINMAX)
+            target_compile_options("${target}" PRIVATE /utf-8 /permissive- /W4)
+          endfunction()
+          fixture(vg_exact_reviewed_pair tests/recording/windows_reviewed_pair_fixture_gate.cpp)
+          add_test(NAME vg_exact_reviewed_pair COMMAND vg_exact_reviewed_pair)
+          fixture(vg_reviewed_native_writer tests/recording/windows_reviewed_pair_writer_fixture.cpp)
+          target_compile_definitions(vg_reviewed_native_writer PRIVATE _WIN32_WINNT=0x0A00
+            VOXGLEAM_ENABLE_WINDOWS_PRIVATE_PAIR_CANDIDATE=1)
+          target_link_libraries(vg_reviewed_native_writer PRIVATE Advapi32 Bcrypt)
+          add_test(NAME vg_reviewed_native_writer COMMAND vg_reviewed_native_writer "${VG_WRITER_TMP}")
+          add_subdirectory("${VOX_SOURCE}/tests/windows_pair_session" session)
+          '@ | Set-Content -Encoding utf8NoBOM (Join-Path $scratch CMakeLists.txt)
+            cmake -S "$scratch" -B "$build" -G 'Visual Studio 17 2022' -A x64 -T host=x64 "-DVOX_SOURCE:PATH=$source" "-DVG_WRITER_TMP:PATH=$writerTemp"
+            cmake --build "$build" --config Release --parallel 3
+            $dumpbin = Get-Content -Raw -LiteralPath (Join-Path $build 'dumpbin.path')
+            $bin = Join-Path $build 'bin/Release'
+            $expected = @('vg_exact_reviewed_pair.exe', 'vg_reviewed_native_writer.exe', 'vg_windows_pair_session.exe')
+            $actual = @(Get-ChildItem -LiteralPath $bin -Filter '*.exe' -File | ForEach-Object Name)
+            if (Compare-Object $expected $actual) { throw 'Unexpected executable set' }
+            foreach ($name in $expected) {
+              $file = Join-Path $bin $name
+              $headers = (& $dumpbin /nologo /headers "$file" | Out-String)
+              if ($headers -notmatch '8664\s+machine \(x64\)') { throw "Not native x64: $name" }
+              $imports = (& $dumpbin /nologo /imports "$file" | Out-String)
+              if ($imports -notmatch 'KERNEL32\.dll') { throw "Could not inspect imports: $name" }
+              if ($imports -match '(?i)\b(?:mmdevapi|audioses|winmm|avrt)\.dll\b|\b(?:ActivateAudioInterfaceAsync|CoCreateInstance(?:Ex)?|CoGetClassObject|RoGetActivationFactory|RoActivateInstance|SetupDiGetClassDevs[AW]?|CM_Get_Device_Interface_List(?:_Size)?[AW]?|waveInOpen|waveOutOpen)\b') {
+                throw "Unexpected device/activation import: $name"
+              }
+            }
+            # The writer wmain gets exactly one quoted, separate empty scratch path;
+            # the older lifecycle test uses its own process temp_directory_path.
+            $env:TEMP = $lifecycleTemp
+            $env:TMP = $lifecycleTemp
+            $proof = ctest --test-dir "$build" -C Release --no-tests=error --parallel 3 -V --output-on-failure
+            $proof | ForEach-Object { Write-Output $_ }
+            $evidence = $proof -join "`n"
+            foreach ($line in @('Windows exact reviewed pair handoff 116 checks passed (synthetic only)',
+                                'PASS actual NTFS exact approval, write, revoke, identity substitution and no-replace; synthetic transport only',
+                                'Windows reviewed writer handoff 105 checks passed (synthetic only)',
+                                'PASS actual NTFS writer composed with fake Windows packets',
+                                'PASS 24 lifecycle scenarios + default, explicit click and native admission closure')) {
+              if (-not $evidence.Contains($line)) { throw "Missing fixture evidence: $line" }
+            }
+            foreach ($used in @($writerTemp,$lifecycleTemp)) {
+              if (-not (Test-Path -LiteralPath $used -PathType Container) -or
+                  @(Get-ChildItem -LiteralPath $used -Force).Count) { throw 'Unexpected NTFS fixture root or leftover data' }
+            }
+            if (git status --porcelain --untracked-files=all) { throw 'Fixture changed source checkout' }
+          } finally {
+            $env:TEMP = $oldTemp
+            $env:TMP = $oldTmp
+            Remove-Item -LiteralPath $scratch -Recurse -Force
+          }
+# No product build/launch, mic permission/activation, package, artifact, cache, release, or repo write.
