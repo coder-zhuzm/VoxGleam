@@ -1,0 +1,32 @@
+name: VoxGleam pinned NTFS readonly ACL observation proof
+on:
+  push:
+    branches: [verify/windows-pinned-acl-readonly-20261219]
+permissions: {}
+jobs:
+  pinned-acl-evidence:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - name: Verify exact public fixture source
+        shell: pwsh
+        run: |
+          $fixed = '50e5c4d2dadd03ae066d5a4328cd3f4670ed0675'
+          git init source
+          if ($LASTEXITCODE -ne 0) { throw 'init failed' }
+          git -C source fetch --no-tags --depth=1 https://github.com/coder-zhuzm/VoxGleam.git $fixed
+          if ($LASTEXITCODE -ne 0) { throw 'fetch failed' }
+          git -C source checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'checkout failed' }
+          $actual = git -C source rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $fixed) { throw 'wrong checkout' }
+          Write-Host "Exact source: $actual"
+      - name: Run only pinned ACL evidence fixture
+        shell: pwsh
+        run: |
+          cmake -S source/tests/windows_pinned_acl_evidence -B proof -G 'Visual Studio 17 2022' -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'configure failed' }
+          cmake --build proof --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+          ctest --test-dir proof -C Release -V --no-tests=error
+          if ($LASTEXITCODE -ne 0) { throw 'native fixture failed' }
