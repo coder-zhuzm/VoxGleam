@@ -1,0 +1,51 @@
+name: Apple Silicon file-only Timeline Workbench proof
+on:
+  push:
+    branches: ['verify/mac-file-only-timeline-workbench-20261220']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: xcode-27
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Build the exact opt-in application and verify isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD^1)" = 10178adac8bb74c21d03c9e4167b9082dcf04d3e
+          test "$(git rev-parse 'HEAD^1^{tree}')" = 7d4bb55dc82019f2065d8eaa147229471ec416b7
+          test "$(git diff --name-only HEAD^1 HEAD)" = '.github/workflows/mac-file-only-timeline-workbench-proof.yml'
+          juce="$RUNNER_TEMP/fileonly-juce"
+          git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          flags=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DVOXGLEAM_BUILD_DESKTOP=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce" -DBUILD_TESTING=ON -DVOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT=ON)
+          if cmake -S . -B "$RUNNER_TEMP/rejected-device" "${flags[@]}" -DVOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP=ON >"$RUNNER_TEMP/rejected-device.log" 2>&1; then exit 1; fi
+          grep -F 'Timeline Preview requires native macOS' "$RUNNER_TEMP/rejected-device.log"
+          build="$RUNNER_TEMP/fileonly-build"
+          cmake -S . -B "$build" "${flags[@]}" -DVOXGLEAM_BUILD_TIMELINE_ENTRY_MOUNT_FIXTURE=ON
+          cmake --build "$build" --parallel 4 --target VoxGleamDesktop VGTimelineEntryFixture
+          app="$build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam Timeline Preview.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")" = app.voxgleam.desktop.timeline-project-preview
+          if /usr/libexec/PlistBuddy -c 'Print NSMicrophoneUsageDescription' "$app/Contents/Info.plist" >/dev/null 2>&1; then exit 1; fi
+          test "$(/usr/bin/lipo -archs "$app/Contents/MacOS/VoxGleam Timeline Preview")" = arm64
+      - name: Run no-device mounted and cold-workspace fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          fixture="$RUNNER_TEMP/fileonly-build/apps/desktop/VGTimelineEntryFixture_artefacts/Release/VoxGleam synthetic timeline entry fixture.app/Contents/MacOS/VoxGleam synthetic timeline entry fixture"
+          test "$(/usr/bin/lipo -archs "$fixture")" = arm64
+          /usr/bin/nm -u "$fixture" > "$RUNNER_TEMP/timeline-entry-imports"
+          if grep -E 'AudioComponentInstanceNew|AudioOutputUnitStart|AudioUnitRender|AudioDeviceStart|AudioQueue(Start|New)|OBJC_CLASS_.*(AVCaptureDevice|AVCaptureSession|AVAudioEngine)' "$RUNNER_TEMP/timeline-entry-imports"; then exit 1; fi
+          scratch="$(mktemp -d "$RUNNER_TEMP/vg-timeline-fixture.XXXXXXXX")"
+          "$fixture" "$scratch"
+          xcrun -sdk macosx clang++ -std=c++20 -O2 -pthread -I. -Icore/dsp/include tests/desktop/timeline_project_bootstrap_fixture.cpp -o "$RUNNER_TEMP/vg-timeline-bootstrap"
+          scratch="$(mktemp -d "$RUNNER_TEMP/vg-bootstrap-fixture.XXXXXXXX")"
+          "$RUNNER_TEMP/vg-timeline-bootstrap" "$scratch"
