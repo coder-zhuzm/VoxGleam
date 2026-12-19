@@ -49,15 +49,32 @@ public:
         // and never taken from the project, the recording or the receipt.
         std::shared_ptr<const reg::Store> catalog;
         Queue enqueue;
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+        // Cross-thread exact packet fence. Retain the returned guard through
+        // the real Owner mutation; this never invokes native audio on UI.
+        std::function<std::shared_ptr<void>()> beforeAuditionChange;
+#endif
 #if defined(VOXGLEAM_BUILD_MAC_TIMELINE_PROJECT_FIXTURE)
         std::function<std::optional<r::Key>(int)> testVolume;
 #endif
     };
     [[nodiscard]] static std::unique_ptr<Workspace> create(Init init) {
         if(!r::detail::nonzero(init.project) || !init.freshOwner || !init.catalog || !init.enqueue)return {};
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+        if(!init.beforeAuditionChange)return {};
+#endif
         return std::unique_ptr<Workspace>(new Workspace(std::move(init)));
     }
     ~Workspace() override {retire();}
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+    struct AuditionMedia {
+        std::function<ses::audition::Project()> project;
+        ses::audition::MediaPorts worker;
+    };
+    [[nodiscard]] AuditionMedia audition() const {
+        return {[owner=owner_]{return owner->auditionProject();},ses::Owner::auditionMedia(owner_)};
+    }
+#endif
     // Workbench calls before Back/Close/project replacement. Embed a new
     // instance, not another owner's reused serial number, when reopening.
     void retire() noexcept {cancelPair(); owner_->retire();edits_.retire();panel_.retire();}
@@ -81,6 +98,9 @@ private:
     explicit Workspace(Init init)
        :owner_(std::make_shared<ses::Owner>(init.project,init.freshOwner)),
         catalog_(std::move(init.catalog)),enqueue_(std::move(init.enqueue)),
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+        beforeAuditionChange_(std::move(init.beforeAuditionChange)),
+#endif
 #if defined(VOXGLEAM_BUILD_MAC_TIMELINE_PROJECT_FIXTURE)
         testVolume_(std::move(init.testVolume)),
 #endif
@@ -88,7 +108,13 @@ private:
             [this] {auto s=owner_->snapshot();return act::PilotPanel::Snapshot{s.view,s.confirmed,std::move(s.clips)};},
             [this](act::Ticket t,act::Work j) {store(std::move(t),std::move(j));},
             [this] {choose();},
-            [this](const act::View& v,timeline::Editor e) {return owner_->adopt(v,std::move(e));}
+            [this](const act::View& v,timeline::Editor e) {
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+                if(owner_->auditionProject().view!=v)return false;
+                const auto fence=guardAudition();if(!fence)return false;
+#endif
+                return owner_->adopt(v,std::move(e));
+            }
         }),
         edits_({[this] {
                  auto s=owner_->snapshot();
@@ -101,11 +127,19 @@ private:
         new_.setButtonText(text("用已确认素材新建剪辑"));
         new_.onClick=[this] {
             if(!isShowing() || pending_)return;
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+            const auto fence=guardAudition();if(!fence)return;
+#endif
             say(owner_->newFromOnlySource()?"已新建剪辑，尚未写入文件。":"请先确认一组素材。");
             refresh();
         };
         addAndMakeVisible(new_);addAndMakeVisible(notice_);addAndMakeVisible(panel_);addAndMakeVisible(edits_);refresh();
     }
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+    [[nodiscard]] std::shared_ptr<void> guardAudition() const noexcept try {
+        return beforeAuditionChange_?beforeAuditionChange_():nullptr;
+    } catch(...) {return {};}
+#endif
     void say(const char* message){notice_.setText(text(message),juce::dontSendNotification);}
     void refresh() {
         auto s=owner_->snapshot();
@@ -170,11 +204,29 @@ private:
     void verify(g::Scope scope,std::shared_ptr<Picked> exact) {
         const auto stop=pending_->stop.get_token();
         auto owner=owner_;auto catalog=catalog_;auto lifetime=owner->lifetime();
-        auto worker=[scope,exact=std::move(exact),stop,lifetime,owner,catalog,safe=SafePointer<Workspace>(this)]() mutable {
+        auto worker=[scope,exact=std::move(exact),stop,lifetime,owner,catalog,safe=SafePointer<Workspace>(this)
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+                     ,beforeChange=beforeAuditionChange_
+#endif
+                    ]() mutable {
             const auto current=[&](const g::Scope& s,Id h) {
                 return !stop.stop_requested() && !lifetime.stop_requested() &&
                        s==scope && h==scope.chooser && owner->scope(scope.chooser)==scope;
             };
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+            auto outcome=ses::Owner::Install::invalid;
+            try {
+                auto prepared=reader::verifyChosen(exact->exact,*catalog,scope.catalog,current,stop);
+                exact.reset();
+                if(prepared && current(scope,scope.chooser) && beforeChange) {
+                    const auto fence=beforeChange();
+                    if(fence)outcome=owner->installNative(scope,std::move(*prepared),catalog,stop);
+                }
+            } catch(...) {}
+            juce::MessageManager::callAsync([safe,scope,outcome] {
+                if(safe)safe->finishNative(scope,outcome);
+            });
+#else
             std::optional<ses::Owner::Acceptance> result;
             try {
                 auto prepared=reader::verifyChosen(exact->exact,*catalog,scope.catalog,current,stop);
@@ -201,11 +253,26 @@ private:
             juce::MessageManager::callAsync([safe,scope,result=std::move(result)]() mutable {
                 if(safe)safe->install(scope,std::move(result));
             });
+#endif
         };
         bool queued=false;try{queued=enqueue_(std::move(worker));}catch(...){}
         if(!queued) {cancelPair();say("未能启动核对。");refresh();return;}
         say("正在核对所选干湿轨…");
     }
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+    void finishNative(const g::Scope& scope,ses::Owner::Install outcome) {
+        if(!pending_ || pending_->scope!=scope || pending_->stop.stop_requested())return;
+        cancelPair();
+        if(!isShowing() || !owner_->live())return;
+        using S=ses::Owner::Install;
+        switch(outcome) {
+            case S::accepted:case S::duplicate:say("已确认原始干湿轨。");break;
+            case S::tooMany:say("已达到素材上限。");break;
+            default:say("未能确认原始双轨。请选择当前工程已登记的完整录音。");break;
+        }
+        refresh();
+    }
+#else
     void install(const g::Scope& scope,std::optional<ses::Owner::Acceptance> approved) {
         if(!pending_ || pending_->scope!=scope || pending_->stop.stop_requested())return;
         cancelPair();
@@ -220,6 +287,7 @@ private:
         }
         refresh();
     }
+#endif
     void store(act::Ticket ticket,act::Work work) {
         struct Job {act::Ticket ticket;act::Work work;};
         auto job=std::make_shared<Job>(Job{ticket,std::move(work)});
@@ -232,8 +300,22 @@ private:
     }
     bool queueEdit(edit::Intent intent,edit::Controls::Completion complete) {
         if(!isShowing() || !owner_->live() || pending_ || !enqueue_)return false;
-        return enqueue_([safe=SafePointer<Workspace>(this),owner=owner_,intent,done=std::move(complete)]() mutable {
+        return enqueue_([safe=SafePointer<Workspace>(this),owner=owner_,intent,done=std::move(complete)
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+                         ,beforeChange=beforeAuditionChange_
+#endif
+                        ]() mutable {
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+            auto status=timeline::Status::staleRevision;
+            try {
+                if(owner->auditionProject().view==intent.view && beforeChange) {
+                    const auto fence=beforeChange();
+                    if(fence)status=owner->editClips(intent);
+                }
+            } catch(...) {}
+#else
             const auto status=owner->editClips(intent);
+#endif
             juce::MessageManager::callAsync([safe,status,done=std::move(done)]() mutable {
                 if(!safe || !safe->owner_->live())return;
                 done(status);
@@ -244,6 +326,9 @@ private:
     std::shared_ptr<ses::Owner> owner_;
     std::shared_ptr<const reg::Store> catalog_;
     Queue enqueue_;
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+    std::function<std::shared_ptr<void>()> beforeAuditionChange_;
+#endif
 #if defined(VOXGLEAM_BUILD_MAC_TIMELINE_PROJECT_FIXTURE)
     std::function<std::optional<r::Key>(int)> testVolume_;
 #endif

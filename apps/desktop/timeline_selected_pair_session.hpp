@@ -5,6 +5,9 @@
 #include "core/recording/paired_take_receipt_gate.hpp"
 #include <atomic>
 #include <mutex>
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+#include "apps/desktop/timeline_workbench_native_media.hpp"
+#endif
 
 #if (defined(__linux__) && defined(SYS_renameat2)) || \
     (defined(__APPLE__) && defined(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES) && \
@@ -15,6 +18,10 @@ namespace edit=timeline_clip_edit;
 namespace g=recording::paired_take_receipt_gate;
 namespace r=g::receipt;
 using Id=timeline::Id;
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+namespace audition=timeline_workbench_audition_session;
+namespace native=timeline_native_wet_host;
+#endif
 
 class Owner final {
 public:
@@ -69,29 +76,75 @@ public:
         std::unique_lock lock(serial_,std::try_to_lock);
         if(!lock.owns_lock()) return Install::busy;
         if(!live()) return Install::cancelled;
-        if(expected.project!=project_ || expected.owner!=owner_ || !expected.chooser ||
-           expected.catalog!=media_ || acceptance.selection.scope!=expected ||
-           acceptance.selection.handoff!=expected.chooser || !acceptance.selection.explicitComplete ||
-           !acceptance.selection.rawReadOnly || !acceptance.selection.wetReadOnly ||
-           !acceptance.stillSelected || acceptance.sealed.project!=project_ ||
-           !r::detail::valid(acceptance.sealed)) return Install::invalid;
-        auto prior=std::ranges::find(sources_,acceptance.sealed.take,[](const Source& s){return s.seal.take;});
-        if(prior!=sources_.end()) {
-            if(prior->seal!=acceptance.sealed || prior->objects!=acceptance.selection.objects) return Install::changed;
-            if(media_==limit) return Install::tooMany;
-            auto next=makeSnapshot(media_+1,editorInstance_,editor_?&*editor_:nullptr,sources_.size());
-            prior->current=std::move(acceptance.stillSelected);
-            ++media_;
-            setVisible(std::move(next));
-            return Install::duplicate;
-        }
-        if(sources_.size()>=timeline::maxSources || nextTake_==limit || media_==limit) return Install::tooMany;
-        auto next=makeSnapshot(media_+1,editorInstance_,editor_?&*editor_:nullptr,sources_.size()+1);
-        sources_.push_back({acceptance.sealed,acceptance.selection.objects,++nextTake_,std::move(acceptance.stillSelected)});
-        ++media_;
-        setVisible(std::move(next));
-        return Install::accepted;
+        return installLocked(expected,std::move(acceptance));
     } catch(...) {return Install::invalid;}
+
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+    // The true Workbench worker consumes the same chosen Prepared; there is
+    // no second adoption, reconstructed receipt, or independently minted UI
+    // token. Take IDs keep the editor's stable source mapping. Lease IDs and
+    // stop states are fresh for each independently confirmed exact choice.
+    [[nodiscard]] Install installNative(const g::Scope& expected,native::n::Prepared prepared,
+            std::shared_ptr<const native::n::nc::Store> catalog,std::stop_token chooserStop) noexcept try {
+        if(!live() || chooserStop.stop_requested())return Install::cancelled;
+        if(!chooserStop.stop_possible())return Install::invalid;
+        std::scoped_lock lock(serial_);
+        const auto chosen=prepared.selection();
+        if(!live() || chooserStop.stop_requested())return Install::cancelled;
+        if(!catalog || expected.project!=project_ || expected.owner!=owner_ || !expected.chooser ||
+           expected.catalog!=media_ || chosen.scope!=expected || chosen.handoff!=expected.chooser)
+            return Install::invalid;
+        const auto prior=std::ranges::find(sources_,prepared.take(),[](const Source& s){return s.seal.take;});
+        const bool seen=prior!=sources_.end();
+        if(leaseThrough_==limit || media_==limit ||
+           (!seen && (nextTake_==limit || sources_.size()>=timeline::maxSources)))return Install::tooMany;
+        // Consume this exact lease ordinal even if native adoption is later
+        // interrupted or fails reobservation; it cannot be replayed anew.
+        const auto leaseId=++leaseThrough_;
+        const auto take=seen?prior->id:nextTake_+1;
+        auto grant=std::make_shared<RuntimeGrant>(lifetime());
+        auto admission=std::make_shared<Admission>();
+        const auto selected=[expected,chooserStop,life=grant->stop.get_token(),admission]
+                            (const g::Scope& scope,Id handoff) {
+            return scope==expected && handoff==expected.chooser && !life.stop_requested() &&
+                   (admission->published.load(std::memory_order_acquire) || !chooserStop.stop_requested());
+        };
+        grant->lease=native::Lease::adopt(std::move(prepared),catalog,expected.catalog,take,leaseId,
+                                         selected,chooserStop);
+        if(!grant->lease || !live() || chooserStop.stop_requested() || grant->stop.stop_requested())
+            return chooserStop.stop_requested() || !live()?Install::cancelled:Install::invalid;
+        const auto lease=grant->lease;
+        auto current=[lease,stop=grant->stop.get_token()](std::stop_token operation) {
+            return lease->available([stop]{return !stop.stop_requested();},operation);
+        };
+        admission->published.store(true,std::memory_order_release);
+        return installLocked(expected,{chosen,lease->seal(),std::move(current)},std::move(grant));
+    } catch(...) {return Install::invalid;}
+
+    [[nodiscard]] audition::Project auditionProject() const noexcept try {
+        const auto visible=readVisible();
+        if(!live() || !visible)return {};
+        return {visible->view,owner_,visible->rate,extent(visible->clips)};
+    } catch(...) {return {};}
+
+    // The operator runs inside the actual project's serial lock. No Editor
+    // pointer enters a GUI operation, no pending job can change it under
+    // native reads, and the read-only preview cannot choose a new source.
+    // Authority carries only a comparison identity after this call.
+    [[nodiscard]] static audition::MediaPorts auditionMedia(std::shared_ptr<Owner> owner) {
+        if(!owner)return {};
+        return {
+            [owner](const audition::w::Window& w,const audition::WindowNow& window,std::stop_token stop) {
+                std::scoped_lock lock(owner->serial_);
+                return audition::nativeMedia([&]{return owner->nativeSourcesLocked();}).render(w,window,stop);
+            },
+            [owner](const audition::w::Authority& proof,const audition::WindowNow& window,std::stop_token stop) {
+                std::scoped_lock lock(owner->serial_);
+                return audition::nativeMedia([&]{return owner->nativeSourcesLocked();}).prove(proof,window,stop);
+            }
+        };
+    }
+#endif
 
     // All native proof/capture metadata checks take place here, on a
     // worker. A newer editor, retired owner, or stopped job cannot publish
@@ -168,15 +221,84 @@ public:
     } catch(...) {return false;}
 
 private:
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+    struct Admission {std::atomic_bool published{};};
+    struct RuntimeGrant {
+        struct StopFromOwner {
+            std::stop_source exact;
+            void operator()() noexcept {exact.request_stop();}
+        };
+        explicit RuntimeGrant(std::stop_token owner):parent(owner,StopFromOwner{stop}) {}
+        ~RuntimeGrant(){stop.request_stop();}
+        std::stop_source stop;
+        std::stop_callback<StopFromOwner> parent;
+        native::Lease::Handle lease;
+    };
+    [[nodiscard]] static audition::w::Range extent(std::span<const timeline::Clip> clips) noexcept {
+        // Ordered canonical Editor clips, intervals already checked for overflow.
+        return clips.empty()?audition::w::Range{}:
+            audition::w::Range{clips.front().timelineBegin,timeline::detail::placement(clips.back()).end};
+    }
+    [[nodiscard]] audition::NativeSources nativeSourcesLocked() const {
+        if(!live() || !editor_)return {};
+        audition::NativeSources out{{view(),owner_,editor_->rate(),extent(editor_->clips())},&*editor_,{}};
+        out.selected.reserve(sources_.size());
+        for(const auto& item:sources_)
+            if(item.native && !item.native->stop.stop_requested())
+                out.selected.push_back({item.native->lease,item.native->stop.get_token()});
+        return out;
+    }
+#endif
     struct Source {
         r::Fields seal;
         g::Objects objects;
         Id id{};
         AtWorker current;
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+        std::shared_ptr<RuntimeGrant> native;
+#endif
         [[nodiscard]] act::s::d::Binding binding() const noexcept {
             return {seal.take,seal.incarnation,seal.rawPcm,seal.wetPcm,{id,seal.incarnation,seal.rate,seal.firstFrame,seal.frames}};
         }
     };
+    [[nodiscard]] Install installLocked(const g::Scope& expected,Acceptance acceptance
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+                                        ,std::shared_ptr<RuntimeGrant> grant={}
+#endif
+                                        ) {
+        if(!live())return Install::cancelled;
+        if(expected.project!=project_ || expected.owner!=owner_ || !expected.chooser ||
+           expected.catalog!=media_ || acceptance.selection.scope!=expected ||
+           acceptance.selection.handoff!=expected.chooser || !acceptance.selection.explicitComplete ||
+           !acceptance.selection.rawReadOnly || !acceptance.selection.wetReadOnly ||
+           !acceptance.stillSelected || acceptance.sealed.project!=project_ ||
+           !r::detail::valid(acceptance.sealed)) return Install::invalid;
+        auto prior=std::ranges::find(sources_,acceptance.sealed.take,[](const Source& s){return s.seal.take;});
+        if(prior!=sources_.end()) {
+            if(prior->seal!=acceptance.sealed || prior->objects!=acceptance.selection.objects) return Install::changed;
+            if(media_==limit) return Install::tooMany;
+            auto next=makeSnapshot(media_+1,editorInstance_,editor_?&*editor_:nullptr,sources_.size());
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+            if(prior->native && !grant)return Install::invalid;
+            if(prior->native)prior->native->stop.request_stop();
+            prior->native=std::move(grant);
+#endif
+            prior->current=std::move(acceptance.stillSelected);
+            ++media_;
+            setVisible(std::move(next));
+            return Install::duplicate;
+        }
+        if(sources_.size()>=timeline::maxSources || nextTake_==limit || media_==limit) return Install::tooMany;
+        auto next=makeSnapshot(media_+1,editorInstance_,editor_?&*editor_:nullptr,sources_.size()+1);
+        sources_.push_back({acceptance.sealed,acceptance.selection.objects,++nextTake_,std::move(acceptance.stillSelected)
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+                            ,std::move(grant)
+#endif
+                            });
+        ++media_;
+        setVisible(std::move(next));
+        return Install::accepted;
+    }
     static constexpr Id limit=std::numeric_limits<Id>::max();
     [[nodiscard]] act::View view() const noexcept {return {project_,editorInstance_,editor_?editor_->revision():0,media_};}
     [[nodiscard]] std::shared_ptr<const Snapshot> makeSnapshot(Id media,Id instance,const timeline::Editor* e,
@@ -201,6 +323,9 @@ private:
     }
     r::Key project_;
     Id owner_{},editorInstance_{1},media_{1},nextTake_{};
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+    Id leaseThrough_{};
+#endif
     std::optional<timeline::Editor> editor_;
     std::vector<Source> sources_;
     std::stop_source lifetime_;
