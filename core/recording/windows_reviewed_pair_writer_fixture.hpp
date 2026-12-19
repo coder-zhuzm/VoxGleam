@@ -2,6 +2,7 @@
 #pragma once
 
 #include "core/recording/windows_reviewed_pair_fixture_gate.hpp"
+#include "core/recording/windows_pair_publication_receipt.hpp"
 #include <utility>
 
 #if defined(_WIN32) && defined(VOXGLEAM_ENABLE_WINDOWS_PRIVATE_PAIR_CANDIDATE)
@@ -10,6 +11,7 @@
 
 namespace voxgleam::recording::windows_reviewed_pair_writer_fixture {
 namespace reviewed=windows_reviewed_pair_fixture_gate;
+namespace publication=windows_pair_publication;
 
 // An independent, explicit create action from the owner of the held folder
 // selection. A read-only ACL observation or the Record button is not this.
@@ -53,6 +55,7 @@ public:
     virtual std::shared_ptr<PrintedTakeSink> begin(const reviewed::ChosenFolder&,unsigned) noexcept=0;
     // Idempotent, synchronous publication veto of this exact writer scope.
     virtual void revoke() noexcept=0;
+    virtual publication::Receipt writerReceipt() const noexcept {return {};}
 };
 
 class Destination final : public reviewed::Destination {
@@ -81,6 +84,7 @@ public:
         // cannot race ahead of the other caller flipping the writer's veto.
         pinned_->revoke();
     }
+    [[nodiscard]] publication::Receipt writerReceipt() const noexcept {return pinned_->writerReceipt();}
 private:
     const std::shared_ptr<const reviewed::ChosenFolder> folder_;
     const unsigned rate_;
@@ -117,14 +121,16 @@ public:
         auto grant=pin_->authorize(Outer::Action::explicitlyApprovedDevelopmentCreation,selected_.epoch);
         if(!grant) return {};
         auto once=pin_->take(std::move(*grant),selected_.epoch);
-        return once?disk::Writer::begin(std::move(*once),selected_.leaf,rate):nullptr;
+        return once?disk::Writer::begin(std::move(*once),selected_.leaf,rate,witness_):nullptr;
     }
     void revoke() noexcept override {pin_->revoke();} // directly flips the exact retained native lease
+    publication::Receipt writerReceipt() const noexcept override {return witness_->read();}
 private:
     NativeAdmission(std::unique_ptr<id::WindowsPairDevelopmentOwner> pin,const reviewed::ChosenFolder& selected)
         :pin_(std::move(pin)),selected_(selected){}
     const std::unique_ptr<id::WindowsPairDevelopmentOwner> pin_;
     const reviewed::ChosenFolder selected_;
+    const std::shared_ptr<publication::Witness> witness_=std::make_shared<publication::Witness>();
 };
 #endif
 
@@ -174,6 +180,12 @@ public:
     }
     [[nodiscard]] bool retryDiscardAfterDrain() noexcept {
         return onWorker() && owner_->retryDiscardAfterDrain();
+    }
+    // This is only the writer's exact evidence, not a permission recheck or
+    // proof of native Stop/drain. A foreign thread or unknown boundary does
+    // not get inferred "no rename" from the legacy status.
+    [[nodiscard]] publication::Receipt writerReceipt() const noexcept {
+        return onWorker()?destination_->writerReceipt():publication::Receipt{};
     }
     void stop() noexcept {owner_->stop();}
     void revoke() noexcept {

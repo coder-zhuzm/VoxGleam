@@ -323,6 +323,8 @@ void nativeProof(const std::filesystem::path& scratch) {
         auto session=work::Session::bindNativeFixture(input.source,input.source->exact,expected,press,
                                                       std::move(*found.directory));
         need(bool(session),"explicit separate native admission on exact pinned folder");
+        need(session->writerReceipt().outcome==work::publication::Outcome::unobserved,
+             "binding an exact folder does not claim a terminal writer verdict");
         auto port=std::make_shared<Port>(input);
         port->session=session.get();
         if(mode==1) port->onClose=[&] {
@@ -334,6 +336,10 @@ void nativeProof(const std::filesystem::path& scratch) {
         };
         auto result=session->runFixture(port,print,true);
         need(port->gets==port->releases && port->closes==1,"no packet borrow survives capture");
+        const auto boundary=session->writerReceipt();
+        need(mode==0?(boundary.outcome==work::publication::Outcome::verifiedPair && boundary.frames==2):
+                     (boundary.outcome==work::publication::Outcome::confirmedNoRename && !boundary.frames),
+             "the exact native session copies its writer witness, not generic status");
         session.reset();
         if(mode==0) {
             const auto raw=contents(final/L"raw.wav"),wet=contents(final/L"wet.wav");
