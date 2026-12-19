@@ -1,0 +1,59 @@
+name: macOS arm64 linked-edit pilot
+on:
+  push:
+    branches: ['verify/mac-linked-edit-timeline-frames-20261220']
+permissions:
+  contents: read
+jobs:
+  mac-linked-edit:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Validate source identity and run native core tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD^1)" = 4ea71028d00ebaea0cea63d4ed2d33fce8bce24c
+          test "$(git rev-parse 'HEAD^1^{tree}')" = c74f09266163db1b8459e8a90a1bf786de7ea83d
+          test "$(git diff --name-only HEAD^1 HEAD)" = '.github/workflows/mac-linked-edit-pilot-proof.yml'
+          cmake -S . -B "$RUNNER_TEMP/timeline-core" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build "$RUNNER_TEMP/timeline-core" --parallel 3 --target vg_take_edits vg_project_document vg_project_storage vg_project_cold_reopen vg_timeline_project_actions
+          ctest --test-dir "$RUNNER_TEMP/timeline-core" -V -R '^vg_(take_edits|project_|timeline_project_actions)'
+      - name: Mount the synthetic JUCE pilot on Apple Silicon
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          export VG_ROOT="$PWD"
+          export VG_JUCE="$RUNNER_TEMP/juce-pinned"
+          git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$VG_JUCE"
+          test "$(git -C "$VG_JUCE" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          work="$RUNNER_TEMP/mounted-timeline"
+          mkdir "$work"
+          cat > "$work/CMakeLists.txt" <<'EOF'
+          cmake_minimum_required(VERSION 3.22)
+          project(VGLinkedEditPilot VERSION 0.1.0 LANGUAGES C CXX)
+          add_subdirectory("$ENV{VG_JUCE}" juce)
+          juce_add_gui_app(VGLinkedEditPilot PRODUCT_NAME "VGLinkedEditPilot")
+          target_sources(VGLinkedEditPilot PRIVATE "$ENV{VG_ROOT}/tests/desktop/timeline_project_pilot_mount_fixture.cpp")
+          target_include_directories(VGLinkedEditPilot PRIVATE "$ENV{VG_ROOT}" "$ENV{VG_ROOT}/core/dsp/include")
+          target_compile_features(VGLinkedEditPilot PRIVATE cxx_std_20)
+          target_compile_definitions(VGLinkedEditPilot PRIVATE JUCE_DISABLE_NATIVE_FILECHOOSERS=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+          target_link_libraries(VGLinkedEditPilot PRIVATE juce::juce_gui_basics)
+          EOF
+          cmake -S "$work" -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0
+          cmake --build "$work/build" --parallel 3 --target VGLinkedEditPilot
+          bin="$work/build/VGLinkedEditPilot_artefacts/Release/VGLinkedEditPilot.app/Contents/MacOS/VGLinkedEditPilot"
+          test "$(/usr/bin/lipo -archs "$bin")" = arm64
+          /usr/bin/nm -u "$bin" > "$work/imports"
+          if grep -E 'AudioComponentInstanceNew|AudioOutputUnitStart|AudioUnitRender|AudioDeviceStart|AudioQueue(Start|New)|OBJC_CLASS_.*(AVCaptureDevice|AVCaptureSession|AVAudioEngine)' "$work/imports"; then
+            echo 'Unexpected device-capable import; refuse to launch' >&2
+            exit 1
+          fi
+          private="$(mktemp -d "$RUNNER_TEMP/timeline-fixture.XXXXXXXX")"
+          "$bin" "$private"
