@@ -1,5 +1,6 @@
 #pragma once
 #include "core/recording/raw_input_take.hpp"
+#include "core/recording/mac_long_archive_handoff.hpp"
 #if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
 #include "core/recording/native_raw_identity.hpp"
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
@@ -95,6 +96,9 @@ public:
         std::optional<native_raw_identity::Evidence> identity;
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
         std::optional<native_printed_vocal_destination::Evidence> vocalPair{};
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+        std::shared_ptr<const mac_capture::ScopedLongWetArchive> wetArchive{};
+#endif
 #endif
     };
     Recorder();
@@ -107,6 +111,9 @@ public:
                               std::optional<native_raw_identity::FolderGrant> reviewedPrivateFolder={}
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
                               ,std::optional<mac_printed_vocal::Settings> printed={}
+#endif
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+                              ,mac_capture::Opening archiveKey={},raw::Id archiveIntent=0
 #endif
                               ) noexcept;
     [[nodiscard]] bool stop() noexcept; // momentary intent; keep polling until terminal

@@ -204,12 +204,10 @@ public:
                     return authority_.acquireReview(take,selected);
                 }
 #if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
-                ,[this](const auto& take)->Bridge::Lease {
-                    if(!reviewEligible()) return {};
-                    const auto saved=bridge_->savedVocalPairSummary(take.savedVersion);
-                    if(!saved || saved->intent!=take.intent || saved->lease!=take.lease) return {};
-                    return authority_.acquire(); // same Workbench authority through save completion
-                }
+                ,[this](const auto& take)->Bridge::Lease {return acquireExport(take);}
+#endif
+#if defined(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW
+                ,[this](const auto& take)->Bridge::Lease {return acquireExport(take);}
 #endif
                 );
             addChildComponent(*review_);
@@ -225,6 +223,9 @@ public:
         heldFolder_.reset();
 #endif
         stopTimer();
+#if defined(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW
+        if(review_) review_->revokeWhole();
+#endif
         authority_.retire();
         host_->unmount();
         dismissChoosers();
@@ -346,6 +347,14 @@ private:
                analysisReleased && analysisReleased();
     } catch(...) {return false;}
 #endif
+#if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
+    [[nodiscard]] Bridge::Lease acquireExport(const mac_vocal_pair_review::readback::Ticket& take) {
+        if(!reviewEligible()) return {};
+        const auto saved=bridge_->savedVocalPairSummary(take.savedVersion);
+        if(!saved || saved->intent!=take.intent || saved->lease!=take.lease) return {};
+        return authority_.acquire(); // held until result consumed on UI
+    }
+#endif
     [[nodiscard]] Bridge::Lease acquire() {
         if (retiring_ || !isShowing() || !analysisReleased || !analysisReleased() ||
             !selectedFolder_ || !inspectFolder_ ||
@@ -367,7 +376,8 @@ private:
     }
     void beginDeparture(bool quitting,Completion action) {
         if (!action) return;
-#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+#if (defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) || \
+    (defined(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW)
         if(review_ && review_->exportBusy()) {
             setNote(t("正在另存湿声，等完成后再切页或退出。"));
             return;
@@ -536,7 +546,8 @@ private:
                 std::shared_ptr<ReviewedCaptureFolder> held;
                 const bool reviewedDialog=safe->nativeDialogs_
 #if (defined(VOXGLEAM_BUILD_PAIRED_REVIEW_GUI_FIXTURE) && VOXGLEAM_BUILD_PAIRED_REVIEW_GUI_FIXTURE) || \
-    (defined(VOXGLEAM_BUILD_PAIRED_EXPORT_GUI_FIXTURE) && VOXGLEAM_BUILD_PAIRED_EXPORT_GUI_FIXTURE)
+    (defined(VOXGLEAM_BUILD_PAIRED_EXPORT_GUI_FIXTURE) && VOXGLEAM_BUILD_PAIRED_EXPORT_GUI_FIXTURE) || \
+    (defined(VOXGLEAM_BUILD_WHOLE_WET_EXPORT_GUI_FIXTURE) && VOXGLEAM_BUILD_WHOLE_WET_EXPORT_GUI_FIXTURE)
                     || bool(safe->review_) // synthetic host still needs explicit chooser plus a real private pin
 #endif
                     ;

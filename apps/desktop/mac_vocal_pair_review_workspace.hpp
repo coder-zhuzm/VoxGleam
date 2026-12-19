@@ -4,6 +4,9 @@
 #if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
 #include "apps/desktop/mac_vocal_pair_export_dialog.hpp"
 #endif
+#if defined(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW
+#include "apps/desktop/mac_whole_wet_export_dialog.hpp"
+#endif
 #include "core/playback/mac_paired_output.hpp"
 #include "core/recording/mac_capture_bridge.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -102,9 +105,15 @@ public:
 #endif
     using Eligible=std::function<bool()>;
     using Acquire=std::function<std::shared_ptr<const native::ExclusiveLease>(const readback::Ticket&,native::Selection)>;
+#if defined(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW
+    using AcquireWhole=mac_whole_wet_export::Dialog::Acquire;
+#endif
     Workspace(std::shared_ptr<Bridge> bridge,std::unique_ptr<OutputPort> output,Eligible eligible,Acquire acquire
 #if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
               ,mac_vocal_pair_export::Dialog::Acquire acquireExport={}
+#endif
+#if defined(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW
+              ,AcquireWhole acquireWhole={}
 #endif
               )
         : owner_(nextOwner()), logic_(owner_), bridge_(std::move(bridge)), output_(std::move(output)),
@@ -163,16 +172,56 @@ public:
                 if(!readyToExport()) return {};
                 return loadedTicket_;
             };
-            exportButton_.invoke=[this](const auto& pressed){if(readyToExport()) export_->begin(pressed);};
+            exportButton_.invoke=[this](const auto& pressed){
+                if(!readyToExport()) return;
+#if defined(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW
+                if(whole_) whole_->clear();
+#endif
+                export_->begin(pressed);
+            };
+        }
+#endif
+#if defined(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW
+        if(acquireWhole && bridge_) {
+            whole_=std::make_unique<mac_whole_wet_export::Dialog>(*bridge_,owner_,
+                [this]{return wholeSource();},std::move(acquireWhole));
+            whole_->changed=[this]{refresh();};
+            addAndMakeVisible(wholeButton_);wholeButton_.setComponentID("raw.review.export-whole");
+            wholeButton_.setButtonText(t("另存整轨湿声…"));
+            wholeButton_.setTooltip(t("直接另存本次录音的完整湿声为新 WAV。不加伴奏、不改原轨，不必载入回听。"));
+            wholeButton_.prepare=[this]{return exportEngaged()?std::nullopt:wholeSource();};
+            wholeButton_.invoke=[this](const auto& pressed){
+                if(exportEngaged()) return;
+#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+                if(export_) export_->clear();
+#endif
+                whole_->begin(pressed);
+            };
         }
 #endif
     }
+    void revokeWhole() noexcept {
+#if defined(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW
+        if(whole_) whole_->dismiss();
+#endif
+    }
+    void visibilityChanged() override {
+        if(isShowing()) return;
+        revokeWhole();
+#if defined(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW
+        if(whole_) whole_->clear();
+#endif
+    }
     ~Workspace() override {
+        revokeWhole();
         worker_.request_stop(); // the worker knows only the immutable claim and its stop token
         // Output::~Output consumes close or quarantines the entire exact
         // route including the shared Authority token. No UI callback after us.
     }
     [[nodiscard]] bool exportBusy() const noexcept {
+#if defined(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW
+        if(whole_ && whole_->busy()) return true;
+#endif
 #if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
         return export_ && export_->busy();
 #else
@@ -180,6 +229,9 @@ public:
 #endif
     }
     [[nodiscard]] bool exportEngaged() const noexcept {
+#if defined(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW
+        if(whole_ && whole_->engaged()) return true;
+#endif
 #if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
         return export_ && export_->engaged();
 #else
@@ -189,7 +241,7 @@ public:
     [[nodiscard]] bool hasOutput() const noexcept {return output_ && output_->open();}
     [[nodiscard]] bool waitingForRetry() const noexcept {return quarantined_ && hasOutput();}
     [[nodiscard]] bool shouldShow() const {
-        if(hasOutput()) return true;
+        if(hasOutput() || exportBusy()) return true;
         if(!accept_) return false;
         const auto v=bridge_->view();
         return !v.publishedVocalPair.empty() && v.stage==BridgeStage::saved;
@@ -197,6 +249,10 @@ public:
     void enter() {accept_=true;refresh();}
     void depart() {
         if(!accept_ || exportBusy()) return; // wait for the approved write before leaving
+        revokeWhole();
+#if defined(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW
+        if(whole_) whole_->clear();
+#endif
 #if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
         if(export_) export_->dismiss();
 #endif
@@ -208,6 +264,9 @@ public:
         refresh();
     }
     void tick() {
+#if defined(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW
+        if(whole_) whole_->tick();
+#endif
 #if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
         if(export_) export_->tick();
 #endif
@@ -240,6 +299,9 @@ public:
         load_.setBounds(top.removeFromRight(105).reduced(1));
 #if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
         if(export_) exportButton_.setBounds(top.removeFromRight(135).reduced(1));
+#endif
+#if defined(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW
+        if(whole_) wholeButton_.setBounds(top.removeFromRight(126).reduced(1));
 #endif
         source_.setBounds(top);
         auto row=r.removeFromTop(31);
@@ -303,6 +365,9 @@ private:
     }
     void act(const review::Intent& c) {
         if(exportEngaged()) return;
+#if defined(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW
+        if(whole_) whole_->clear();
+#endif
 #if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
         if(export_) export_->clear();
 #endif
@@ -428,6 +493,17 @@ private:
         return export_ && !exportEngaged() && loaded_ && claims(loadedTicket_) && !hasOutput() && !choosing_;
     }
 #endif
+#if defined(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW
+    [[nodiscard]] std::optional<Bridge::VocalPairSummary> wholeSource() const {
+        if(hasOutput() || choosing_ || pending_.valid()) return {};
+#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+        if(export_ && export_->engaged()) return {};
+#endif
+        const auto s=summary();
+        if(!s || !bridge_->longWetArchiveAvailable(*s)) return {};
+        return s;
+    }
+#endif
     void refresh() {
         const auto s=logic_.present(facts());
         source_.setText(t(review::label(s.source)),juce::dontSendNotification);
@@ -436,6 +512,13 @@ private:
         if(export_) {
             exportButton_.setEnabled(readyToExport());
             if(export_->status().isNotEmpty()) {note=export_->status();tooltip=export_->detail();}
+        }
+#endif
+#if defined(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW
+        if(whole_) {
+            wholeButton_.setEnabled(!exportEngaged() && bool(wholeSource()));
+            const auto wholeNote=whole_->status();
+            if(wholeNote.isNotEmpty()) {note=wholeNote;tooltip=wholeNote;}
         }
 #endif
         route_.setText(note,juce::dontSendNotification);route_.setTooltip(tooltip);
@@ -473,6 +556,10 @@ private:
     std::shared_ptr<const Bridge::BackingReviewOrigin> backingOrigin_;
     std::optional<Bridge::VocalPairSummary> backingScope_;
 #endif
+#endif
+#if defined(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW
+    std::unique_ptr<mac_whole_wet_export::Dialog> whole_;
+    ScopedButton<Bridge::VocalPairSummary> wholeButton_;
 #endif
     juce::Label source_,route_,cursor_;
     juce::Slider position_;

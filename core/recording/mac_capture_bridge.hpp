@@ -63,9 +63,17 @@ struct Backend {
 #endif
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
         std::shared_ptr<const native_printed_vocal_destination::Evidence> vocalPair{};
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+        std::shared_ptr<const ScopedLongWetArchive> wetArchive{};
+#endif
 #endif
     };
     virtual Open open(Id,const mac_raw::Selected&,const fs::path&) noexcept=0;
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+    virtual Open openWithLongWetOrigin(Id intent,const mac_raw::Selected& input,const fs::path& path,Opening) noexcept {
+        return open(intent,input,path); // legacy or synthetic backend: no archive
+    }
+#endif
     virtual bool stop() noexcept=0;
     virtual void abort() noexcept=0;
     virtual void service() noexcept=0;
@@ -108,6 +116,9 @@ public:
     Bridge(const Bridge&)=delete;
     Bridge& operator=(const Bridge&)=delete;
     ~Bridge() {
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+        retireLongWet();
+#endif
         if (backend_ && active_) {
             backend_->abort();
             if (!backend_->drained()) {
@@ -151,6 +162,18 @@ public:
         return savedVocalPairCurrent(seen)?std::optional<VocalPairSummary>{{seen,savedIntent_,savedLease_,
             savedPairRate_,savedPairFrames_}}:std::nullopt;
     }
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+    // Explicit export gesture only. Independent from the one-shot short review.
+    [[nodiscard]] std::shared_ptr<const ScopedLongWetArchive> claimLongWetArchive(
+            const VocalPairSummary& shown,bool pressed) const noexcept {
+        if(!pressed || !savedArchive_ || savedVocalPairSummary(shown.savedVersion)!=shown) return {};
+        savedArchive_->activate();
+        return savedArchive_;
+    }
+    [[nodiscard]] bool longWetArchiveAvailable(const VocalPairSummary& shown) const noexcept {
+        return savedArchive_ && savedVocalPairSummary(shown.savedVersion)==shown;
+    }
+#endif
     struct VocalPairClaim {
         Id savedVersion{},intent{};
         raw_input::Finished take;
@@ -272,6 +295,9 @@ public:
     std::vector<InputRow> refresh(bool explicitlyPressed) {
         if (!explicitlyPressed || !visible_ || active_ || next_==std::numeric_limits<Id>::max())
             return {};
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+        if(selected_.input.input) retireLongWet();
+#endif
         auto fresh=backend_->readInputs();
         if (selected_.input.input) {
             revoke(workflow_.forgetInput(selected_.input));
@@ -312,12 +338,20 @@ public:
         const auto* now=fresh.lookup(endpoints::Side::input,object);
         if (!now || !sameInput(*row,*now) || !backend_->supported(next)) return false;
         auto copy=*row;
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+        retireLongWet();
+#endif
         if (!workflow_.chooseInput(seen,{next.input,true,access_==ui::Access::granted,true})) return false;
         selectedRow_=std::move(copy);
         selected_=std::move(next);
         return true;
     }
-    Id chooseFolder(Id seen,bool pressed) noexcept { return workflow_.chooseFolder(seen,pressed); }
+    Id chooseFolder(Id seen,bool pressed) noexcept {
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+        if(pressed && savedVersion_ && seen==savedVersion_) retireLongWet();
+#endif
+        return workflow_.chooseFolder(seen,pressed);
+    }
     bool finishFolder(Id request,const fs::path& exactParent,bool explicitlyChosen) {
         return workflow_.finishFolder(request,exactParent,explicitlyChosen,explicitlyChosen && exactDir(exactParent));
     }
@@ -330,6 +364,11 @@ public:
         if (access_!=ui::Access::granted || !exactSelection()) return false;
         auto pendingDestination=newDirectory;
         auto retained=std::make_unique<Lease>(std::move(exclusiveTransport));
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+        auto opening=backend_->recordingKind()==raw_input::RecordingKind::rawAndPrintedVocal?
+            std::make_shared<const LongWetOpening>():Opening{};
+        retireLongWet();
+#endif
         const auto request=workflow_.record(seen,true,{selected_.input,true,true,true},{permissionRevision_,access_});
         if (!request) return false;
 #if (defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT) || \
@@ -337,7 +376,12 @@ public:
         clearSavedIdentity();
 #endif
         active_=request->intent; destination_=std::move(pendingDestination); transport_=std::move(retained);
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+        activeOpening_=std::move(opening);
+        const auto opened=backend_->openWithLongWetOrigin(active_,selected_,destination_,activeOpening_);
+#else
         const auto opened=backend_->open(active_,selected_,destination_);
+#endif
         if (opened==Backend::Open::entered && (*transport_)->current() &&
             backend_->access()==ui::Access::granted && exactSelection() && workflow_.started(active_)) return true;
         requestAbort();
@@ -415,10 +459,16 @@ private:
     void observePermission() {
         if (permissionRevision_==std::numeric_limits<Id>::max()) {
             access_=ui::Access::unknown;
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+            retireLongWet();
+#endif
             if (active_) requestAbort();
             return;
         }
         access_=backend_->access();
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+        if(access_!=ui::Access::granted) retireLongWet();
+#endif
         const ui::Permission fresh{++permissionRevision_,access_};
         if (prompt_ && (prompt_->completed.load(std::memory_order_acquire) ||
                         access_!=ui::Access::notDetermined)) {
@@ -434,6 +484,9 @@ private:
     void settle() {
         if (!active_ || !backend_->drained()) return;
         auto result=backend_->result();
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+        auto opening=std::exchange(activeOpening_,{});
+#endif
         const auto intent=active_;
         const auto finished=!cancelling_ && result && result->intent==intent &&
             (*transport_)->current() && backend_->access()==ui::Access::granted &&
@@ -464,6 +517,10 @@ private:
             savedLease_=finished.lease;
             savedPairRate_=selected_.input.rate;
             savedPairFrames_=finished.writer.frames;
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+            if(result->wetArchive && result->wetArchive->admit(opening,intent,finished,savedPairRate_))
+                savedArchive_=std::move(result->wetArchive);
+#endif
             if(result->vocalPair && result->vocalPair->matches(finished,savedPairRate_)) retain=true;
         }
 #endif
@@ -483,6 +540,9 @@ private:
         if (!visible_ || active_ || !backend_ || savedRevoked_ || !savedVersion_ ||
             !savedIntent_ || !savedLease_ || seen!=savedVersion_ || !workflow_.currentSavedVersion(seen)) return false;
         if(backend_->access()!=ui::Access::granted) {
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+            retireLongWet();
+#endif
             savedRevoked_=true; // no resurrection after an observed revocation
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
             backingClaim_.reset();
@@ -492,6 +552,9 @@ private:
         return true;
     }
     void clearSavedIdentity() noexcept {
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+        retireLongWet();
+#endif
         savedIdentity_.reset();
         savedVersion_=savedIntent_=savedLease_=0;
         savedRevoked_=false;
@@ -502,6 +565,14 @@ private:
 #endif
     }
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+    void retireLongWet() const noexcept {
+        if(savedArchive_) savedArchive_->retire();
+        savedArchive_.reset();
+    }
+    mutable std::shared_ptr<const ScopedLongWetArchive> savedArchive_;
+    Opening activeOpening_;
+#endif
     unsigned savedPairRate_{};
     std::uint64_t savedPairFrames_{};
     mutable std::shared_ptr<const BackingClaimTag> backingClaim_;
