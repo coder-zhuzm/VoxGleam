@@ -3,6 +3,7 @@
 #if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT) && VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT && \
     (defined(__APPLE__) || (defined(__linux__) && defined(VOXGLEAM_BUILD_MAC_TIMELINE_PROJECT_FIXTURE)))
 #include "apps/desktop/timeline_project_pilot_panel.hpp"
+#include "apps/desktop/timeline_clip_edit_controls.hpp"
 #include "apps/desktop/timeline_selected_pair_session.hpp"
 #include "core/recording/native_paired_take_reader.hpp"
 #if defined(__APPLE__)
@@ -11,6 +12,7 @@
 
 namespace voxgleam::desktop::mac_timeline_project_controller {
 namespace ses=timeline_selected_pair_session;
+namespace edit=timeline_clip_edit;
 namespace act=timeline_project_actions;
 namespace reader=recording::native_paired_take_reader;
 namespace reg=recording::native_paired_take_catalog;
@@ -58,12 +60,19 @@ public:
     ~Workspace() override {retire();}
     // Workbench calls before Back/Close/project replacement. Embed a new
     // instance, not another owner's reused serial number, when reopening.
-    void retire() noexcept {cancelPair(); owner_->retire();panel_.retire();}
+    void retire() noexcept {cancelPair(); owner_->retire();edits_.retire();panel_.retire();}
     void visibilityChanged() override {if(!isShowing()) cancelPair();}
     void resized() override {
         auto a=getLocalBounds().reduced(8);auto header=a.removeFromTop(28);
         new_.setBounds(header.removeFromLeft(std::min(188,header.getWidth())).reduced(2));
-        notice_.setBounds(header.reduced(2));panel_.setBounds(a);
+        notice_.setBounds(header.reduced(2));
+        if(a.getWidth()>=455) {
+            auto project=a.removeFromLeft(a.getWidth()*46/100);
+            a.removeFromLeft(6);
+            panel_.setBounds(project);edits_.setBounds(a);
+        } else {
+            edits_.setBounds(a.removeFromBottom(edit::Controls::preferredHeight));panel_.setBounds(a);
+        }
     }
 private:
     struct Picked {reader::Choice exact;reader::fd::Fd group;};
@@ -80,7 +89,14 @@ private:
             [this](act::Ticket t,act::Work j) {store(std::move(t),std::move(j));},
             [this] {choose();},
             [this](const act::View& v,timeline::Editor e) {return owner_->adopt(v,std::move(e));}
-        }) {
+        }),
+        edits_({[this] {
+                 auto s=owner_->snapshot();
+                 return edit::Snapshot{s.view,s.rate,!pending_ && owner_->live(),s.canUndo,std::move(s.clips),owner_->ownerGeneration()};
+             },
+             [this](edit::Intent intent,edit::Controls::Completion complete) {
+                 return queueEdit(intent,std::move(complete));
+             }}) {
         notice_.setComponentID("timeline.mac.selection-status");new_.setComponentID("timeline.mac.new");
         new_.setButtonText(text("用已确认素材新建剪辑"));
         new_.onClick=[this] {
@@ -88,12 +104,12 @@ private:
             say(owner_->newFromOnlySource()?"已新建剪辑，尚未写入文件。":"请先确认一组素材。");
             refresh();
         };
-        addAndMakeVisible(new_);addAndMakeVisible(notice_);addAndMakeVisible(panel_);refresh();
+        addAndMakeVisible(new_);addAndMakeVisible(notice_);addAndMakeVisible(panel_);addAndMakeVisible(edits_);refresh();
     }
     void say(const char* message){notice_.setText(text(message),juce::dontSendNotification);}
     void refresh() {
         auto s=owner_->snapshot();
-        new_.setEnabled(!pending_ && !s.view.revision && s.confirmed==1);panel_.refresh();
+        new_.setEnabled(!pending_ && !s.view.revision && s.confirmed==1);panel_.refresh();edits_.refresh();
     }
     void cancelPair() noexcept {
         if(pending_)pending_->stop.request_stop();
@@ -214,17 +230,30 @@ private:
             });
         })) throw std::runtime_error("serial timeline worker refused job");
     }
+    bool queueEdit(edit::Intent intent,edit::Controls::Completion complete) {
+        if(!isShowing() || !owner_->live() || pending_ || !enqueue_)return false;
+        return enqueue_([safe=SafePointer<Workspace>(this),owner=owner_,intent,done=std::move(complete)]() mutable {
+            const auto status=owner->editClips(intent);
+            juce::MessageManager::callAsync([safe,status,done=std::move(done)]() mutable {
+                if(!safe || !safe->owner_->live())return;
+                done(status);
+                if(safe)safe->refresh();
+            });
+        });
+    }
     std::shared_ptr<ses::Owner> owner_;
     std::shared_ptr<const reg::Store> catalog_;
     Queue enqueue_;
 #if defined(VOXGLEAM_BUILD_MAC_TIMELINE_PROJECT_FIXTURE)
     std::function<std::optional<r::Key>(int)> testVolume_;
 #endif
+    // Pending must be initialized before the Controls constructor asks for a snapshot.
+    std::optional<Pending> pending_;
     act::PilotPanel panel_;
+    edit::Controls edits_;
     juce::Label notice_;
     juce::TextButton new_;
     Id serial_{};
-    std::optional<Pending> pending_;
     std::unique_ptr<juce::FileChooser> chooser_;
 };
 }
