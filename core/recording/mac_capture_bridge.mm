@@ -127,6 +127,12 @@ public:
             try { receipt.identity=std::make_shared<const native_raw_identity::Evidence>(std::move(*result->identity)); }
             catch(...) {} // file saved even if optional handoff cannot be retained
         }
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+        if(result->vocalPair) {
+            try { receipt.vocalPair=std::make_shared<const native_printed_vocal_destination::Evidence>(std::move(*result->vocalPair)); }
+            catch(...) {} // committed files are valid even if optional review cannot be retained
+        }
+#endif
         return receipt;
     }
 private:

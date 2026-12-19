@@ -4,6 +4,7 @@
 #include "core/recording/native_raw_identity.hpp"
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
 #include "core/recording/mac_printed_vocal.hpp"
+#include "core/recording/native_vocal_pair_evidence.hpp"
 #endif
 #endif
 #include <cmath>
@@ -89,7 +90,13 @@ struct Lane {
 class Recorder final {
 public:
     enum class Start { started, busy, unavailable, badDestination, failedOrQuarantined };
-    struct Completed { raw::Finished finished; std::optional<native_raw_identity::Evidence> identity; };
+    struct Completed {
+        raw::Finished finished;
+        std::optional<native_raw_identity::Evidence> identity;
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+        std::optional<native_printed_vocal_destination::Evidence> vocalPair{};
+#endif
+    };
     Recorder();
     ~Recorder();
     Recorder(const Recorder&)=delete;

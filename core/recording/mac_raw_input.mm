@@ -222,6 +222,7 @@ struct Recorder::Native {
     std::shared_ptr<native_raw_identity::Writer> writer;
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
     mac_printed_vocal::DrainWorker printedDrainer;
+    std::shared_ptr<native_printed_vocal_destination::Writer> pairWriter;
 #endif
     Clock::time_point progress{};
     std::uint64_t seen{};
@@ -356,8 +357,16 @@ struct Recorder::Native {
                closed->writer.status==TakeStatus::published && closed->writer.frames) {
                 if(auto identity=writer->takeEvidence()) finished->identity.emplace(std::move(*identity));
             }
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+            if(pairWriter && closed->lease==s.epoch) {
+                if(auto evidence=pairWriter->takeEvidence(*closed)) finished->vocalPair.emplace(std::move(*evidence));
+            }
+#endif
         }
         writer.reset();
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+        pairWriter.reset();
+#endif
         listener=nullptr; sourceListener=nullptr; events=nullptr; count=0;
         cb.reset();
         slot.store(false,std::memory_order_release);
@@ -409,8 +418,9 @@ Recorder::Start Recorder::start(const Selected& selected,const std::filesystem::
     if(!ctx->take.prepared(ctx->epoch,observed)) return fail(Start::failedOrQuarantined);
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
     if (printed) {
-        if (!ctx->take.startPrinted(ctx->epoch,dest,observed,ctx->printedVocal->binding(),std::move(pair)))
+        if (!ctx->take.startPrinted(ctx->epoch,dest,observed,ctx->printedVocal->binding(),pair))
             return fail(Start::badDestination);
+        n.pairWriter=std::move(pair); // keep this exact pair through close/reset of StemTake
         if (!n.printedDrainer.start(ctx->take,ctx->epoch)) return fail(Start::failedOrQuarantined);
     } else
 #endif

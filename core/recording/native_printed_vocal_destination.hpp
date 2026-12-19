@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/recording/native_raw_identity.hpp"
+#include "core/recording/native_vocal_pair_evidence.hpp"
 
 #if defined(__APPLE__) || (defined(__linux__) && defined(SYS_renameat2))
 namespace voxgleam::recording::native_printed_vocal_destination {
@@ -14,6 +15,7 @@ class Writer final : public PrintedTakeSink {
     struct Lane {
         fd::Fd output,read;
         struct stat created{};
+        recovery::Sha256 pcm;
         std::uint64_t frames{};
     };
 public:
@@ -37,6 +39,18 @@ public:
         return p;
     } catch(...) { return {}; }
 
+    // Serialized owner, after this exact Take has positively closed. A
+    // failed/unavailable handoff does not change the already committed WAVs.
+    [[nodiscard]] std::optional<Evidence> takeEvidence(const raw::Finished& done) noexcept try {
+        const auto frames=std::exchange(publishedFrames_,0);
+        if (!frames || frames!=done.writer.frames || !Evidence::receiptMatches(done,rate_) ||
+            !stillDirectory(final_) || !sameNamedLane(0,sealed_[0]) || !sameNamedLane(1,sealed_[1])) return {};
+        Evidence out(parent_.get(),directory_.get(),lanes_[0].read.get(),lanes_[1].read.get(),dirIdentity_,
+                     parentIdentity_,final_,sealed_,rate_,done,{lanes_[0].pcm.digest(),lanes_[1].pcm.digest()});
+        if (!out.stillNamed()) return {};
+        return out;
+    } catch (...) { return {}; }
+
 private:
     static constexpr std::array<const char*,2> names_{"raw.wav","wet.wav"};
     static constexpr unsigned channels(unsigned i) noexcept { return i+1; }
@@ -52,6 +66,7 @@ private:
         const unsigned stride=wet?6:3;
         if (pcm.empty() || pcm.size()%stride || pcm.size()/stride>maxFrames-lane.frames ||
             !write(lane.output.get(),pcm)) { failed_=true; return false; }
+        lane.pcm.update(pcm); // bytes accepted by this exact output, before WAV header and pad
         lane.frames+=pcm.size()/stride;
         return true;
     }
@@ -87,12 +102,16 @@ private:
         if (moved!=0)
             return (errno==EEXIST || errno==ENOTEMPTY)?TakeStatus::destinationExists:TakeStatus::publishFailed;
         ownsStage_=false; // never remove a committed destination on an uncertain recheck
-        return stillDirectory(final_) && sameNamedLane(0,sealed[0]) && sameNamedLane(1,sealed[1])
-            ?TakeStatus::published:TakeStatus::publishFailed;
+        if (!stillDirectory(final_) || !sameNamedLane(0,sealed[0]) || !sameNamedLane(1,sealed[1]))
+            return TakeStatus::publishFailed;
+        sealed_=sealed;
+        publishedFrames_=frames;
+        return TakeStatus::published;
     }
 
     void abandon() noexcept override {
         closed_=true;
+        publishedFrames_=0;
         for (auto& lane:lanes_) { (void)lane.output.close(); (void)lane.read.close(); }
         if (!std::exchange(ownsStage_,false)) return;
         struct stat exact{},named{};
@@ -206,6 +225,8 @@ private:
     std::string final_,staging_;
     unsigned rate_{};
     std::array<Lane,2> lanes_;
+    std::array<struct stat,2> sealed_{};
+    std::uint64_t publishedFrames_{};
     bool closed_{},failed_{},ownsStage_{};
 };
 
