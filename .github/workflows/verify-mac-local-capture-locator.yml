@@ -1,0 +1,49 @@
+name: Verify latest opt-in Mac local acceptance build
+on:
+  push:
+    branches: ['verify/mac-local-audition-capture-20261219']
+    paths: ['.github/workflows/verify-mac-local-capture-locator.yml']
+permissions:
+  contents: read
+jobs:
+  local-recipe:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 'db037d21a9fe3c5021509896b517b7a62b40865d'
+          persist-credentials: false
+      - name: Compile, stage and verify exact local Mac trial (no launch)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 'db037d21a9fe3c5021509896b517b7a62b40865d'
+          test "$(uname -m)" = arm64
+          r="$PWD/ops-review/mac-snapshot-local-build"
+          test "$(git hash-object --no-filters "$r/build-voxgleam-mac-trial.sh")" = c7a03a916731afb6f2cd78b1235469e62113f3dd
+          test "$(git hash-object --no-filters "$r/prepare_local_bundle.py")" = f48bc4e75f9dc45025437aa83065da9fead8d104
+          /usr/bin/shasum -a 256 "$r/build-voxgleam-mac-trial.sh" "$r/prepare_local_bundle.py"
+          /bin/bash -n "$r/build-voxgleam-mac-trial.sh"
+          export HOME="$(/usr/bin/mktemp -d "$RUNNER_TEMP/vg-recipe-home.XXXXXXXX")"
+          if /bin/bash "$r/build-voxgleam-mac-trial.sh" --launch; then exit 1; fi
+          test -z "$(find "$HOME" -mindepth 1 -print -quit)"
+          /bin/bash "$r/build-voxgleam-mac-trial.sh" --build-only
+          trial=("$HOME"/VoxGleam-rack-capture-snapshot-local.*)
+          test "${#trial[@]}" = 1
+          src="${trial[0]}/source"
+          test "$(git -C "$src" rev-parse HEAD)" = '99ea98dbce5a634b169a05fdc6ccc9083d3119b5'
+          app="${trial[0]}/VoxGleam Rack Capture Test.app"
+          /usr/bin/codesign --verify --deep --strict "$app"
+          test "$(/usr/bin/lipo -archs "$app/Contents/MacOS/VoxGleam Rack Capture Test")" = arm64
+          python3 - "${trial[0]}" "$app" <<'PY'
+          import json, pathlib, sys
+          t, a = map(pathlib.Path, sys.argv[1:])
+          assert (a/'Contents/Frameworks/libebur128.1.dylib').is_file()
+          assert b"analysis.focusDifference" in (a/'Contents/MacOS/VoxGleam Rack Capture Test').read_bytes()
+          for n in ('unsigned-audit.json','sealed-audit.json'):
+              x=json.loads((t/n).read_text())
+              assert x['profile']=='local-rack-capture-test' and x['runtime']=='not_started'
+              assert x['microphonePurpose']=='declared' and x['bundleId']=='app.voxgleam.desktop.rack-capture-test'
+          print("PASS pinned arm64 local recipe: locator present, recording trial, snapshot panel, embedded meter, ad-hoc seal; no app launch or device access")
+          PY
