@@ -1,0 +1,82 @@
+name: Native macOS selected Wet export mount proof
+on:
+  push:
+    branches: ['verify/mac-wet-range-export-mount-20261219']
+permissions:
+  contents: read
+jobs:
+  native-proof:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Pin exact product tree and compile the isolated preview
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          case "$(xcrun --sdk macosx --show-sdk-version)" in 27|27.*) ;; *) exit 2;; esac
+          test "$(git rev-parse HEAD^1)" = eb8ae61b0bc3097dc285fc45eef098cf7bdef7e0
+          test "$(git rev-parse 'HEAD^1^{tree}')" = 14e353a463ce5e87bdab80021dcd9e235ce3867c
+          test "$(git diff --name-only HEAD^1 HEAD)" = '.github/workflows/mac-wet-export-mount-proof.yml'
+          git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/juce-pinned"
+          test "$(git -C "$RUNNER_TEMP/juce-pinned" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          build="$RUNNER_TEMP/voxgleam-review-proof"
+          cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 \
+            -DBUILD_TESTING=ON -DVOXGLEAM_JUCE_SOURCE_DIR="$RUNNER_TEMP/juce-pinned" \
+            -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP=ON \
+            -DVOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE=ON \
+            -DVOXGLEAM_ENABLE_MAC_PAIRED_REVIEW=ON -DVOXGLEAM_BUILD_PAIRED_REVIEW_GUI_FIXTURE=ON \
+            -DVOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW=ON -DVOXGLEAM_BUILD_PAIRED_EXPORT_GUI_FIXTURE=ON
+          cmake --build "$build" --parallel 3 --target VoxGleamDesktop VGMacWetExportFixture VGMacPairedReviewFixture vg_mac_printed_vocal_fixture vg_raw_input_take vg_stem_take
+          app="$build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam Wet Export Preview.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")" = app.voxgleam.desktop.wet-export-preview
+          test "$(/usr/bin/lipo -archs "$app/Contents/MacOS/VoxGleam Wet Export Preview")" = arm64
+          printf '%s\n' 'Full Wet-export preview compiled and linked; product not launched.'
+      - name: Run actual mounted workbench with only synthetic device owners
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/voxgleam-review-proof"
+          fixture="$build/apps/desktop/VGMacPairedReviewFixture_artefacts/Release/VoxGleam synthetic paired review fixture.app/Contents/MacOS/VoxGleam synthetic paired review fixture"
+          test -x "$fixture"
+          test "$(/usr/bin/lipo -archs "$fixture")" = arm64
+          /usr/bin/nm -u "$fixture" > "$RUNNER_TEMP/fixture-native-imports.txt"
+          if grep -E 'AudioComponentInstanceNew|AudioOutputUnitStart|AudioUnitRender|OBJC_CLASS_.*AVCaptureDevice' "$RUNNER_TEMP/fixture-native-imports.txt"; then
+            echo 'Fixture links a device-open API; refusing to launch.' >&2
+            exit 1
+          fi
+          umask 077
+          private="$(mktemp -d "$RUNNER_TEMP/vg-fake-review.XXXXXXXX")"
+          "$fixture" "$private"
+          fixture="$build/apps/desktop/VGMacWetExportFixture_artefacts/Release/VoxGleam synthetic Wet export fixture.app/Contents/MacOS/VoxGleam synthetic Wet export fixture"
+          test -x "$fixture"
+          test "$(/usr/bin/lipo -archs "$fixture")" = arm64
+          /usr/bin/nm -u "$fixture" > "$RUNNER_TEMP/wet-export-native-imports.txt"
+          if grep -E 'AudioComponentInstanceNew|AudioOutputUnitStart|AudioUnitRender|OBJC_CLASS_.*AVCaptureDevice|AudioDeviceStart|AudioQueue(Start|New)' "$RUNNER_TEMP/wet-export-native-imports.txt"; then
+            echo 'Wet export fixture links a device-open API; refusing to launch.' >&2
+            exit 1
+          fi
+          private="$(mktemp -d "$RUNNER_TEMP/vg-fake-export.XXXXXXXX")"
+          "$fixture" "$private"
+      - name: Run existing and new microphone-free contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cxx=(xcrun --sdk macosx clang++ -std=c++20 -O2 -arch arm64 -I. -Icore/dsp/include)
+          build="$RUNNER_TEMP/voxgleam-review-proof"
+          "${cxx[@]}" -DVOXGLEAM_BUILD_MAC_RAW_INPUT=1 tests/mac_capture_bridge/bridge.cpp -o "$RUNNER_TEMP/raw-identity"
+          "$RUNNER_TEMP/raw-identity"
+          "${cxx[@]}" -DVOXGLEAM_BUILD_MAC_RAW_INPUT=1 -DVOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE=1 tests/recording/mac_vocal_pair_readback_fixture.cpp -o "$RUNNER_TEMP/pair-readback"
+          "$RUNNER_TEMP/pair-readback"
+          "${cxx[@]}" tests/desktop/completed_vocal_pair_review_fixture.cpp -o "$RUNNER_TEMP/review-controls"
+          "$RUNNER_TEMP/review-controls"
+          "${cxx[@]}" tests/desktop/take_arrangement_save_fixture.cpp -o "$RUNNER_TEMP/arrangement-save"
+          private="$(mktemp -d "$RUNNER_TEMP/vg-arrangement-save.XXXXXXXX")"
+          TMPDIR="$private" "$RUNNER_TEMP/arrangement-save"
+          ctest --test-dir "$build" --output-on-failure -R '^vg_(mac_printed_vocal_fixture|raw_input_take|stem_take)$'
+          printf '%s\n' 'No product launch, microphone, audio device, signing, packaging or artifact upload.'
