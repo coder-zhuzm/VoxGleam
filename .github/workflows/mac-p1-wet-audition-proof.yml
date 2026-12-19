@@ -1,0 +1,134 @@
+name: Apple Silicon P1 Wet timeline proof
+'on':
+  push:
+    branches: ['verify/mac-p1-wet-audition-20261220']
+permissions:
+  contents: read
+jobs:
+  native-proof:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    env:
+      EXPECTED_SOURCE: '70c5ad7c841facac5d09b73f70ecd5117366974f'
+      EXPECTED_TREE: '2fd68f087a1cfcd0e57c398127fa4ad4999492d1'
+      PROOF_FILE: '.github/workflows/mac-p1-wet-audition-proof.yml'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Freeze exact source and verify controls default off
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$GITHUB_REF" = 'refs/heads/verify/mac-p1-wet-audition-20261220'
+          test "$(uname -m)" = arm64
+          case "$(xcrun --sdk macosx --show-sdk-version)" in 27|27.*) ;; *) exit 2;; esac
+          [[ "$EXPECTED_SOURCE" =~ ^[0-9a-f]{40}$ && "$EXPECTED_TREE" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD^1)" = "$EXPECTED_SOURCE"
+          test "$(git rev-parse 'HEAD^1^{tree}')" = "$EXPECTED_TREE"
+          test "$(git diff --name-status HEAD^1 HEAD)" = "$(printf 'A\t%s' "$PROOF_FILE")"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          printf 'source %s tree %s\n' "$EXPECTED_SOURCE" "$EXPECTED_TREE"
+          probe="$(mktemp -d "$RUNNER_TEMP/vg-wet-default.XXXXXXXX")"
+          printf '%s\n' '#include "apps/desktop/timeline_audition_controls.hpp"' 'int main() {}' > "$probe/off.cpp"
+          xcrun --sdk macosx clang++ -std=c++20 -arch arm64 -I. -Werror -fsyntax-only "$probe/off.cpp"
+          xcrun --sdk macosx clang++ -std=c++20 -arch arm64 -I. -Werror -fsyntax-only \
+            -DVOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_CONTROLS=0 "$probe/off.cpp"
+          printf '%s\n' '#include "apps/desktop/timeline_audition_controls.hpp"' \
+            'using Unexpected = voxgleam::desktop::timeline_audition::Controls;' > "$probe/demand.cpp"
+          if xcrun --sdk macosx clang++ -std=c++20 -arch arm64 -I. -fsyntax-only \
+            "$probe/demand.cpp" > "$probe/default.diagnostic" 2>&1; then
+            echo 'Audition controls exposed without explicit opt-in.' >&2
+            exit 1
+          fi
+          grep -E 'timeline_audition|Controls' "$probe/default.diagnostic"
+          for normal in CMakeLists.txt apps/desktop/CMakeLists.txt apps/desktop/main.cpp; do
+            if grep -n 'VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_CONTROLS' "$normal"; then
+              echo 'The isolated control flag leaked into a product entry point.' >&2
+              exit 1
+            fi
+          done
+
+      - name: Verify native APFS range, exact host, worker, and UI intent
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d "$RUNNER_TEMP/vg-p1-wet-cli.XXXXXXXX")"
+          root="$(cd "$root" && pwd -P)"
+          mkdir -m 700 "$root/scratch" "$root/apfs" "$root/worker" "$root/host"
+          export TMPDIR="$root/scratch"
+          cxx() { xcrun --sdk macosx clang++ -std=c++20 -arch arm64 -mmacosx-version-min=27.0 \
+            -O2 -Wall -Wextra -Wpedantic -Werror -pthread -I. -Icore/dsp/include "$@"; }
+          check_binary() {
+            test "$(/usr/bin/lipo -archs "$1")" = arm64
+            /usr/bin/nm -u "$1" > "$1.imports"
+            if grep -E 'AudioComponent(FindNext|InstanceNew)|AudioOutputUnit(Start|Stop)|AudioUnit(Initialize|Render)|AudioDevice(Start|Stop)|AudioQueue(Start|New)|OBJC_CLASS_.*(AVCaptureDevice|AVCaptureSession|AVAudioEngine|AVAudioRecorder|AVAudioPlayer)' "$1.imports"; then
+              echo 'Device imports in synthetic fixture; refusing to run.' >&2
+              exit 1
+            fi
+          }
+          cxx tests/recording/native_paired_take_reader_darwin_fixture.cpp -o "$root/reader"
+          check_binary "$root/reader"
+          "$root/reader" publish "$root/apfs"
+          "$root/reader" reopen "$root/apfs"
+          cxx tests/desktop/timeline_wet_window_fixture.cpp -o "$root/renderer"
+          check_binary "$root/renderer"
+          "$root/renderer" "$root/worker"
+          cxx tests/desktop/timeline_native_wet_host_fixture.cpp -o "$root/host-proof"
+          check_binary "$root/host-proof"
+          "$root/host-proof" "$root/host"
+          cxx tests/desktop/timeline_audition_intent_fixture.cpp -o "$root/intents"
+          check_binary "$root/intents"
+          "$root/intents"
+
+      - name: Run only the isolated mounted JUCE controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d "$RUNNER_TEMP/vg-p1-wet-mount.XXXXXXXX")"
+          root="$(cd "$root" && pwd -P)"
+          mkdir -m 700 "$root/scratch" "$root/project"
+          export TMPDIR="$root/scratch"
+          git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$root/juce"
+          test "$(git -C "$root/juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          export VG_JUCE="$root/juce" VG_REPO="$GITHUB_WORKSPACE"
+          cat > "$root/project/CMakeLists.txt" <<'CMAKE'
+          cmake_minimum_required(VERSION 3.24)
+          project(VGIsolatedP1WetMount LANGUAGES C CXX OBJC OBJCXX)
+          if(NOT APPLE OR NOT CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+            message(FATAL_ERROR "Only native Apple Silicon is proof")
+          endif()
+          add_subdirectory("$ENV{VG_JUCE}" juce-build EXCLUDE_FROM_ALL)
+          juce_add_gui_app(VGP1WetMount PRODUCT_NAME "VoxGleam Synthetic P1 Wet Mount"
+                           BUNDLE_ID app.voxgleam.synthetic.p1wetmount
+                           MICROPHONE_PERMISSION_ENABLED FALSE)
+          target_sources(VGP1WetMount PRIVATE "$ENV{VG_REPO}/tests/desktop/timeline_audition_controls_mount_fixture.cpp")
+          target_include_directories(VGP1WetMount PRIVATE "$ENV{VG_REPO}" "$ENV{VG_REPO}/core/dsp/include")
+          target_compile_features(VGP1WetMount PRIVATE cxx_std_20)
+          target_compile_definitions(VGP1WetMount PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+            VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_CONTROLS=1)
+          target_link_libraries(VGP1WetMount PRIVATE juce::juce_gui_basics)
+          CMAKE
+          cmake -S "$root/project" -B "$root/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DCMAKE_OSX_ARCHITECTURES=arm64
+          cmake --build "$root/build" --parallel 3 --target VGP1WetMount
+          app="$root/build/VGP1WetMount_artefacts/Release/VoxGleam Synthetic P1 Wet Mount.app/Contents"
+          bin="$app/MacOS/VoxGleam Synthetic P1 Wet Mount"
+          test -x "$bin"
+          test "$(/usr/bin/lipo -archs "$bin")" = arm64
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = app.voxgleam.synthetic.p1wetmount
+          if /usr/libexec/PlistBuddy -c 'Print NSMicrophoneUsageDescription' "$app/Info.plist" 2>/dev/null; then
+            echo 'Unexpected microphone purpose; refusing to launch.' >&2
+            exit 1
+          fi
+          /usr/bin/nm -u "$bin" > "$root/gui.imports"
+          if grep -E 'AudioComponent(FindNext|InstanceNew)|AudioOutputUnit(Start|Stop)|AudioUnit(Initialize|Render)|AudioDevice(Start|Stop)|AudioQueue(Start|New)|AudioServicesPlaySystemSound|OBJC_CLASS_.*(AVCaptureDevice|AVCaptureSession|AVAudioEngine|AVAudioRecorder|AVAudioPlayer)' "$root/gui.imports"; then
+            echo 'Device API import in the isolated GUI; refusing to launch.' >&2
+            exit 1
+          fi
+          "$bin"
+          printf '%s\n' 'Synthetic fixture only; no product launch, device use, package, release or upload.'
