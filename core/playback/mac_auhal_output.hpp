@@ -10,23 +10,24 @@ namespace voxgleam::playback::mac_output {
 
 // Output only, for offline clips. Only the AU's properties are configured.
 // No default-output unit, mic, device rate/buffer change or hardware takeover.
-class Unit final {
-    using Token=Lease::Token;
+template<class Route>
+class BasicUnit final {
+    using Token=typename Route::Token;
     static constexpr auto global=kAudioUnitScope_Global;
     static constexpr auto input=kAudioUnitScope_Input;
     static constexpr auto output=kAudioUnitScope_Output;
     static constexpr auto outScope=kAudioDevicePropertyScopeOutput;
     struct Watch { AudioObjectID device; AudioObjectPropertyAddress address; };
 public:
-    Unit()=default;
-    Unit(const Unit&)=delete;
-    Unit& operator=(const Unit&)=delete;
-    ~Unit() { (void)close(); }
+    BasicUnit()=default;
+    BasicUnit(const BasicUnit&)=delete;
+    BasicUnit& operator=(const BasicUnit&)=delete;
+    ~BasicUnit() { (void)close(); }
 
     // Called after the user presses play and the lease has rechecked the
     // snapshot. Failure at any stage must go through close(), never fallback.
     bool start(const Endpoint& device,unsigned rate,Token key) noexcept {
-        if (!key || unit_ || token_ || !Lease::supported(device)) return false;
+        if (!key || unit_ || token_ || !Route::supported(device)) return false;
         token_=key;
         const auto id=device.object;
         const auto hog=rack::mac_endpoints::hal::property(kAudioDevicePropertyHogMode);
@@ -67,7 +68,7 @@ public:
                                          &unitChanged,cookie())!=noErr) return false;
         if (!verified(device,format)) return false;
         attempted_=true;
-        // AlignedPlayer is still paused; the user command can unmute only
+        // Its player is still paused; the user command can unmute only
         // after a second identity, direction and format check.
         if (AudioOutputUnitStart(unit_)!=noErr || !verified(device,format)) return false;
         return running();
@@ -77,7 +78,7 @@ public:
         return unit_ && get(kAudioOutputUnitProperty_IsRunning,global,0,active) && active==1;
     }
     bool close() noexcept {
-        Lease::revoke(token_);
+        Route::revoke(token_);
         if (attempted_) {
             if (AudioOutputUnitStop(unit_)!=noErr) return false;
             attempted_=false;
@@ -100,7 +101,7 @@ public:
                            UInt32 bus,UInt32 frames,AudioBufferList* data) noexcept {
         const auto key=reinterpret_cast<Token>(context);
         const auto invalid=[&]() -> OSStatus {
-            Lease::revoke(key);
+            Route::revoke(key);
             if (flags) *flags|=kAudioUnitRenderAction_OutputIsSilence;
             return kAudio_ParamError;
         };
@@ -114,7 +115,7 @@ public:
                 reinterpret_cast<Token>(buffer.mData)%alignof(float)) return invalid();
             out[i]=static_cast<float*>(buffer.mData);
         }
-        if (!Lease::render(key,out.data(),data->mNumberBuffers,frames) && flags)
+        if (!Route::render(key,out.data(),data->mNumberBuffers,frames) && flags)
             *flags|=kAudioUnitRenderAction_OutputIsSilence;
         return noErr;
     }
@@ -141,11 +142,11 @@ private:
     }
     void* cookie() const noexcept { return reinterpret_cast<void*>(token_); }
     static OSStatus changed(AudioObjectID,UInt32,const AudioObjectPropertyAddress*,void* tag) noexcept {
-        Lease::revoke(reinterpret_cast<Token>(tag));
+        Route::revoke(reinterpret_cast<Token>(tag));
         return noErr;
     }
     static void unitChanged(void* tag,AudioUnit,AudioUnitPropertyID,AudioUnitScope,AudioUnitElement) noexcept {
-        Lease::revoke(reinterpret_cast<Token>(tag));
+        Route::revoke(reinterpret_cast<Token>(tag));
     }
     bool watch(AudioObjectID id,AudioObjectPropertyAddress p) noexcept {
         if (count_==watches_.size() || AudioObjectAddPropertyListener(id,&p,&changed,cookie())!=noErr)
@@ -159,6 +160,9 @@ private:
     std::size_t count_{};
     bool attempted_{},initialised_{};
 };
+
+// Default Analysis retains its existing mono processor and callback contract.
+using Unit=BasicUnit<Lease>;
 
 }
 #endif
