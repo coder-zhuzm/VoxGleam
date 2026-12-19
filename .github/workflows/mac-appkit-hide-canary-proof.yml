@@ -1,0 +1,38 @@
+name: AppKit synthetic hide notification test
+'on':
+  push:
+    branches: ['verify/mac-appkit-hide-canary-20261220']
+permissions:
+  contents: read
+jobs:
+  visibility:
+    runs-on: xcode-27
+    timeout-minutes: 8
+    env:
+      EXACT_SOURCE: 'd5aaf20805489d8d8bc6ceba3db23ce90f062679'
+      EXACT_TREE: '2a9c81367e0b35b7131c1a9657d5cf0bc0af67b6'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Compile and execute isolated AppKit window notification canary
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD^1)" = "$EXACT_SOURCE"
+          test "$(git rev-parse 'HEAD^1^{tree}')" = "$EXACT_TREE"
+          test "$(git diff --name-status HEAD^1 HEAD)" = "$(printf 'A\t%s' '.github/workflows/mac-appkit-hide-canary-proof.yml')"
+          printf 'source %s tree %s\n' "$EXACT_SOURCE" "$EXACT_TREE"
+          root="$(mktemp -d "$RUNNER_TEMP/vg-hide-canary.XXXXXXXX")"
+          xcrun --sdk macosx clang++ -std=c++20 -arch arm64 -mmacosx-version-min=27.0 -fobjc-arc -fblocks -Wall -Wextra -Werror -I. \
+            tests/desktop/timeline_appkit_visibility_canary.mm apps/timeline-audition-preview/mac_visibility.mm -framework AppKit -o "$root/canary"
+          test "$(/usr/bin/lipo -archs "$root/canary")" = arm64
+          /usr/bin/otool -L "$root/canary" > "$root/libs"
+          if grep -E '/(CoreAudio|AudioToolbox|AudioUnit|AVFoundation|CoreMedia)\.framework/' "$root/libs"; then exit 1; fi
+          /usr/bin/nm -u "$root/canary" > "$root/imports"
+          if grep -E 'AudioObject|AudioComponent|AudioOutputUnit|AudioDevice|AudioQueue|AVCapture|AVAudio' "$root/imports"; then exit 1; fi
+          "$root/canary" | tee "$root/result"
+          grep -E '^PASS 8 AppKit visibility canary checks$' "$root/result"
