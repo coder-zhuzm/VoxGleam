@@ -1,0 +1,46 @@
+name: Apple Silicon output-only seam ABI proof
+'on':
+  push:
+    branches: ['verify/mac-output-boundary-sdk-20261220']
+permissions:
+  contents: read
+jobs:
+  output-seam:
+    runs-on: xcode-27
+    timeout-minutes: 12
+    env:
+      EXACT_SOURCE: 'e9a78f1d46c8e95919bf772f64695cd1d909ab34'
+      EXACT_TREE: '12ad1af25410f1ce09d4274d2eae98ae50b8edcf'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check provenance, compile SDK syntax only, run fake HAL and route
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(uname -m)" = arm64
+          case "$(xcrun --sdk macosx --show-sdk-version)" in 27|27.*) ;; *) exit 2;; esac
+          test "$(git rev-parse HEAD^1)" = "$EXACT_SOURCE"
+          test "$(git rev-parse 'HEAD^1^{tree}')" = "$EXACT_TREE"
+          test "$(git diff --name-status HEAD^1 HEAD)" = "$(printf 'A\t%s' '.github/workflows/mac-output-boundary-sdk-proof.yml')"
+          printf 'source %s tree %s\n' "$EXACT_SOURCE" "$EXACT_TREE"
+          if git grep -n -E 'timeline_mac_(coreaudio_sdk|output_boundary)\.hpp|VOXGLEAM_ENABLE_MAC_TIMELINE_NATIVE_OUTPUT_SEAM' -- CMakeLists.txt apps/desktop/CMakeLists.txt apps/desktop/main.cpp; then exit 1; fi
+          root="$(mktemp -d "$RUNNER_TEMP/vg-mac-output-sdk.XXXXXXXX")"
+          probe=(xcrun --sdk macosx clang++ -std=c++20 -arch arm64 -mmacosx-version-min=27.0 -Wall -Wextra -Werror -I. -Icore/dsp/include)
+          printf '%s\n' '#include "apps/desktop/timeline_mac_coreaudio_sdk.hpp"' 'int main() {}' > "$root/off.cpp"
+          "${probe[@]}" -fsyntax-only "$root/off.cpp"
+          "${probe[@]}" -fsyntax-only -DVOXGLEAM_ENABLE_MAC_TIMELINE_NATIVE_OUTPUT_SEAM=0 "$root/off.cpp"
+          "${probe[@]}" -fsyntax-only -DVOXGLEAM_ENABLE_MAC_TIMELINE_NATIVE_OUTPUT_SEAM=1 tests/desktop/timeline_mac_native_output_sdk_compile.cpp
+          echo 'PASS native Core Audio SDK compile-only; no native executable linked or run'
+          for src in tests/desktop/timeline_mac_output_boundary_fixture.cpp tests/desktop/timeline_stereo_audition_route_fixture.cpp; do
+            exe="$root/$(basename "$src" .cpp)"
+            "${probe[@]}" -O2 -pthread "$src" -o "$exe"
+            test "$(/usr/bin/lipo -archs "$exe")" = arm64
+            /usr/bin/nm -u "$exe" > "$exe.imports"
+            if grep -E 'AudioObject(GetProperty|AddPropertyListener)|AudioComponent(FindNext|InstanceNew)|AudioOutputUnit(Start|Stop)|AudioUnit(Initialize|Render)|AudioDevice(Start|Stop|CreateIOProcID)|AudioQueue(Start|New)|AudioServicesPlaySystemSound|OBJC_CLASS_.*(AVCaptureDevice|AVCaptureSession|AVAudioEngine|AVAudioRecorder|AVAudioPlayer)' "$exe.imports"; then exit 1; fi
+            "$exe"
+          done
+          echo 'Fake SDK and synthetic output only; no application or device opened.'
