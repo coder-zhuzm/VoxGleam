@@ -1,0 +1,55 @@
+name: VoxGleam Windows private product destination read review
+on:
+  push:
+    branches: [verify/windows-product-destination-readonly-20261219]
+permissions: {}
+jobs:
+  product-preview-and-fixture:
+    runs-on: windows-2022
+    timeout-minutes: 23
+    steps:
+      - name: Fetch exact trial and project-pinned JUCE
+        shell: pwsh
+        run: |
+          function Fetch-Fixed ($source, $id, $dest) {
+            git init $dest
+            if ($LASTEXITCODE -ne 0) { throw 'init failed' }
+            git -C $dest fetch --depth=1 --no-tags $source $id
+            if ($LASTEXITCODE -ne 0) { throw 'fetch failed' }
+            git -C $dest checkout --detach FETCH_HEAD
+            if ($LASTEXITCODE -ne 0) { throw 'checkout failed' }
+            $actual = git -C $dest rev-parse HEAD
+            if ($LASTEXITCODE -ne 0 -or $actual -ne $id) { throw 'wrong checkout' }
+            Write-Host "Exact ${dest}: $actual"
+          }
+          Fetch-Fixed 'https://github.com/coder-zhuzm/VoxGleam.git' '251361a528a8c3ea7d41848966456204eec5b1f3' 'source'
+          Fetch-Fixed 'https://github.com/juce-framework/JUCE.git' 'd6181bde38d858c283c3b7bf699ce6340c050b5d' 'juce'
+      - name: Configure private product and fake chooser
+        shell: pwsh
+        run: |
+          $opts = @(
+            '-DBUILD_TESTING=ON',
+            '-DVOXGLEAM_BUILD_DESKTOP=ON',
+            '-DVOXGLEAM_ENABLE_DESKTOP_SMOKE=OFF',
+            '-DVOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER=ON',
+            '-DVOXGLEAM_ENABLE_WINDOWS_CAPTURE_INTERFACE_PREVIEW=ON',
+            '-DVOXGLEAM_ENABLE_WINDOWS_MIC_CONSENT_HOST=ON',
+            '-DVOXGLEAM_ENABLE_WINDOWS_EXACT_CONSENT_ROW=ON',
+            '-DVOXGLEAM_ENABLE_WINDOWS_DESTINATION_READ_REVIEW=ON',
+            '-DVOXGLEAM_BUILD_WINDOWS_CONSENT_HOST_FIXTURE=ON',
+            "-DVOXGLEAM_JUCE_SOURCE_DIR=$((Resolve-Path juce).Path)"
+          )
+          cmake -S source -B proof -G 'Visual Studio 17 2022' -A x64 @opts
+          if ($LASTEXITCODE -ne 0) { throw 'configure failed' }
+      - name: Execute product UI with fake chooser and permission only
+        shell: pwsh
+        run: |
+          cmake --build proof --config Release --parallel 2 --target VGConsentHostFixture
+          if ($LASTEXITCODE -ne 0) { throw 'fixture build failed' }
+          ctest --test-dir proof -C Release -V --no-tests=error -R '^vg_windows_destination_read_review$'
+          if ($LASTEXITCODE -ne 0) { throw 'fixture failed' }
+      - name: Build and link the private product, do not open it
+        shell: pwsh
+        run: |
+          cmake --build proof --config Release --parallel 2 --target VoxGleamDesktop
+          if ($LASTEXITCODE -ne 0) { throw 'product build failed' }
