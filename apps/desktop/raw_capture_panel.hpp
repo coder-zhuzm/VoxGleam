@@ -269,7 +269,7 @@ private:
             case S::recording: return t(vocalPair_?"录音中 · 干声与湿声":"录音中 · 原始干声");
             case S::stopping: return t("正在停止 · 等待保存");
             case S::aborting: return t("正在取消 · 不保存");
-            case S::failed: return t("未保存录音");
+            case S::failed: return t(vocalPair_?"未能保存双轨 · 未生成成品":"未保存录音");
             case S::saved: return haveResult?t(vocalPair_?"已保存 · raw.wav + wet.wav":"已保存 · raw.wav"):t("保存未确认");
             case S::idle: break;
         }

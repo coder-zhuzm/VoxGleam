@@ -762,7 +762,8 @@ public:
         addChildComponent(rackPanel);
 #if VG_MAC_RACK_CAPTURE_APP
         rackTab.setButtonText(tr("机架与录音"));
-        rackTab.setTitle(tr("停止态机架和原始干声录音 · 测试版"));
+        rackTab.setTitle(tr(VG_MAC_PRINTED_VOCAL_APP?"停止态机架和干湿双轨录音 · 试装版":
+            "停止态机架和原始干声录音 · 测试版"));
         rackPanel.onBlocked=[this](const String& why) { if (!rackVisible) statusText(why); };
 #elif VG_MAC_RAW_CAPTURE_APP
         rackTab.setButtonText(tr("录音"));
@@ -965,7 +966,8 @@ public:
             g.setColour(muted);
             g.setFont(13.f);
 #if VG_MAC_RACK_CAPTURE_APP
-            g.drawText(tr("VoxGleam  /  机架与原始干声 · 测试"),12,0,320,52,Justification::centredLeft);
+            g.drawText(tr(VG_MAC_PRINTED_VOCAL_APP?"VoxGleam  /  机架与干湿双轨 · 试装":
+                "VoxGleam  /  机架与原始干声 · 测试"),12,0,320,52,Justification::centredLeft);
 #elif VG_MAC_RAW_CAPTURE_APP
             g.drawText(tr("VoxGleam  /  原始干声录音 · 测试"),12,0,290,52,Justification::centredLeft);
 #else
