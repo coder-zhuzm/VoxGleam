@@ -9,6 +9,12 @@
 #if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
 #include "apps/desktop/mac_vocal_pair_review_workspace.hpp"
 #endif
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+#include "apps/desktop/mac_capture_project_row.hpp"
+#if defined(__APPLE__)
+#include "apps/desktop/mac_timeline_project_bootstrap.hpp"
+#endif
+#endif
 #include "apps/desktop/raw_capture_host.hpp"
 #include "core/recording/mac_capture_bridge.hpp"
 #include "core/rack/endpoint_inventory.hpp"
@@ -30,6 +36,9 @@ using Host=raw_capture_host::Host<Bridge>;
 namespace fs=std::filesystem;
 namespace gui=juce;
 using Completion=std::function<void()>;
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+namespace projectLink=voxgleam::desktop::mac_capture_project_selection;
+#endif
 inline gui::String t(const char* text) {return gui::String::fromUTF8(text);}
 
 inline gui::String inputReason(InputStatus status) {
@@ -98,6 +107,11 @@ public:
         return token;
     }
     [[nodiscard]] bool idleOnCapturePage() const noexcept {return state_->recordingPage && !state_->revoked && !state_->held;}
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+    [[nodiscard]] bool hasLiveCaptureGrant() const noexcept {
+        return state_->recordingPage && !state_->revoked && state_->held;
+    }
+#endif
 #if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
     [[nodiscard]] std::shared_ptr<const mac_vocal_pair_review::native::ExclusiveLease> acquireReview(
             const mac_vocal_pair_review::readback::Ticket& take,mac_vocal_pair_review::native::Selection selected) {
@@ -154,7 +168,17 @@ public:
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
     Workspace(bool offerSavedPathCopy,voxgleam::recording::mac_capture::PrintedVocalProvider printed)
         : Workspace(voxgleam::recording::mac_capture::makeNativeBackend(
-                        [this](const fs::path& folder){return reviewedGrant(folder);},std::move(printed)),
+                        [this](const fs::path& folder){return reviewedGrant(folder);},std::move(printed)
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+                        ,[this](auto intent,const fs::path&,const auto& exact)
+                            -> std::optional<projectLink::link::Context> {
+                            if(retiring_ || !exact.explicitlyChosen || !authority_.hasLiveCaptureGrant() ||
+                               !linkedProject_.authorized())return {};
+                            const auto uuid=projectLink::selectedVolume(exact.directory);
+                            return uuid?linkedProject_.record(intent,*uuid):std::nullopt;
+                        }
+#endif
+                        ),
                     &checkLocalFolder,true,offerSavedPathCopy,true
 #if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
                     ,std::make_unique<mac_vocal_pair_review::Output<mac_vocal_pair_review::native::NativeOutputOwner>>()
@@ -171,7 +195,8 @@ public:
               )
         : inspectFolder_(std::move(check)),nativeDialogs_(nativeDialogs),vocalPair_(vocalPair),
 #if (defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) || \
-    (defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW)
+    (defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) || \
+    (defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION)
           bridge_(std::make_shared<Bridge>(std::move(backend))),
           host_(Host::create(bridge_,{
 #else
@@ -181,13 +206,28 @@ public:
               [this](auto complete){showFolder(std::move(complete));},
               {}, // Manual System Settings guidance only; never launch an external app.
               [this]{return acquire();}
-#if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+              ,[this]{return !vocalPair_ || linkedProject_.authorized();}
+#elif defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
               ,[this]{return !review_ || (!review_->hasOutput() && !review_->exportEngaged());}
 #endif
           })),
           panel_(host_,offerSavedPathCopy,vocalPair_) {
         addAndMakeVisible(panel_);
         addAndMakeVisible(notice_);
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        if(vocalPair_) {
+            linkedProject_.setComponentID("raw.project.association");
+            linkedProject_.mayChange=[this] {return linkMayChange();};
+            linkedProject_.onGateChanged=[this] {panel_.retireRecordGesture();panel_.refresh();};
+#if defined(__APPLE__)
+            linkedProject_.openExisting=[](std::stop_token stop) {
+                return voxgleam::desktop::mac_timeline_project_bootstrap::run(projectLink::boot::Action::openExisting,stop);
+            };
+#endif
+            addAndMakeVisible(linkedProject_);
+        }
+#endif
         notice_.setComponentID("raw.workspace-note");
         notice_.setFont(gui::Font(gui::FontOptions(13.f)));
         notice_.setColour(gui::Label::textColourId,gui::Colour::fromRGB(175,196,188));
@@ -216,6 +256,9 @@ public:
 #endif
     }
     ~Workspace() override {
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        linkedProject_.leave();
+#endif
 #if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
         leaveSnapshotPane();
 #endif
@@ -245,6 +288,11 @@ public:
         if (!outputClosed || !analysisReleased || !analysisReleased() || !authority_.begin()) return false;
         host_->mount();
         if (host_->mayRelease()) {authority_.retire(); return false;}
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        if(vocalPair_ && !linkedProject_.enter()) {
+            host_->unmount();authority_.retire();return false;
+        }
+#endif
         setNote(t(vocalPair_?"原始干声 + 机架湿声 · 不包含伴奏、监听或停止后的尾音。":
             "仅录制原始干声。若系统拒绝，请在「隐私与安全性 → 麦克风」手动设置。"));
         startTimerHz(20);
@@ -261,6 +309,9 @@ public:
     void requestQuit(Completion action) { beginDeparture(true,std::move(action)); }
     void resized() override {
         auto area=getLocalBounds().reduced(10,7);
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        if(vocalPair_)linkedProject_.setBounds(area.removeFromTop(35));
+#endif
 #if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
         if(review_ && review_->isVisible()) {
             review_->setBounds(area.removeFromBottom(88));
@@ -355,7 +406,18 @@ private:
         return authority_.acquire(); // held until result consumed on UI
     }
 #endif
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+    [[nodiscard]] bool linkMayChange() const noexcept try {
+        if(retiring_ || !authority_.idleOnCapturePage() || !isShowing() || chooser_ || inputs_ ||
+           !analysisReleased || !analysisReleased() || !bridge_->mayLeave())return false;
+        const auto stage=bridge_->view().stage;
+        return stage==Stage::idle || stage==Stage::saved || stage==Stage::failed;
+    } catch(...) {return false;}
+#endif
     [[nodiscard]] Bridge::Lease acquire() {
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        if(vocalPair_ && !linkedProject_.authorized())return {};
+#endif
         if (retiring_ || !isShowing() || !analysisReleased || !analysisReleased() ||
             !selectedFolder_ || !inspectFolder_ ||
             host_->snapshot().state.folder!=selectedFolder_->path) return {};
@@ -399,6 +461,9 @@ private:
             return;
         }
         retiring_=true;quitPending_=quitting;done_=std::move(action);
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        linkedProject_.leave();
+#endif
         authority_.retire();
 #if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
         if(review_) review_->depart(); // canceled read, one explicit Back-driven stop, retain unknown closure
@@ -415,6 +480,13 @@ private:
     }
     void timerCallback() override {
         host_->tick();
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        if(vocalPair_) {
+            const auto view=bridge_->view();
+            linkedProject_.recordReceipt(bridge_->savedLinkedWrite(view.version),view.stage==Stage::saved,
+                                         bridge_->mayLeave() && authority_.idleOnCapturePage());
+        }
+#endif
 #if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
         if(review_) {
             const auto show=review_->shouldShow();
@@ -601,7 +673,8 @@ private:
     bool nativeDialogs_{},vocalPair_{};
     std::optional<VerifiedFolder> selectedFolder_;
 #if (defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) || \
-    (defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW)
+    (defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) || \
+    (defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION)
     std::shared_ptr<Bridge> bridge_;
 #endif
     std::shared_ptr<Host> host_;
@@ -622,6 +695,9 @@ private:
     gui::Label notice_;
     std::unique_ptr<gui::FileChooser> chooser_;
     SafePointer<gui::AlertWindow> inputs_;
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+    projectLink::Row linkedProject_;
+#endif
     Completion done_;
     std::uint64_t chooserEpoch_{};
     bool retiring_{},quitPending_{};

@@ -168,6 +168,9 @@ public:
         bind(cancel_,active,v,Action::cancel,t("取消录音"));
     }
 
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+    void retireRecordGesture() noexcept {transport_.clearGesture();}
+#endif
     void visibilityChanged() override {
         if(!isShowing()) for(auto* b:buttons()) b->clearGesture();
         refresh();

@@ -1,3 +1,10 @@
+option(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION "Build the separate Mac linked pair recorder preview" OFF)
+if(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION AND
+   (NOT VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP OR NOT VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE OR
+    VOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT OR VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW OR
+    VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT))
+  message(FATAL_ERROR "Linked Pair Recorder Preview requires the native Mac printed-pair profile, separate from output, review and the file-only Timeline Preview.")
+endif()
 option(VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT "Build the separate macOS file-only linked-edit workspace preview" OFF)
 if(VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT AND
    (NOT APPLE OR NOT CMAKE_HOST_APPLE OR NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR
@@ -57,7 +64,12 @@ if(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP OR VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP)
   if(NOT CMAKE_OBJCXX_COMPILER_LOADED)
     enable_language(OBJCXX)
   endif()
-  if(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW)
+  if(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION)
+    set(_vg_rack_desktop_identity PRODUCT_NAME "VoxGleam Linked Pair Recorder Preview"
+      BUNDLE_ID "app.voxgleam.desktop.linked-pair-recorder-preview"
+      MICROPHONE_PERMISSION_ENABLED TRUE
+      MICROPHONE_PERMISSION_TEXT "Records only after you select an input, confirm an existing linked-edit workspace, and press Record. Registers only complete paired takes; no monitoring or streaming.")
+  elseif(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW)
     set(_vg_rack_desktop_identity PRODUCT_NAME "VoxGleam Whole Wet Export Preview"
       BUNDLE_ID "app.voxgleam.desktop.whole-wet-export-preview"
       MICROPHONE_PERMISSION_ENABLED TRUE
@@ -102,6 +114,9 @@ endif()
 juce_add_gui_app(VoxGleamDesktop COMPANY_NAME "VoxGleam" ${_vg_rack_desktop_identity})
 unset(_vg_rack_desktop_identity)
 target_sources(VoxGleamDesktop PRIVATE main.cpp)
+if(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION)
+  target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION=1)
+endif()
 if(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW)
   target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW=1
     VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE=1)
@@ -627,4 +642,19 @@ if(VOXGLEAM_BUILD_TIMELINE_ENTRY_MOUNT_FIXTURE)
   target_compile_features(VGTimelineEntryFixture PRIVATE cxx_std_20)
   target_compile_definitions(VGTimelineEntryFixture PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
   target_link_libraries(VGTimelineEntryFixture PRIVATE juce::juce_gui_basics)
+endif()
+
+option(VOXGLEAM_BUILD_MAC_CAPTURE_PROJECT_MOUNT_FIXTURE "Build synthetic linked recorder project confirmation fixture" OFF)
+if(VOXGLEAM_BUILD_MAC_CAPTURE_PROJECT_MOUNT_FIXTURE)
+  if(NOT BUILD_TESTING OR NOT (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    message(FATAL_ERROR "Linked recorder project confirmation uses a graphical macOS or Linux test environment.")
+  endif()
+  juce_add_gui_app(VGMacCaptureProjectFixture PRODUCT_NAME "VoxGleam synthetic recorder workspace confirmation")
+  target_sources(VGMacCaptureProjectFixture PRIVATE "${PROJECT_SOURCE_DIR}/tests/desktop/mac_capture_project_mount_fixture.cpp")
+  target_include_directories(VGMacCaptureProjectFixture PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+  target_compile_features(VGMacCaptureProjectFixture PRIVATE cxx_std_20)
+  target_compile_definitions(VGMacCaptureProjectFixture PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+    VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION=1 VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE=1
+    VOXGLEAM_BUILD_MAC_CAPTURE_PROJECT_FIXTURE=1)
+  target_link_libraries(VGMacCaptureProjectFixture PRIVATE juce::juce_gui_basics)
 endif()

@@ -2717,6 +2717,8 @@ class MainWindow final : public DocumentWindow {
 public:
 #if defined(VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD) && VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD
     MainWindow() : DocumentWindow(voxgleam::desktop::singleton::desktopTitle, bg, DocumentWindow::allButtons) {
+#elif VG_MAC_PRINTED_VOCAL_APP && defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+    MainWindow() : DocumentWindow("VoxGleam Linked Pair Recorder Preview", bg, DocumentWindow::allButtons) {
 #elif VG_MAC_PRINTED_VOCAL_APP
     MainWindow() : DocumentWindow("VoxGleam Vocal Pair Test", bg, DocumentWindow::allButtons) {
 #elif VG_MAC_RACK_CAPTURE_APP
@@ -2742,7 +2744,9 @@ public:
 class App final : public JUCEApplication {
 public:
     const String getApplicationName() override {
-#if VG_MAC_PRINTED_VOCAL_APP
+#if VG_MAC_PRINTED_VOCAL_APP && defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        return "VoxGleam Linked Pair Recorder Preview";
+#elif VG_MAC_PRINTED_VOCAL_APP
         return "VoxGleam Vocal Pair Test";
 #elif VG_MAC_RACK_CAPTURE_APP
         return "VoxGleam Rack Capture Test";
