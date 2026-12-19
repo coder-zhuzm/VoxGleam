@@ -232,25 +232,30 @@ private:
             case 23: if(!setRange()) return;pickBacking();break;
             case 24: if(!backing_) return;answer(backing_,bed_);break;
             case 25: if(!heading("48000 Hz")) return;
-                click(id<Button>(*editor(),"backing.remove"));
-                check(heading("不使用伴奏") && confirm().isEnabled(),"explicit remove restores Wet-only, no silent fallback");
+                // The ordinary JUCE accessibility action calls triggerClick(),
+                // which posts onClick. Observe the completed state on the next
+                // owned message-loop iteration, not after synthetic action return.
+                click(id<Button>(*editor(),"backing.remove"));break;
+            case 26: if(!heading("不使用伴奏") || !confirm().isEnabled()) return;
+                check(!save_ && !fs::exists(exports_/"wet.wav"),
+                      "explicit remove restores Wet-only without implicitly saving");
                 confirm().triggerClick();break;
-            case 26: if(!save_) return;answer(save_,exports_/"wet.wav");break;
-            case 27: if(!note("已另存")) return;verify("wet.wav",wet);press("raw.review.export");break;
-            case 28: if(!setRange()) return;pickBacking();break;
-            case 29: if(!backing_) return;answer(backing_,bed_);break;
-            case 30: if(!heading("48000 Hz")) return;confirm().triggerClick();break;
-            case 31: if(!save_) return;
+            case 27: if(!save_) return;answer(save_,exports_/"wet.wav");break;
+            case 28: if(!note("已另存")) return;verify("wet.wav",wet);press("raw.review.export");break;
+            case 29: if(!setRange()) return;pickBacking();break;
+            case 30: if(!backing_) return;answer(backing_,bed_);break;
+            case 31: if(!heading("48000 Hz")) return;confirm().triggerClick();break;
+            case 32: if(!save_) return;
                 fs::rename(bed_,root_/"original-bed.wav");fs::copy_file(root_/"original-bed.wav",bed_);
                 answer(save_,exports_/"stale.wav");break;
-            case 32: if(!note("伴奏或目标文件夹已变化")) return;
+            case 33: if(!note("伴奏或目标文件夹已变化")) return;
                 check(!fs::exists(exports_/"stale.wav") && bytes(root_/"original-bed.wav")==bedBytes_,
                       "new inode never silently supplants pinned backing between review and Save");
                 press("raw.review.export");break;
-            case 33: if(!setRange()) return;pickBacking();break;
-            case 34: if(!backing_) return;
+            case 34: if(!setRange()) return;pickBacking();break;
+            case 35: if(!backing_) return;
                 ws_.requestAnalysis([this]{++back_;});answer(backing_,bed_);break;
-            case 35: if(!back_) return;
+            case 36: if(!back_) return;
                 check(back_==1 && ws_.allowsAnalysis() && !save_ && !FakeDriver::opens,
                       "Back retires the pending backing picker; no late grant, open or unexpected write");
                 check(std::distance(fs::directory_iterator(exports_),fs::directory_iterator{})==3,
