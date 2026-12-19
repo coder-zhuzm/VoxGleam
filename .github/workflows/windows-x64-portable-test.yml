@@ -47,7 +47,7 @@ jobs:
         if: ${{ success() && inputs.confirmed_upload == true }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: VoxGleam-Windows-x64-portable-test-${{ inputs.source_sha }}
+          name: VoxGleam-Windows-x64-input-consent-listening-QA-${{ inputs.source_sha }}
           path: ${{ runner.temp }}/vg-windows-portable/download/
           if-no-files-found: error
           retention-days: 3
