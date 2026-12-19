@@ -181,6 +181,15 @@ void reopen(int root) {
           "serialized one-off exact proof adoption and retained metadata");
     check(checked->adopt(*store,owner,handoff,observation,current,install)==g::Status::stale && installed==1,
           "cannot adopt twice");
+    std::array<std::uint8_t,24> range{};
+    const auto exactWet=audio(2);
+    check(checked->readWetRange(19,range,*store,owner,handoff,observation,current)==n::WetRead::read &&
+          std::equal(range.begin(),range.end(),exactWet.begin()+44+19*6),
+          "approved exact APFS Wet range remains packed ordered PCM24");
+    range.fill(0xee);
+    const auto untouched=range;
+    check(checked->readWetRange(frames-1,range,*store,owner,handoff,observation,current)==n::WetRead::invalidRange &&
+          range==untouched,"overshoot neither reads nor pads a native range");
     auto stale=n::verifyChosen(selected,*store,observation,current);
     check(stale && stale->adopt(*store,owner,handoff+1,observation,current,install)==g::Status::stale && installed==1,
           "late chooser revocation blocks adoption");
@@ -190,6 +199,8 @@ void reopen(int root) {
     check(!swapped->reobserve(*store,owner,handoff,observation,current) &&
           swapped->adopt(*store,owner,handoff,observation,current,install)==g::Status::stale && installed==1 &&
           !n::verifyChosen(selected,*store,observation,current),"same-name/byte APFS replacement never adopted");
+    check(checked->readWetRange(19,range,*store,owner,handoff,observation,current)==n::WetRead::stale &&
+          range==untouched,"already adopted APFS source cannot expose replacement Wet bytes");
     check(::unlinkat(exact.get(),"wet.wav",0)==0 &&
           ::symlinkat("../copy/wet.wav",exact.get(),"wet.wav")==0 &&
           !n::verifyChosen(selected,*store,observation,current),"symlink cannot impersonate an ordered native lane");

@@ -2,6 +2,8 @@
 #pragma once
 #include "core/recording/native_paired_take_catalog.hpp"
 #include "core/recording/stem_take.hpp"
+#include <atomic>
+#include <cstring>
 #include <memory>
 #if defined(__linux__)
 #include <linux/stat.h>
@@ -158,9 +160,14 @@ template<class Current>
 }
 } // namespace detail
 
+inline constexpr std::size_t maxWetReadFrames=8192;
+enum class WetRead { read, invalidRange, cancelled, stale, io };
+
 // Off-UI/RT worker only: local registered catalog lookup may fsync directory
-// metadata. Approval is metadata only; this class exposes neither PCM bytes,
-// paths nor native handles; it cannot provision playback, recording or import.
+// metadata. Adopt exact metadata before a separately invoked, bounded Wet
+// read. No paths or native handles escape; never opens a device or starts
+// playback. The caller retains the same trusted Store and real scope through
+// every job and rechecks its own playback/handoff before delivering samples.
 class Prepared final {
 public:
     Prepared(Prepared&&)=default;
@@ -181,11 +188,71 @@ public:
           g::Id handoff,g::Id observation,Current&& current,Install&& install,
           std::stop_token stop={}) noexcept try {
         const auto retain=held_;
+        const auto approval=approval_; // install callback may retire the original owner
         auto gate=std::move(gate_);
-        return std::move(gate).finish(proof_,[&]{
+        const auto outcome=std::move(gate).finish(proof_,[&]{
             return detail::observe(retain,catalog,scope,handoff,observation,current,stop).value_or(g::Observed{});
         },std::forward<Install>(install),stop);
+        if(outcome==g::Status::approved && approval) {
+            approval->catalog.store(&catalog,std::memory_order_relaxed);
+            approval->observation.store(observation,std::memory_order_release);
+        }
+        return outcome;
     } catch(...) {return g::Status::interrupted;}
+
+    // Worker-only exact packed interleaved L/R s24LE. Offset is relative to
+    // the original take, not its native firstFrame or timeline placement.
+    // Non-success never exposes partial/stale bytes in the caller buffer.
+    // No whole-duration allocation or reread of the RAW lane. Authorization
+    // and stable native objects are checked around reads; initial adoption
+    // verified both complete checksums. Same-UID malicious mutation remains
+    // outside the native private storage model.
+    template<class Current>
+    [[nodiscard]] WetRead readWetRange(std::uint64_t sourceBegin,std::span<std::uint8_t> packed,
+          const nc::Store& catalog,const g::Scope& scope,g::Id handoff,g::Id observation,
+          Current&& current,std::stop_token stop={}) const noexcept try {
+        constexpr std::uint64_t stride=6, header=44;
+        if(packed.empty() || packed.size()%stride || packed.size()/stride>maxWetReadFrames)
+            return WetRead::invalidRange;
+        if(stop.stop_requested()) return WetRead::cancelled;
+        const auto retain=held_;
+        const auto approval=approval_;
+        if(!retain || !approval || !observation ||
+           approval->observation.load(std::memory_order_acquire)!=observation ||
+           approval->catalog.load(std::memory_order_relaxed)!=&catalog ||
+           scope!=retain->selected.scope || handoff!=retain->selected.handoff) return WetRead::stale;
+        const auto count=static_cast<std::uint64_t>(packed.size()/stride);
+        const auto available=retain->claim.fields.frames;
+        if(sourceBegin>=available || count>available-sourceBegin ||
+           sourceBegin>(static_cast<std::uint64_t>(std::numeric_limits<off_t>::max())-header)/stride)
+            return WetRead::invalidRange;
+        const auto offset=header+stride*sourceBegin;
+        if(packed.size()>static_cast<std::uint64_t>(std::numeric_limits<off_t>::max())-offset)
+            return WetRead::invalidRange;
+#if defined(__APPLE__)
+        const voxgleam::app::suggestion_file::detail::NoMaterialize noHydration;
+        if(!noHydration.ready) return WetRead::io;
+#endif
+        const auto fresh=[&] {
+            const auto seen=detail::observe(retain,catalog,scope,handoff,observation,current,stop);
+            return seen && seen->registration && seen->registration->sealed==retain->claim.fields &&
+                seen->registration->objects==retain->selected.objects;
+        };
+        const auto invalid=[&]{return stop.stop_requested()?WetRead::cancelled:WetRead::stale;};
+        if(!fresh()) return invalid();
+        bool still=true;
+        const auto active=[&]{return still=still && detail::active(retain->selected,current,stop);};
+        std::array<char,maxWetReadFrames*stride> scratch;
+        if(!detail::readPart(retain->files[2].handle.get(),offset,
+                             std::span<char>(scratch).first(packed.size()),active)) {
+            if(!still || !fresh()) return invalid();
+            return WetRead::io;
+        }
+        if(!fresh()) return invalid();
+        if(stop.stop_requested()) return WetRead::cancelled;
+        std::memcpy(packed.data(),scratch.data(),packed.size());
+        return WetRead::read;
+    } catch(...) {return WetRead::io;}
 
     template<class Current>
     [[nodiscard]] static std::optional<Prepared> verify(Choice chosen,const nc::Store& catalog,
@@ -238,11 +305,16 @@ public:
         return Prepared(std::move(p),std::move(*gate),g::Verified{*readScope,*checkedRaw,*checkedWet});
     } catch(...) {return {};}
 private:
-    Prepared(std::shared_ptr<const detail::Held> hold,g::Gate gate,g::Verified proof) noexcept
-       :held_(std::move(hold)),gate_(std::move(gate)),proof_(proof){}
+    struct Approval {
+        std::atomic<const nc::Store*> catalog{};
+        std::atomic<g::Id> observation{};
+    };
+    Prepared(std::shared_ptr<const detail::Held> hold,g::Gate gate,g::Verified proof)
+       :held_(std::move(hold)),gate_(std::move(gate)),proof_(proof),approval_(std::make_shared<Approval>()){}
     std::shared_ptr<const detail::Held> held_;
     g::Gate gate_;
     g::Verified proof_;
+    std::shared_ptr<Approval> approval_;
 };
 template<class Current>
 [[nodiscard]] std::optional<Prepared> verifyChosen(Choice chosen,const nc::Store& catalog,

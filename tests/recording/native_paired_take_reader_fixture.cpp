@@ -13,14 +13,22 @@ constexpr std::uint32_t rate=48000;
 constexpr std::uint64_t frames=48000*2+1; // odd RAW pad, multiple streaming reads
 #ifdef VG_WRAP_PREAD
 static bool watch{};
-static std::size_t audioCalls{};
+static std::size_t audioCalls{},rawCalls{},wetCalls{};
+static unsigned injectShort{};
+static std::size_t shortCalls{};
 static off_t maxAudioBlock{};
 extern "C" ssize_t __real_pread(int,void*,std::size_t,off_t);
 extern "C" ssize_t __wrap_pread(int fd_,void* out,std::size_t bytes,off_t offset) {
     struct stat s{};
     if(watch && ::fstat(fd_,&s)==0 && (s.st_size==44+frames*3+1 || s.st_size==44+frames*6)) {
         ++audioCalls;
+        const bool wet=s.st_size==44+frames*6;
+        ++(wet?wetCalls:rawCalls);
         maxAudioBlock=std::max(maxAudioBlock,static_cast<off_t>(bytes));
+        if(wet && offset>=44 && injectShort) {
+            if(++shortCalls==1) return __real_pread(fd_,out,bytes/2,offset);
+            if(injectShort==1) return 0;
+        }
     }
     return __real_pread(fd_,out,bytes,offset);
 }
@@ -113,6 +121,12 @@ int main(int argc,char** argv) {
     check(audioCalls>8 && maxAudioBlock<=64*1024,"bounded streaming from both exact chosen files");
     audioCalls=0;maxAudioBlock=0;
 #endif
+    std::array<std::uint8_t,12> packed{};
+    packed.fill(0xee);
+    const auto untouched=packed;
+    using Read=n::WetRead;
+    check(ready->readWetRange(0,packed,*store,scope,handoff,observation,current)==Read::stale &&
+          packed==untouched,"checksum-verified but unadopted material cannot read Wet range");
     unsigned adopted=0;
     const auto install=[&](const r::Fields& verified){check(verified==sealed,"trusted catalog metadata installed");++adopted;};
     check(ready->adopt(*store,scope,handoff,observation,current,install)==g::Status::approved &&
@@ -127,6 +141,68 @@ int main(int argc,char** argv) {
         return current(seen,slot);
     },stop.get_token());
     check(!cancelled && stop.stop_requested() && audioCalls==3,"cancel midstream prevents further reads");
+#endif
+    const auto readRange=[&](std::uint64_t start,std::span<std::uint8_t> bytes,std::stop_token stop={}){
+        return ready->readWetRange(start,bytes,*store,scope,handoff,observation,current,stop);
+    };
+    check(readRange(0,packed)==Read::read && std::equal(packed.begin(),packed.end(),wet.begin()+44),
+          "offset zero is the original Wet payload, not source firstFrame");
+    std::array<std::uint8_t,6> end{};
+    check(readRange(frames-1,end)==Read::read && std::equal(end.begin(),end.end(),wet.end()-6),
+          "last frame exact stereo s24LE");
+    std::vector<std::uint8_t> full(n::maxWetReadFrames*6);
+    check(readRange(100,full)==Read::read && std::equal(full.begin(),full.end(),wet.begin()+44+600),
+          "maximum bounded request returns exact ordered sample bytes");
+#ifdef VG_WRAP_PREAD
+    rawCalls=wetCalls=audioCalls=0;
+    check(readRange(1,packed)==Read::read && rawCalls==0 && wetCalls==1,"range reads only exact Wet lane");
+#endif
+    packed=untouched;
+    check(readRange(frames-1,packed)==Read::invalidRange && readRange(frames,packed)==Read::invalidRange &&
+          readRange(std::numeric_limits<std::uint64_t>::max(),packed)==Read::invalidRange &&
+          readRange(0,std::span(packed).first(7))==Read::invalidRange &&
+          readRange(0,std::span<std::uint8_t>{})==Read::invalidRange && packed==untouched,
+          "reject across-end, empty, overflow and partial-frame reads without output");
+    full.resize((n::maxWetReadFrames+1)*6,0xee);
+    check(readRange(0,full)==Read::invalidRange,"worker range cap remains enforced");
+    auto secondStore=n::nc::Store::pinAppPrivateDirectory(privateCatalog.get());
+    check(secondStore && ready->readWetRange(0,packed,*secondStore,scope,handoff,observation,current)==Read::stale &&
+          ready->readWetRange(0,packed,*store,scope,handoff+1,observation,current)==Read::stale &&
+          ready->readWetRange(0,packed,*store,scope,handoff,observation+1,current)==Read::stale &&
+          packed==untouched,"wrong Store, handoff, or observation cannot use approved source");
+    std::stop_source cancelledRange;cancelledRange.request_stop();
+    check(readRange(0,packed,cancelledRange.get_token())==Read::cancelled && packed==untouched,
+          "pre-cancel leaves caller buffer unchanged");
+    check(ready->readWetRange(0,packed,*store,scope,handoff,observation,[](auto,auto){return false;})==Read::stale &&
+          packed==untouched,"revoked owner cannot read exposed samples");
+#ifdef VG_WRAP_PREAD
+    injectShort=1;shortCalls=0;
+    check(readRange(9,packed)==Read::io && shortCalls==2 && packed==untouched,
+          "positive short read then premature EOF publishes no bytes");
+    injectShort=2;shortCalls=0;
+    check(readRange(9,packed)==Read::read && shortCalls==2 &&
+          std::equal(packed.begin(),packed.end(),wet.begin()+44+54),"recoverable positive short read completes exactly");
+    packed=untouched;shortCalls=0;
+    std::stop_source midRange;
+    check(ready->readWetRange(9,packed,*store,scope,handoff,observation,[&](auto s,auto h){
+        if(shortCalls) midRange.request_stop();
+        return current(s,h);
+    },midRange.get_token())==Read::cancelled && shortCalls==1 && packed==untouched,
+          "cancel between positive short read and completion never copies samples");
+    injectShort=0;wetCalls=0;
+    bool replaced=false;
+    check(ready->readWetRange(0,packed,*store,scope,handoff,observation,[&](auto s,auto h){
+        if(wetCalls && !replaced) {
+            replaced=true;
+            check(::renameat(exact.get(),"wet.wav",exact.get(),"old-wet.wav")==0,
+                  "move fixture Wet after range physical read");
+            create(exact.get(),"wet.wav",wet);
+        }
+        return current(s,h);
+    })==Read::stale && replaced && packed==untouched,
+          "byte-identical replacement after buffered read refused before copying output");
+    check(::unlinkat(exact.get(),"wet.wav",0)==0 && ::renameat(exact.get(),"old-wet.wav",exact.get(),"wet.wav")==0,
+          "restore original native object for subsequent fixtures");
 #endif
     auto outdated=n::verifyChosen(selected,*store,observation,current);
     check(bool(outdated),"second synthetic independent worker proof");
