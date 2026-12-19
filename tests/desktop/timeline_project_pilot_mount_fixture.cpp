@@ -126,7 +126,7 @@ private:
             panel_->finish(ticket,std::move(r));
             check(fs::exists(target_) && status("已另存"),"save status visible");
             const std::array stamps{source_.current};
-            check(editor_->trim(editor_->revision(),8,{13,30},stamps)==t::Status::ok,"different unsaved edit");
+            check(editor_->trim(editor_->revision(),8,{16,33},stamps)==t::Status::ok,"different unsaved edit");
             view_.revision=editor_->revision();
             verified_=false;++view_.media;panel_->refresh();
             break;}
