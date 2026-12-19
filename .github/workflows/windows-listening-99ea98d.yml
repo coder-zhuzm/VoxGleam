@@ -1,0 +1,13 @@
+name: Windows portable listening acceptance (pinned 99ea98d)
+on:
+  push:
+    branches: [trial/windows-portable-99ea98d-20261219]
+    paths: ['.github/workflows/windows-listening-99ea98d.yml']
+permissions:
+  contents: read
+jobs:
+  listening:
+    uses: ./.github/workflows/windows-x64-portable-test.yml
+    with:
+      source_sha: '99ea98dbce5a634b169a05fdc6ccc9083d3119b5'
+      confirmed_upload: true
