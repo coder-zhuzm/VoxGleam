@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Verify exact source and native ownership confirmation
         shell: bash
@@ -19,14 +19,14 @@ jobs:
           set -euo pipefail
           umask 077
           test "$(uname -m)" = arm64
-          test "$(git rev-parse HEAD^1)" = 9e222b3ff03d9978bfb354a5dffec92a97c1bd6b
-          test "$(git rev-parse 'HEAD^1^{tree}')" = 83f78e329c7d94a7823a7c6c7c8ac4b51edb6e33
-          test "$(git diff --name-only HEAD^1 HEAD)" = '.github/workflows/mac-linked-recorder-confirmation-proof.yml'
+          test "$(git rev-parse HEAD~2)" = 9e222b3ff03d9978bfb354a5dffec92a97c1bd6b
+          test "$(git rev-parse 'HEAD~2^{tree}')" = 83f78e329c7d94a7823a7c6c7c8ac4b51edb6e33
+          test "$(git diff --name-only HEAD~2 HEAD)" = '.github/workflows/mac-linked-recorder-confirmation-proof.yml'
           work="$(mktemp -d "$RUNNER_TEMP/vg-confirm-model.XXXXXXXX")"
           mkdir -m 700 "$work/model" "$work/bridge"
           chmod -N "$work/model" "$work/bridge"
           cc=(xcrun -sdk macosx clang++ -std=c++20 -O2 -pthread -I. -Icore/dsp/include)
-          "${cc[@]}" tests/desktop/mac_capture_project_selection_fixture.cpp -o "$work/owner"
+          "${cc[@]}" -DVOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION=1 tests/desktop/mac_capture_project_selection_fixture.cpp -o "$work/owner"
           "$work/owner" "$work/model"
           "${cc[@]}" -DVOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE=1 -DVOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION=1 tests/recording/mac_linked_catalog_capture_fixture.cpp -o "$work/close"
           "$work/close" "$work/bridge"
