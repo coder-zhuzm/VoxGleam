@@ -40,3 +40,20 @@ restart, verify NoMaterialize + O_NOFOLLOW_ANY refusal and ACL/mode behavior,
 confirm local APFS registry fsync receipts and keep both chooser and caller
 default-off until independently verified. GNU pread wrapping is Linux only;
 do not claim equivalent fault injection on Darwin based on this fixture.
+
+## Worker Wet range
+
+After the exact Gate adoption, Prepared::readWetRange returns original
+little-endian packed PCM24, L/R interleaved, up to 8192 source-relative frames.
+Keep the original trusted Store object, scope, choice handoff and registration
+observation alive. Revalidate these on the worker, never on a render/device
+callback. The range path reads only the held Wet descriptor and checks exact
+registration and unchanged ordered pair before and after. It copies to the
+caller only after this verification and never pads or extends a range.
+The caller must independently commit the audition to its current owner
+before handing any output to a player.
+
+Linux pread wrapping additionally verifies byte-identical output at first,
+last, and maximum-size ranges, no RAW read, actual positive-short reads with
+and without completion, cancellation before completion, and same-byte native
+file replacement after the physical read. No hardware or user audio.
