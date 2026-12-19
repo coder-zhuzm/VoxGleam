@@ -86,7 +86,15 @@ public:
                              format.mBytesPerFrame,format.mBitsPerChannel,format.mFormatID==kAudioFormatLinearPCM},
                             c.rate,c.channels);
     } catch (...) { return InputStatus::unreadable; }
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+    Open open(Id intent,const mac_raw::Selected& input,const fs::path& destination) noexcept override {
+        return openWithLongWetOrigin(intent,input,destination,{});
+    }
+    Open openWithLongWetOrigin(Id intent,const mac_raw::Selected& input,const fs::path& destination,
+                              Opening archiveKey) noexcept override try {
+#else
     Open open(Id intent,const mac_raw::Selected& input,const fs::path& destination) noexcept override try {
+#endif
         if (!intent || recorder_ || readAccess()!=ui::Access::granted) return Open::notOpened;
         // Construction is deferred until here, not on start-up, enumeration,
         // selection or a permission reply. Native adapter revalidates all
@@ -107,6 +115,9 @@ public:
         const auto started=recorder_->start(input,destination,true,true,reviewed
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
                                             ,std::move(printed)
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+                                            ,std::move(archiveKey),intent
+#endif
 #endif
         );
         if (started==mac_raw::Recorder::Start::started) return Open::entered;
@@ -132,6 +143,9 @@ public:
             try { receipt.vocalPair=std::make_shared<const native_printed_vocal_destination::Evidence>(std::move(*result->vocalPair)); }
             catch(...) {} // committed files are valid even if optional review cannot be retained
         }
+#endif
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+        receipt.wetArchive=std::move(result->wetArchive);
 #endif
         return receipt;
     }

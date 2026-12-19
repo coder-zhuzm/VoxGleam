@@ -223,6 +223,9 @@ struct Recorder::Native {
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
     mac_printed_vocal::DrainWorker printedDrainer;
     std::shared_ptr<native_printed_vocal_destination::Writer> pairWriter;
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+    std::optional<mac_capture::ScopedLongWetArchive::Bound> longPending;
+#endif
 #endif
     Clock::time_point progress{};
     std::uint64_t seen{};
@@ -359,6 +362,9 @@ struct Recorder::Native {
             }
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
             if(pairWriter && closed->lease==s.epoch) {
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+                if(longPending) finished->wetArchive=longPending->finish(*closed);
+#endif
                 if(auto evidence=pairWriter->takeEvidence(*closed)) finished->vocalPair.emplace(std::move(*evidence));
             }
 #endif
@@ -366,6 +372,9 @@ struct Recorder::Native {
         writer.reset();
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
         pairWriter.reset();
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+        longPending.reset();
+#endif
 #endif
         listener=nullptr; sourceListener=nullptr; events=nullptr; count=0;
         cb.reset();
@@ -384,6 +393,9 @@ Recorder::Start Recorder::start(const Selected& selected,const std::filesystem::
                                 std::optional<native_raw_identity::FolderGrant> reviewedPrivateFolder
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
                                 ,std::optional<mac_printed_vocal::Settings> printed
+#endif
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+                                ,mac_capture::Opening archiveKey,raw::Id archiveIntent
 #endif
                                 ) noexcept try {
     auto& n=*native_;
@@ -418,6 +430,10 @@ Recorder::Start Recorder::start(const Selected& selected,const std::filesystem::
     if(!ctx->take.prepared(ctx->epoch,observed)) return fail(Start::failedOrQuarantined);
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
     if (printed) {
+#if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
+        if(archiveKey) n.longPending=mac_capture::ScopedLongWetArchive::Bound::bind(
+            std::move(archiveKey),archiveIntent,ctx->epoch,pair);
+#endif
         if (!ctx->take.startPrinted(ctx->epoch,dest,observed,ctx->printedVocal->binding(),pair))
             return fail(Start::badDestination);
         n.pairWriter=std::move(pair); // keep this exact pair through close/reset of StemTake

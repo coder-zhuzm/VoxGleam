@@ -12,6 +12,7 @@ namespace fs=std::filesystem;
 // private staging directory until both files and the group's name check out.
 // No raw-only receipt, no rename-by-file and no overwrite or fallback.
 class Writer final : public PrintedTakeSink {
+    friend class LongWetArchive; // read-only, writer-bound full-take export
     struct Lane {
         fd::Fd output,read;
         struct stat created{};
