@@ -143,10 +143,22 @@ public:
             export_=std::make_unique<mac_vocal_pair_export::Dialog>(*this,[this]() -> std::optional<mac_vocal_pair_export::Source> {
                 if(!loaded_ || !claims(loadedTicket_) || hasOutput() || choosing_) return {};
                 return mac_vocal_pair_export::Source{loadedTicket_,loaded_};
-            },std::move(acquireExport));
+            },std::move(acquireExport)
+#if defined(VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW
+            ,[this](const auto& take,auto physical) {
+                return backingOrigin_ && backingScope_ && loaded_ && loadedTicket_==take && claims(take) &&
+                    !hasOutput() && bridge_->backingObjectIsDistinct(*backingOrigin_,*backingScope_,
+                                                                     physical.volume,physical.inode);
+            }
+#endif
+            );
             export_->changed=[this]{refresh();};
             addAndMakeVisible(exportButton_);exportButton_.setComponentID("raw.review.export");
+#if defined(VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW
+            exportButton_.setButtonText(t("另存人声／混音…"));
+#else
             exportButton_.setButtonText(t("另存湿声片段…"));
+#endif
             exportButton_.prepare=[this]() -> std::optional<readback::Ticket> {
                 if(!readyToExport()) return {};
                 return loadedTicket_;
@@ -207,6 +219,9 @@ public:
             if(export_) {export_->dismiss();export_->clear();}
 #endif
             loaded_.reset();loadedTicket_={};
+#if defined(VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW
+            backingOrigin_.reset();backingScope_.reset();
+#endif
         }
         if(hasOutput() && !quarantined_) {
             const auto same=current==bound_.take && canRemainMounted();
@@ -311,24 +326,56 @@ private:
     }
     void queueLoad(const readback::Ticket& requested) {
         if(hasOutput() || pending_.valid() || !claims(requested)) return;
+#if defined(VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW
+        const auto scope=summary();
+        if(!scope || ticket(*scope)!=requested) return;
+        auto claim=bridge_->takeSavedVocalPairForBackingReview(*scope,true);
+        if(!claim) return;
+#else
         auto claim=bridge_->takeSavedVocalPair(requested.savedVersion,true);
         if(!claim || claim->intent!=requested.intent || claim->take.lease!=requested.lease ||
            claim->savedVersion!=requested.savedVersion || !claim->evidence) return;
+#endif
         if(worker_.joinable()) worker_.join();
         pending_=requested;lane_=readback::Lane::rawInput;frame_=0;
         pick_.reset();pickFailed_=false;
         try {
-            worker_=std::jthread([safe=SafePointer<Workspace>(this),claim=std::move(*claim),requested](std::stop_token stop) {
+            worker_=std::jthread([safe=SafePointer<Workspace>(this),claim=std::move(*claim),requested
+#if defined(VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW
+                                  ,approved=*scope
+#endif
+                                  ](std::stop_token stop) mutable {
+#if defined(VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW
+                auto native=std::move(claim).load(approved,stop);
+                std::optional<readback::Pair> prepared;
+                std::shared_ptr<const Bridge::BackingReviewOrigin> origin;
+                if(native && !stop.stop_requested()) {
+                    prepared=readback::Pair::prepare(requested,{requested,readback::raw::Drain::closedAndDrained,
+                        native->take,approved.rate,native->rawPcmSha,native->wetPcmSha},
+                        std::move(native->audio.rawWav),std::move(native->audio.wetWav),stop);
+                    if(prepared) try {origin=std::make_shared<const Bridge::BackingReviewOrigin>(std::move(native->origin));}
+                    catch(...) {prepared.reset();}
+                }
+#else
                 auto prepared=readback::preparePinnedPair(requested,requested,claim.take,*claim.evidence,stop);
+#endif
                 std::shared_ptr<const readback::Pair> result;
                 if(prepared && !stop.stop_requested()) {
                     try {result=std::make_shared<const readback::Pair>(std::move(*prepared));} catch(...) {}
                 }
-                juce::MessageManager::callAsync([safe,requested,stop,result=std::move(result)]() mutable {
+                juce::MessageManager::callAsync([safe,requested,stop,result=std::move(result)
+#if defined(VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW
+                                                ,approved,origin=std::move(origin)
+#endif
+                                                ]() mutable {
                     if(!safe || safe->pending_!=requested) return;
                     safe->pending_={};
-                    if(!stop.stop_requested() && result && safe->claims(requested)) {
-                        if(result->timeline(requested)) {safe->loaded_=std::move(result);safe->loadedTicket_=requested;}
+                    if(!stop.stop_requested() && result && safe->claims(requested) && result->timeline(requested)) {
+#if defined(VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW
+                        if(!origin || safe->summary()!=approved) {safe->refresh();return;}
+                        safe->backingOrigin_=std::move(origin);safe->backingScope_=approved;
+#endif
+                        safe->loaded_=std::move(result);safe->loadedTicket_=requested;
                     }
                     safe->refresh();
                 });
@@ -422,6 +469,10 @@ private:
 #if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
     std::unique_ptr<mac_vocal_pair_export::Dialog> export_;
     ScopedButton<readback::Ticket> exportButton_;
+#if defined(VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW
+    std::shared_ptr<const Bridge::BackingReviewOrigin> backingOrigin_;
+    std::optional<Bridge::VocalPairSummary> backingScope_;
+#endif
 #endif
     juce::Label source_,route_,cursor_;
     juce::Slider position_;

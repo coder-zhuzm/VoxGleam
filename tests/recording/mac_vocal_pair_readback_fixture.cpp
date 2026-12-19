@@ -105,6 +105,96 @@ std::vector<char> bytes(const fs::path& file) {
     check(bool(input),"fixture control bytes");
     return {std::istreambuf_iterator<char>(input),{}};
 }
+std::array<std::uint64_t,2> object(const fs::path& leaf) {
+    struct stat id{};
+    check(::lstat(leaf.c_str(),&id)==0 && S_ISREG(id.st_mode) && id.st_dev && id.st_ino,
+          "actual private fixture native file identity");
+    return {static_cast<std::uint64_t>(id.st_dev),static_cast<std::uint64_t>(id.st_ino)};
+}
+void backingExclusionChecks() {
+    Scratch scratch;
+    auto backend=std::make_unique<FakeBackend>(scratch);
+    auto& source=*backend;
+    m::Bridge bridge(std::move(backend));mount(bridge,scratch);
+
+    const auto control=scratch.path/"distinct.wav";
+    {std::ofstream bytes(control,std::ios::binary);bytes<<"distinct fixture object";}
+    const auto other=object(control);
+    const auto group=scratch.path/"for-backing";
+    begin(bridge,source,group);
+    const auto version=finish(bridge,source);
+    const auto scope=bridge.savedVocalPairSummary(version);
+    check(bool(scope),"current verified pair summary for explicit backing review");
+    auto stale=*scope;++stale.lease;
+    check(!bridge.takeSavedVocalPairForBackingReview(*scope,false) &&
+          !bridge.takeSavedVocalPairForBackingReview(stale,true) && bridge.savedVocalPairAvailable(version),
+          "omitted gesture/wrong lease cannot consume the actual publisher claim");
+    auto claim=bridge.takeSavedVocalPairForBackingReview(*scope,true);
+    check(claim && !bridge.takeSavedVocalPairForBackingReview(*scope,true) &&
+          !bridge.takeSavedVocalPair(version,true),"legacy and optional review share one exact claim");
+    std::stop_source cancel;cancel.request_stop();
+    check(!std::move(*claim).load(stale) && !std::move(*claim).load(*scope,cancel.get_token()),
+          "wrong worker lease and pre-cancel do not read/adopt");
+    const auto ref=source.weak;
+    auto prepared=std::move(*claim).load(*scope);
+    check(prepared && !std::move(*claim).load(*scope) && ref.expired(),
+          "only one successful load and its copied origin retains no published FDs");
+    const view::Ticket exact{61,scope->intent,scope->lease,scope->savedVersion};
+    const auto firstRaw=bytes(group/"raw.wav"),firstWet=bytes(group/"wet.wav");
+    check(view::Pair::prepare(exact,{exact,raw::Drain::closedAndDrained,prepared->take,scope->rate,
+                      prepared->rawPcmSha,prepared->wetPcmSha},std::move(prepared->audio.rawWav),
+                      std::move(prepared->audio.wetWav)).has_value(),
+          "exact claim preserves ordinary readback's verified shape and writer digests");
+
+    const auto rawId=object(group/"raw.wav"),wetId=object(group/"wet.wav");
+    const auto distinct=[&](const m::Bridge::VocalPairSummary& seen,const auto& candidate){
+        return bridge.backingObjectIsDistinct(prepared->origin,seen,candidate[0],candidate[1]);
+    };
+    check(!distinct(*scope,rawId) && !distinct(*scope,wetId) && distinct(*scope,other),
+          "both actual RAW/Wet native identities refuse; only known different object permits");
+    check(!bridge.backingObjectIsDistinct(prepared->origin,*scope,0,other[1]) &&
+          !bridge.backingObjectIsDistinct(prepared->origin,*scope,other[0],0) && !distinct(stale,other),
+          "zero volume/node and stale lease are not known different");
+    const auto alias=scratch.path/"different-name.wav";
+    fs::create_hard_link(group/"wet.wav",alias);
+    check(object(alias)==wetId && !distinct(*scope,object(alias)),"different filename and exact hardlink still constructs no new role");
+    check(bytes(group/"raw.wav")==firstRaw && bytes(group/"wet.wav")==firstWet,"read and exclusion never alter PCM");
+
+    source.permission=m::ui::Access::denied;
+    check(!distinct(*scope,other),"observed permission withdrawal retires bridge origin");
+    source.permission=m::ui::Access::granted;
+    check(!distinct(*scope,other),"permission restoration cannot revive retired origin");
+
+    const auto hardlinked=scratch.path/"before-read-link";
+    begin(bridge,source,hardlinked);const auto hardVersion=finish(bridge,source);
+    const auto hardScope=bridge.savedVocalPairSummary(hardVersion);
+    check(bool(hardScope),"new exact summary for hardlink race");
+    auto hardClaim=bridge.takeSavedVocalPairForBackingReview(*hardScope,true);
+    check(hardClaim && !distinct(*scope,other),"new recording retires old receipt");
+    fs::create_hard_link(hardlinked/"raw.wav",scratch.path/"alias-before-read.wav");
+    check(!std::move(*hardClaim).load(*hardScope),"real post-claim hardlink invalidates source before read");
+
+    const auto replaced=scratch.path/"replace-directory";
+    begin(bridge,source,replaced);const auto replVersion=finish(bridge,source);
+    const auto replScope=bridge.savedVocalPairSummary(replVersion);
+    check(bool(replScope),"exact directory replacement scope");
+    auto replClaim=bridge.takeSavedVocalPairForBackingReview(*replScope,true);
+    const auto moved=scratch.path/"old-origin";
+    fs::rename(replaced,moved);
+    check(::mkdir(replaced.c_str(),0700)==0,"recreate same named directory with same permissions");
+    fs::copy_file(moved/"raw.wav",replaced/"raw.wav");fs::copy_file(moved/"wet.wav",replaced/"wet.wav");
+    check(replClaim && bytes(replaced/"raw.wav")==bytes(moved/"raw.wav") &&
+          bytes(replaced/"wet.wav")==bytes(moved/"wet.wav") && !std::move(*replClaim).load(*replScope),
+          "byte-identical same-name directory replacement cannot issue exclusion");
+
+    const auto hidden=scratch.path/"leave-prior-read";
+    begin(bridge,source,hidden);const auto leaveVersion=finish(bridge,source);
+    const auto leaveScope=bridge.savedVocalPairSummary(leaveVersion);
+    check(bool(leaveScope),"current value before leaving");
+    auto pending=bridge.takeSavedVocalPairForBackingReview(*leaveScope,true);
+    bridge.leave();
+    check(pending && !std::move(*pending).load(*leaveScope),"late worker after Back cannot adopt scope");
+}
 }
 int main() {
     Scratch root;
@@ -163,6 +253,8 @@ int main() {
     auto badClaim=bridge.takeSavedVocalPair(tv,true); check(bool(badClaim),"fixture preserved metadata before publish");
     const view::Ticket tTicket{1,badClaim->intent,badClaim->take.lease,badClaim->savedVersion};
     check(!view::preparePinnedPair(tTicket,tTicket,badClaim->take,*badClaim->evidence),"same-size pre-seal PCM rewrite mismatches writer's original digest");
+    check(!badClaim->evidence->readForBackingReview(badClaim->take,48000),
+          "invalid PCM cannot produce native same-object exclusion despite intact file shape");
     src.hideEvidence=true;
     const auto no=root.path/"no-proof"; begin(bridge,src,no);const auto nv=finish(bridge,src);
     check(bridge.view().publishedVocalPair==no && !bridge.takeSavedVocalPair(nv,true),"saved status is not readback authority");
@@ -179,5 +271,6 @@ int main() {
     src.wrongIntent=false;
     const auto eof=root.path/"abort";begin(bridge,src,eof);check(bridge.cancel(bridge.view().version,true),"cancel exact take");
     check(!bridge.savedVocalPairAvailable(bridge.view().version) && !fs::exists(eof),"aborted take never publishes partial output or handle");
-    std::cout<<checks<<" paired readback checks passed\n";
+    backingExclusionChecks();
+    std::cout<<checks<<" paired readback and object-exclusion checks passed\n";
 }

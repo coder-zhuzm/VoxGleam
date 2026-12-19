@@ -89,6 +89,10 @@ struct InputRow {
 // must exclude all other VoxGleam render/capture ownership until released.
 // Never share adapter/lease instances with Analysis, Lab or a second page.
 class Bridge final {
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+    using PairEvidence=native_printed_vocal_destination::Evidence;
+    struct BackingClaimTag final {};
+#endif
 public:
     struct TransportLease {
         virtual ~TransportLease()=default;
@@ -141,6 +145,7 @@ public:
         Id savedVersion{},intent{},lease{};
         unsigned rate{};
         std::uint64_t frames{};
+        friend bool operator==(const VocalPairSummary&,const VocalPairSummary&)=default;
     };
     [[nodiscard]] std::optional<VocalPairSummary> savedVocalPairSummary(Id seen) const noexcept {
         return savedVocalPairCurrent(seen)?std::optional<VocalPairSummary>{{seen,savedIntent_,savedLease_,
@@ -164,6 +169,76 @@ public:
         if (!pressed || !savedVocalPairAvailable(seen)) return {};
         auto claimed=std::exchange(savedIdentity_,std::nullopt);
         return VocalPairClaim{seen,claimed->intent,claimed->take,std::move(claimed->vocalPair)};
+    }
+
+    class BackingReviewClaim;
+    // Consumer gets this opaque value only after the backing-specific
+    // worker read. It is not an input open/record/play/render/save grant.
+    class BackingReviewOrigin final {
+    public:
+        BackingReviewOrigin(const BackingReviewOrigin&)=default;
+        BackingReviewOrigin(BackingReviewOrigin&&) noexcept=default;
+    private:
+        friend class Bridge;
+        friend class BackingReviewClaim;
+        BackingReviewOrigin(VocalPairSummary saved,std::weak_ptr<const BackingClaimTag> issuer,
+                            PairEvidence::ObjectExclusion objects) noexcept
+            :saved_(saved),issuer_(std::move(issuer)),objects_(objects) {}
+        VocalPairSummary saved_;
+        std::weak_ptr<const BackingClaimTag> issuer_;
+        PairEvidence::ObjectExclusion objects_;
+    };
+    class BackingReviewClaim final {
+    public:
+        BackingReviewClaim(BackingReviewClaim&&) noexcept=default;
+        BackingReviewClaim(const BackingReviewClaim&)=delete;
+        struct Prepared {
+            // Future mount consumes the two regular prepared snapshots, then
+            // retains only their readback model and opaque no-FD origin.
+            raw_input::Finished take;
+            PairEvidence::Candidate audio;
+            std::string rawPcmSha,wetPcmSha;
+            BackingReviewOrigin origin;
+        };
+        [[nodiscard]] std::optional<Prepared> load(
+                const VocalPairSummary& current,std::stop_token stop={}) && noexcept try {
+            if(current!=saved_ || issuer_.expired() || stop.stop_requested()) return {};
+            auto evidence=std::move(claim_.evidence);
+            if(!evidence) return {};
+            auto read=evidence->readForBackingReview(claim_.take,current.rate,stop);
+            if(!read || issuer_.expired() || stop.stop_requested()) return {};
+            return Prepared{claim_.take,std::move(read->audio),evidence->rawPcmSha(),evidence->wetPcmSha(),
+                            BackingReviewOrigin{current,issuer_,read->objects}};
+        } catch(...) {return {};}
+    private:
+        friend class Bridge;
+        BackingReviewClaim(VocalPairSummary saved,std::weak_ptr<const BackingClaimTag> issuer,VocalPairClaim claim) noexcept
+            :saved_(saved),issuer_(std::move(issuer)),claim_(std::move(claim)) {}
+        VocalPairSummary saved_;
+        std::weak_ptr<const BackingClaimTag> issuer_;
+        VocalPairClaim claim_;
+    };
+
+    // Unused by ordinary paired review. Opening this separate branch still
+    // consumes precisely the same one-shot publisher claim after a gesture.
+    [[nodiscard]] std::optional<BackingReviewClaim> takeSavedVocalPairForBackingReview(
+            const VocalPairSummary& selected,bool pressed) noexcept try {
+        if(!pressed || savedVocalPairSummary(selected.savedVersion)!=selected ||
+           !savedVocalPairAvailable(selected.savedVersion)) return {};
+        auto issuer=std::make_shared<const BackingClaimTag>();
+        auto claim=takeSavedVocalPair(selected.savedVersion,true);
+        if(!claim) return {};
+        backingClaim_=issuer;
+        return BackingReviewClaim{selected,issuer,std::move(*claim)};
+    } catch(...) {return {};}
+
+    // Called by the same serialized control owner, alongside a check of its
+    // exact active desktop Ticket and positively pinned backing identity.
+    // No guesses from paths, timestamps, or missing provenance.
+    [[nodiscard]] bool backingObjectIsDistinct(const BackingReviewOrigin& origin,const VocalPairSummary& selected,
+            std::uint64_t volume,std::uint64_t inode) const noexcept {
+        return selected==origin.saved_ && savedVocalPairSummary(selected.savedVersion)==selected &&
+               backingClaim_ && origin.issuer_.lock()==backingClaim_ && origin.objects_.distinct(volume,inode);
     }
 #endif
     void appear() {
@@ -409,6 +484,9 @@ private:
             !savedIntent_ || !savedLease_ || seen!=savedVersion_ || !workflow_.currentSavedVersion(seen)) return false;
         if(backend_->access()!=ui::Access::granted) {
             savedRevoked_=true; // no resurrection after an observed revocation
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+            backingClaim_.reset();
+#endif
             return false;
         }
         return true;
@@ -420,11 +498,13 @@ private:
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
         savedPairRate_=0;
         savedPairFrames_=0;
+        backingClaim_.reset();
 #endif
     }
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
     unsigned savedPairRate_{};
     std::uint64_t savedPairFrames_{};
+    mutable std::shared_ptr<const BackingClaimTag> backingClaim_;
 #endif
     std::optional<Backend::Result> savedIdentity_;
     Id savedVersion_{},savedIntent_{},savedLease_{};
