@@ -89,69 +89,18 @@ foreach ($flag in @('VOXGLEAM_BUILD_DESKTOP','VOXGLEAM_ENABLE_DIRECTION_DEVICE_P
 foreach ($flag in @('VOXGLEAM_ENABLE_DESKTOP_SMOKE','VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE','VOXGLEAM_ENABLE_WINDOWS_MIC_PRIVACY_PRESENTER','VOXGLEAM_ENABLE_WINDOWS_MIC_PRIVACY_DIAGNOSTIC')) {
   if (!(Select-String -LiteralPath $cache -Pattern ("^"+$flag+":BOOL=(OFF|FALSE)$") -Quiet)) {throw "Unexpected exact profile option $flag"}
 }
-$hit=@(Get-ChildItem -LiteralPath $Build -Recurse -File -Filter 'VoxGleam.map' | Where-Object {
+$hit=@(Get-ChildItem -LiteralPath $Build -Recurse -File -Filter '*.map' | Where-Object {
   Select-String -LiteralPath $_.FullName -SimpleMatch '?developerPort@' -Quiet
 })
 if ($hit.Count -ne 1) { throw 'Cannot identify the same real desktop target consent link map.' }
 $body=Get-Content -LiteralPath $hit[0].FullName -Raw
-if ($body -notmatch '(?m)^\s*VoxGleam\s*\r?
-Run-Checked python @((Join-Path $Source 'examples/make_demo.py'),$Fixture)
-$Wav = Join-Path $Fixture 'take.wav'
-$Original = (Get-FileHash -LiteralPath $Wav -Algorithm SHA256).Hash
-$Out = Join-Path $Scratch 'fixture-session'
-Run-Checked $Cli @('audition','--input',$Wav,'--out',$Out,'--seed','42','--goal','clarity')
-$Report = Get-Content -LiteralPath (Join-Path $Out 'levels.json') -Raw | ConvertFrom-Json
-$Tracks = @($Report.tracks)
-$Loudness = @($Tracks | ForEach-Object { [double]$_.integratedLufs } | Sort-Object)
-if ($Tracks.Count -lt 2 -or $Tracks.Count -gt 4 -or ($Loudness[-1] - $Loudness[0]) -gt 0.5 -or
-    @($Tracks | Where-Object { [double]$_.truePeakDbtp -gt -1.0 }).Count -ne 0) {
-  throw 'Synthetic blind audition failed Level/True Peak constraints'
-}
-if ($Launch) {
-  # Run in a clean interactive session only. No device setup, no click automation,
-  # no attaching to windows or PIDs that this script does not own.
-  if (@(Get-Process -Name 'VoxGleam' -ErrorAction SilentlyContinue).Count -ne 0) {
-    throw 'VoxGleam already running; use a fresh Windows session to avoid single-instance handoff.'
-  }
-  $Process = Start-Process -FilePath $Desktop -ArgumentList @('"' + $Wav + '"') -WorkingDirectory (Split-Path $Desktop -Parent) -PassThru
-  try {
-    $Seen = $false
-    for ($i=0; $i -lt 80; $i++) {
-      Start-Sleep -Milliseconds 250
-      $Process.Refresh()
-      if ($Process.HasExited) { throw "Desktop exited before window: $($Process.ExitCode)" }
-      if ($Process.MainWindowHandle -ne [IntPtr]::Zero -and $Process.MainWindowTitle -match 'VoxGleam') { $Seen = $true; break }
-    }
-    if (!$Seen) { throw 'No VoxGleam main window appeared in 20s (session may be noninteractive)' }
-    if (!$Process.CloseMainWindow() -or !$Process.WaitForExit(6000) -or $Process.ExitCode -ne 0) {
-      throw 'VoxGleam did not close cleanly'
-    }
-    Write-Host 'PASS desktop native window opened and closed. No speaker or Studio One verification.'
-  } finally {
-    if (!$Process.HasExited) { Stop-Process -Id $Process.Id -Force }
-    $Process.Dispose()
-  }
-} else {
-  Write-Host 'Desktop linked only; native window launch not requested.'
-}
-if ($RackProbe) {
-  Run-Checked (Join-Path $Build "Release/voxgleam-rack-probe.exe") @()
-}
-if ($ProjectSmoke) {
-  $ProjectWav = Join-Path $Fixture 'synthetic-project.wav'
-  Run-Checked python @('-c','import sys,wave; w=wave.open(sys.argv[1],"wb"); w.setparams((1,2,48000,0,"NONE","not compressed")); w.writeframes(b"\x00"*(2*48000*12)); w.close()',$ProjectWav)
-  Run-Checked python @((Join-Path $Source 'tests/desktop/project_smoke.py'),$Desktop,$ProjectWav,(Join-Path $Scratch 'fixture-project'))
-}
-if ((Get-FileHash -LiteralPath $Wav -Algorithm SHA256).Hash -ne $Original) { throw 'Synthetic source changed' }
-Get-FileHash -LiteralPath $Desktop,$MeterDll,$Cli,$Wav -Algorithm SHA256 | Format-Table Algorithm,Hash,Path -AutoSize
-Write-Host 'PASS Windows desktop build + core tests + real CLI synthetic audition.'
- -or $body -notmatch 'windows_mic_consent_candidate\.obj' -or
+if ($body -notmatch '(?m)^\s*VoxGleam\s*\r?$' -or $body -notmatch 'windows_mic_consent_candidate\.obj' -or
     $body -notmatch 'nativeConsentHostPorts' -or $body -notmatch 'windows_capture_selector\.obj' -or
     $body -notmatch 'readNativeAfterRefresh') { throw 'Native consent and exact capture selector not proved in same target.' }
 Write-Host 'PASS exact opt-in consent and exact capture selector proven in the same compiled desktop image.'
 $consentFixtures=@(Get-ChildItem -LiteralPath $Build -Recurse -File -Filter 'VGConsentHostFixture.exe')
 if ($consentFixtures.Count -ne 1) {throw 'Expected exactly one synthetic consent GUI fixture.'}
-Run-Checked $consentFixtures[0].FullName @()
+Run-Checked ($consentFixtures[0].FullName) @()
 Write-Host 'PASS explicit pointer, exact selected row, stale and revoke evidence tested through injected ports only; no native prompt or device.'
 $Fixture = Join-Path $Scratch 'synthetic'
 Run-Checked python @((Join-Path $Source 'examples/make_demo.py'),$Fixture)
