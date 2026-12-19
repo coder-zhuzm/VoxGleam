@@ -1,0 +1,28 @@
+name: Verify native stereo output ABI without opening devices
+on:
+  push:
+    branches: ['verify/mac-pair-output-20261219-75d18ef']
+permissions:
+  contents: read
+jobs:
+  abi:
+    runs-on: xcode-27
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Link and run only new and legacy callback fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse 'HEAD^1^{tree}')" = 3cc3193804a6a90a96a1502846471c887ccfecc7
+          test "$(git diff --name-only HEAD^1 HEAD)" = '.github/workflows/mac-pair-output-abi-proof.yml'
+          flags=(-std=c++20 -O2 -arch arm64 -mmacosx-version-min=27.0 -I. -Icore/dsp/include)
+          frameworks=(-framework CoreAudio -framework CoreFoundation -framework AudioToolbox -framework AudioUnit)
+          xcrun --sdk macosx clang++ "${flags[@]}" tests/desktop/mac_paired_output_fixture.cpp "${frameworks[@]}" -o "$RUNNER_TEMP/vg-pair-output"
+          xcrun --sdk macosx clang++ "${flags[@]}" tests/desktop/mac_auhal_output_test.cpp "${frameworks[@]}" -o "$RUNNER_TEMP/vg-legacy-output"
+          "$RUNNER_TEMP/vg-pair-output"
+          "$RUNNER_TEMP/vg-legacy-output"
