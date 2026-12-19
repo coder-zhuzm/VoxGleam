@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: MIT
+// One selected-pair catalog and editor per explicit linked-edit workspace.
+#pragma once
+#include "apps/desktop/timeline_project_actions.hpp"
+#include "core/recording/paired_take_receipt_gate.hpp"
+#include <atomic>
+#include <mutex>
+
+#if (defined(__linux__) && defined(SYS_renameat2)) || \
+    (defined(__APPLE__) && defined(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES) && \
+     defined(IOPOL_MATERIALIZE_DATALESS_FILES_OFF) && defined(SF_DATALESS))
+namespace voxgleam::desktop::timeline_selected_pair_session {
+namespace act=timeline_project_actions;
+namespace g=recording::paired_take_receipt_gate;
+namespace r=g::receipt;
+using Id=timeline::Id;
+
+class Owner final {
+public:
+    struct Snapshot {
+        act::View view;
+        std::size_t confirmed{};
+        std::vector<timeline::Clip> clips;
+    };
+    // Trusted receipt gate, not receipt parsing, supplies the fields. The
+    // callback keeps an exact approved native lease and independent catalog
+    // alive, and must revalidate the exact pair without searching for files.
+    using AtWorker=std::function<bool(std::stop_token)>;
+    struct Acceptance {
+        g::Selection selection;
+        r::Fields sealed;
+        AtWorker stillSelected;
+    };
+    enum class Install { accepted, duplicate, cancelled, changed, busy, tooMany, invalid };
+
+    Owner(r::Key project,Id workspaceOwner) noexcept : project_(project),owner_(workspaceOwner) {
+        publish();
+    }
+    Owner(const Owner&)=delete;
+    Owner& operator=(const Owner&)=delete;
+    ~Owner(){retire();}
+
+    [[nodiscard]] Snapshot snapshot() const {
+        const auto c=readVisible();
+        return c && !closed_.load() ? *c : Snapshot{};
+    }
+    [[nodiscard]] bool live() const noexcept {
+        return owner_ && r::detail::nonzero(project_) && !closed_.load();
+    }
+    // This stop source is independent of individual chooser tickets. A
+    // second selection must not quietly ungrant an approved first source.
+    void retire() noexcept {closed_.store(true);lifetime_.request_stop();}
+    [[nodiscard]] std::stop_token lifetime() const noexcept {return lifetime_.get_token();}
+
+    [[nodiscard]] std::optional<g::Scope> scope(Id chooser) const {
+        const auto c=readVisible();
+        if(!c || !live() || !chooser || c->view.project!=project_ || !c->view.instance || !c->view.media) return {};
+        return g::Scope{project_,owner_,chooser,c->view.media};
+    }
+
+    // The controller calls once on its serial/UI owner with the exact
+    // pending native chooser scope. Gate adoption is a prerequisite.
+    [[nodiscard]] Install install(const g::Scope& expected,Acceptance acceptance) noexcept try {
+        if(!live()) return Install::cancelled;
+        std::unique_lock lock(serial_,std::try_to_lock);
+        if(!lock.owns_lock()) return Install::busy;
+        if(!live()) return Install::cancelled;
+        if(expected.project!=project_ || expected.owner!=owner_ || !expected.chooser ||
+           expected.catalog!=media_ || acceptance.selection.scope!=expected ||
+           acceptance.selection.handoff!=expected.chooser || !acceptance.selection.explicitComplete ||
+           !acceptance.selection.rawReadOnly || !acceptance.selection.wetReadOnly ||
+           !acceptance.stillSelected || acceptance.sealed.project!=project_ ||
+           !r::detail::valid(acceptance.sealed)) return Install::invalid;
+        auto prior=std::ranges::find(sources_,acceptance.sealed.take,[](const Source& s){return s.seal.take;});
+        if(prior!=sources_.end()) {
+            if(prior->seal!=acceptance.sealed || prior->objects!=acceptance.selection.objects) return Install::changed;
+            if(media_==limit) return Install::tooMany;
+            auto next=makeSnapshot(media_+1,editorInstance_,editor_?&*editor_:nullptr,sources_.size());
+            prior->current=std::move(acceptance.stillSelected);
+            ++media_;
+            setVisible(std::move(next));
+            return Install::duplicate;
+        }
+        if(sources_.size()>=timeline::maxSources || nextTake_==limit || media_==limit) return Install::tooMany;
+        auto next=makeSnapshot(media_+1,editorInstance_,editor_?&*editor_:nullptr,sources_.size()+1);
+        sources_.push_back({acceptance.sealed,acceptance.selection.objects,++nextTake_,std::move(acceptance.stillSelected)});
+        ++media_;
+        setVisible(std::move(next));
+        return Install::accepted;
+    } catch(...) {return Install::invalid;}
+
+    // All native proof/capture metadata checks take place here, on a
+    // worker. A newer editor, retired owner, or stopped job cannot publish
+    // on the old scope. Owner/UI never waits on this mutex.
+    [[nodiscard]] act::s::Result storage(act::Ticket t,act::Work work) noexcept try {
+        std::scoped_lock lock(serial_);
+        if(!live() || t.stop.stop_requested()) return {act::s::Status::cancelled,{},{}};
+        return std::move(work).run([&]() -> act::Observation {
+            if(!live() || t.stop.stop_requested()) return {};
+            act::Observation result{view(),{},editor_?&*editor_:nullptr};
+            // No supposedly selected sources are manufactured from the
+            // file contents. Omit expired leases rather than replacing them.
+            for(const auto& item:sources_) {
+                if(!live() || t.stop.stop_requested()) return {};
+                if(item.current(t.stop)) result.selectedSources.push_back(item.binding());
+            }
+            return result;
+        });
+    } catch(...) {return {act::s::Status::io,{},{}};}
+
+    // Atomic from the owner's point of view. Finish a matched PilotPanel
+    // open first. Ordinary material selection never changes the editor.
+    [[nodiscard]] bool adopt(const act::View& seen,timeline::Editor replacement) noexcept try {
+        std::unique_lock lock(serial_,std::try_to_lock);
+        if(!lock.owns_lock() || !live() || seen!=view() || editorInstance_==limit) return false;
+        auto next=makeSnapshot(media_,editorInstance_+1,&replacement,sources_.size());
+        editor_=std::move(replacement);
+        ++editorInstance_;setVisible(std::move(next));
+        return true;
+    } catch(...) {return false;}
+
+    // An explicit New-from-take command can seed an editor. The controller
+    // does not call this on media selection or on workspace construction.
+    [[nodiscard]] bool newFromOnlySource() noexcept try {
+        std::unique_lock lock(serial_,std::try_to_lock);
+        if(!lock.owns_lock() || !live() || editor_ || sources_.size()!=1 ||
+           editorInstance_==limit) return false;
+        const auto stamp=sources_[0].binding().current;
+        const std::array stamps{stamp};
+        const std::array clips{timeline::Clip{1,stamp,{0,stamp.frames},0}};
+        auto draft=timeline::Editor::create(stamp.rate,clips,stamps);
+        if(!draft) return false;
+        auto next=makeSnapshot(media_,editorInstance_+1,&*draft,sources_.size());
+        editor_=std::move(*draft);++editorInstance_;setVisible(std::move(next));return true;
+    } catch(...) {return false;}
+
+private:
+    struct Source {
+        r::Fields seal;
+        g::Objects objects;
+        Id id{};
+        AtWorker current;
+        [[nodiscard]] act::s::d::Binding binding() const noexcept {
+            return {seal.take,seal.incarnation,seal.rawPcm,seal.wetPcm,{id,seal.incarnation,seal.rate,seal.firstFrame,seal.frames}};
+        }
+    };
+    static constexpr Id limit=std::numeric_limits<Id>::max();
+    [[nodiscard]] act::View view() const noexcept {return {project_,editorInstance_,editor_?editor_->revision():0,media_};}
+    [[nodiscard]] std::shared_ptr<const Snapshot> makeSnapshot(Id media,Id instance,const timeline::Editor* e,
+                                                                 std::size_t sources) const {
+        std::vector<timeline::Clip> clips;
+        if(e && !e->clips().empty()) clips.assign(e->clips().begin(),e->clips().end());
+        return std::make_shared<const Snapshot>(Snapshot{{project_,instance,e?e->revision():0,media},sources,std::move(clips)});
+    }
+    void publish() noexcept try { setVisible(makeSnapshot(media_,editorInstance_,nullptr,0)); }
+    catch(...) {closed_.store(true);}
+    // Snapshot lock covers only copying/swapping a shared pointer; neither
+    // disk I/O nor editor access occurs under it. Apple libc++ lacks the
+    // C++20 atomic<shared_ptr<T>> specialization.
+    [[nodiscard]] std::shared_ptr<const Snapshot> readVisible() const {
+        std::scoped_lock lock(projection_);
+        return visible_;
+    }
+    void setVisible(std::shared_ptr<const Snapshot> next) {
+        std::scoped_lock lock(projection_);
+        visible_.swap(next);
+    }
+    r::Key project_;
+    Id owner_{},editorInstance_{1},media_{1},nextTake_{};
+    std::optional<timeline::Editor> editor_;
+    std::vector<Source> sources_;
+    std::stop_source lifetime_;
+    std::mutex serial_;
+    std::atomic<bool> closed_{};
+    mutable std::mutex projection_;
+    std::shared_ptr<const Snapshot> visible_;
+};
+}
+#endif
