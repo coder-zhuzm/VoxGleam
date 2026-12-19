@@ -546,7 +546,8 @@ private:
                 std::shared_ptr<ReviewedCaptureFolder> held;
                 const bool reviewedDialog=safe->nativeDialogs_
 #if (defined(VOXGLEAM_BUILD_PAIRED_REVIEW_GUI_FIXTURE) && VOXGLEAM_BUILD_PAIRED_REVIEW_GUI_FIXTURE) || \
-    (defined(VOXGLEAM_BUILD_PAIRED_EXPORT_GUI_FIXTURE) && VOXGLEAM_BUILD_PAIRED_EXPORT_GUI_FIXTURE)
+    (defined(VOXGLEAM_BUILD_PAIRED_EXPORT_GUI_FIXTURE) && VOXGLEAM_BUILD_PAIRED_EXPORT_GUI_FIXTURE) || \
+    (defined(VOXGLEAM_BUILD_WHOLE_WET_EXPORT_GUI_FIXTURE) && VOXGLEAM_BUILD_WHOLE_WET_EXPORT_GUI_FIXTURE)
                     || bool(safe->review_) // synthetic host still needs explicit chooser plus a real private pin
 #endif
                     ;
