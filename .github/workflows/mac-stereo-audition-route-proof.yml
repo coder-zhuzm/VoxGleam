@@ -1,0 +1,41 @@
+name: Apple Silicon exact stereo audition route proof
+'on':
+  push:
+    branches: ['verify/mac-stereo-audition-route-20261220']
+permissions:
+  contents: read
+jobs:
+  route:
+    runs-on: xcode-27
+    timeout-minutes: 12
+    env:
+      EXACT_SOURCE: '332adcd2509512b07e36cdc1eabb0599fd73bf93'
+      EXACT_TREE: '07d20285360afa6376e849f0df0aab0d7ef1d3fd'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check exact source and run device-free route with actual stereo rendering
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(uname -m)" = arm64
+          case "$(xcrun --sdk macosx --show-sdk-version)" in 27|27.*) ;; *) exit 2;; esac
+          test "$(git rev-parse HEAD^1)" = "$EXACT_SOURCE"
+          test "$(git rev-parse 'HEAD^1^{tree}')" = "$EXACT_TREE"
+          test "$(git diff --name-status HEAD^1 HEAD)" = "$(printf 'A\t%s' '.github/workflows/mac-stereo-audition-route-proof.yml')"
+          printf 'source %s tree %s\n' "$EXACT_SOURCE" "$EXACT_TREE"
+          if git grep -n 'timeline_stereo_audition_route.hpp' -- CMakeLists.txt apps/desktop/CMakeLists.txt apps/desktop/main.cpp; then exit 1; fi
+          root="$(mktemp -d "$RUNNER_TEMP/vg-stereo-route.XXXXXXXX")"
+          cxx() { xcrun --sdk macosx clang++ -std=c++20 -arch arm64 -mmacosx-version-min=27.0 -O2 -Wall -Wextra -Wpedantic -Werror -pthread -I. -Icore/dsp/include "$@"; }
+          for rel in tests/playback/timeline_stereo_packet_fixture.cpp tests/desktop/timeline_stereo_audition_route_fixture.cpp tests/desktop/timeline_workbench_audition_owner_fixture.cpp; do
+            name="$(basename "$rel" .cpp)"
+            cxx "$rel" -o "$root/$name"
+            test "$(/usr/bin/lipo -archs "$root/$name")" = arm64
+            /usr/bin/nm -u "$root/$name" > "$root/$name.imports"
+            if grep -E 'AudioComponent(FindNext|InstanceNew)|AudioOutputUnit(Start|Stop)|AudioUnit(Initialize|Render)|AudioDevice(Start|Stop|CreateIOProcID)|AudioQueue(Start|New)|AudioServicesPlaySystemSound|OBJC_CLASS_.*(AVCaptureDevice|AVCaptureSession|AVAudioEngine|AVAudioRecorder|AVAudioPlayer)' "$root/$name.imports"; then exit 1; fi
+            "$root/$name"
+          done
+          printf '%s\n' 'No product launch or native audio device; synthetic output only.'
