@@ -115,9 +115,15 @@ public:
                 reinterpret_cast<Token>(buffer.mData)%alignof(float)) return invalid();
             out[i]=static_cast<float*>(buffer.mData);
         }
-        if (!Route::render(key,out.data(),data->mNumberBuffers,frames) && flags)
-            *flags|=kAudioUnitRenderAction_OutputIsSilence;
-        return noErr;
+        if constexpr (requires { Route::renderDevice(key,out.data(),data->mNumberBuffers,frames); }) {
+            const auto outcome=Route::renderDevice(key,out.data(),data->mNumberBuffers,frames);
+            if (flags && outcome!=SubmitBlock::audio) *flags|=kAudioUnitRenderAction_OutputIsSilence;
+            return outcome==SubmitBlock::drop?kAudio_ParamError:noErr;
+        } else {
+            if (!Route::render(key,out.data(),data->mNumberBuffers,frames) && flags)
+                *flags|=kAudioUnitRenderAction_OutputIsSilence;
+            return noErr; // preserve the old Analysis callback behavior
+        }
     }
 private:
     template<class T> bool set(AudioUnitPropertyID p,AudioUnitScope scope,UInt32 bus,const T& value) {

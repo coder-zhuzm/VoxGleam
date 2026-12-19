@@ -5,6 +5,9 @@ namespace voxgleam::playback::mac_pair_output { class CallbackLease; }
 namespace voxgleam::playback::mac_output {
 class Lease;
 
+// The optional paired native ABI distinguishes silence from a dropped block.
+enum class SubmitBlock { audio, silence, drop };
+
 // Both explicit AUHAL playback owners use this process-local slot. This
 // excludes Analysis and paired playback, but is NOT a capture or live-rack
 // grant. Paired playback must additionally hold the real Workbench lease.

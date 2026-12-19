@@ -129,34 +129,43 @@ public:
         if (key) active_.compare_exchange_strong(key,0);
     }
     static bool render(Token key,float* const* out,unsigned channels,unsigned frames) noexcept {
+        return renderDevice(key,out,channels,frames)==mac_output::SubmitBlock::audio;
+    }
+    static mac_output::SubmitBlock renderDevice(Token key,float* const* out,
+                                                 unsigned channels,unsigned frames) noexcept {
+        using enum mac_output::SubmitBlock;
         if (!out || channels!=2 || !frames || frames>detail::maxFrames || !out[0] || !out[1]) {
             revoke(key);
-            return false; // invalid buffers are never submitted
+            return drop; // no reliable output shape to clear
         }
-        const auto silence=[&]() noexcept {
+        // Do not touch stale or competing buffers: those pointers may also
+        // be held by a current native callback. AUHAL must drop, not submit.
+        if (!key || active_.load()!=key) return drop;
+        if (rendering_.test_and_set()) { revoke(key); return drop; }
+        struct Unpin { ~Unpin(){ rendering_.clear(); } } unpin;
+        const auto clearOwned=[&]() noexcept {
             std::fill_n(out[0],frames,0.f);
             std::fill_n(out[1],frames,0.f);
-            return false;
+            return drop;
         };
-        if (!key || active_.load()!=key) return silence();
-        if (rendering_.test_and_set()) { revoke(key); return silence(); }
-        struct Unpin { ~Unpin(){ rendering_.clear(); } } unpin;
-        if (active_.load()!=key) return silence();
+        if (active_.load()!=key) return clearOwned();
         auto* owner=current_.load();
-        if (!owner || !owner->pair_) { revoke(key); return silence(); }
+        if (!owner || !owner->pair_) { revoke(key); return clearOwned(); }
+        auto next=owner->cursor_; // do not commit a failed or invalidated block
         const auto block=renderSealedPair(*owner->pair_,owner->ticket_,owner->lane_.load(),
-                      {owner->playing_.load(),std::nullopt},owner->rate_,owner->cursor_,
+                      {owner->playing_.load(),std::nullopt},owner->rate_,next,
                       {out[0],frames},{out[1],frames});
-        if (active_.load()!=key) return silence();
+        if (active_.load()!=key) return clearOwned();
         if (!block.canSubmit() ||
             (block.status!=PairBlockStatus::rendered && block.status!=PairBlockStatus::endOfTake &&
              block.status!=PairBlockStatus::paused)) {
             revoke(key);
-            return silence();
+            return clearOwned();
         }
-        owner->position_.store(owner->cursor_.nextFrame);
+        owner->cursor_=next;
+        owner->position_.store(next.nextFrame);
         if (block.status==PairBlockStatus::endOfTake) owner->playing_.store(false);
-        return block.renderedFrames!=0; // AUHAL sets the silence flag for a full zero block
+        return block.renderedFrames?audio:silence;
     }
 
 private:

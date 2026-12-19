@@ -91,6 +91,12 @@ auto render(mp::CallbackLease::Token token=Fake::cookie) {
 template<class T> void silent(T output,const char* reason) {
     check(std::ranges::all_of(output,[](float q){return q==0;}),reason);
 }
+void dropped(mp::CallbackLease::Token key,const char* reason) {
+    std::array<float,2> outputs{9,8};
+    float* lanes[]{outputs.data(),outputs.data()+1};
+    check(mp::CallbackLease::renderDevice(key,lanes,2,1)==old::SubmitBlock::drop &&
+          outputs==std::array{9.f,8.f},reason);
+}
 
 void ownership() {
     Owner owner;
@@ -134,7 +140,7 @@ void ownership() {
     check(owner.play(pick,ticket,pair,Lane::printedVocal,1,grant,true)==PlayResult::playing &&
           Fake::cookie!=stale,"explicit replay gets a new token and start position");
     mp::CallbackLease::revoke(stale);
-    silent(render(stale),"late callback is silent");
+    dropped(stale,"late callback is dropped without touching current buffers");
     check(render()==std::array{.125f,.1875f,-.0625f,-.09375f},"late token cannot revoke current");
     check(owner.stop(),"normal replay close");
 }
@@ -159,7 +165,7 @@ void faults() {
     Fake::failStart=Fake::failClose=true;
     check(owner.play(renewed,ticket,pair,Lane::printedVocal,0,grant,true)==PlayResult::quarantined &&
           owner.open() && !owner.playing(),"partial start is positively quarantined");
-    silent(render(),"failed opening callback cannot leak audio");
+    dropped(Fake::cookie,"failed opening callback cannot submit");
     Fake::failStart=Fake::failClose=false;
     check(owner.stop() && !owner.open() &&
             owner.play(renewed,ticket,pair,Lane::rawInput,0,grant,true)==PlayResult::unavailable,
@@ -175,7 +181,7 @@ void faults() {
     Fake::failClose=true;
     check(!owner.service(ticket) && owner.open() && !owner.playing() &&
           !pinned.expired() && !host.expired(),"revoked grant retains source and transport until drain");
-    silent(render(),"late in quarantine remains silent");
+    dropped(Fake::cookie,"late callback in quarantine cannot submit");
     check(owner.refresh(true).empty(),"no replacement route before positive close");
     Fake::failClose=false;
     check(owner.stop() && !owner.open() && pinned.expired() && host.expired(),"positive drain releases both");
@@ -185,8 +191,10 @@ void faults() {
           std::make_shared<Grant>(known),true)==PlayResult::playing,"exact play after recovery");
     std::array<float,2> aliased{9,9};
     float* out[]{aliased.data(),aliased.data()};
-    check(!mp::CallbackLease::render(Fake::cookie,out,2,2) && !owner.playing(),"illegal aliased lanes fault");
-    silent(aliased,"bad callback clears bounded buffers");
+    const auto before=owner.position();
+    check(mp::CallbackLease::renderDevice(Fake::cookie,out,2,2)==old::SubmitBlock::drop &&
+          !owner.playing() && owner.position()==before,"aliased lanes fault with no cursor movement");
+    silent(aliased,"active rendering owner clears bounded output it can safely own");
     check(owner.service(ticket) && !owner.open(),"fault detaches route, never restarts");
 }
 
@@ -226,11 +234,20 @@ void nativeAbi() {
     NativeBlock b;
     check(b.emit(Fake::cookie)==noErr && !(b.flags&kAudioUnitRenderAction_OutputIsSilence) &&
           b.l[0]==.0625f && b.r[0]==-.03125f,"actual planar ABI preserves Wet stereo channels");
+    const auto before=owner.position();
+    b.d.mBuffers[1].mData=b.l.data();
+    check(b.emit(Fake::cookie)==kAudio_ParamError && !owner.playing() &&
+          owner.position()==before && b.l[0]==0 && b.r[0]==-.03125f,
+          "AUHAL drops aliased native buffers and clears only callback-owned spans");
+    b.d.mBuffers[1].mData=b.r.data();
+    check(b.emit(Fake::cookie)==kAudio_ParamError && b.r[0]==-.03125f &&
+          (b.flags&kAudioUnitRenderAction_OutputIsSilence) && owner.stop(),
+          "stale native callback drops and cannot touch buffers");
+    check(owner.play(pick,ticket,source(),Lane::printedVocal,0,std::make_shared<Grant>(pick),true)
+          ==PlayResult::playing,"new exact native buffer fixture");
     b.d.mBuffers[1].mDataByteSize=3;
-    check(b.emit(Fake::cookie)!=noErr && !owner.playing(),"malformed native bytes revoke");
-    b.d.mBuffers[1].mDataByteSize=sizeof(b.r);
-    check(b.emit(Fake::cookie)==noErr && b.l[0]==0 && b.r[0]==0 &&
-          (b.flags&kAudioUnitRenderAction_OutputIsSilence) && owner.stop(),"revoked native callbacks silent");
+    check(b.emit(Fake::cookie)==kAudio_ParamError && !owner.playing() &&
+          owner.position()==0 && owner.stop(),"malformed native byte metadata drops without cursor movement");
 }
 #endif
 }
