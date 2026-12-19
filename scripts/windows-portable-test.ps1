@@ -54,7 +54,7 @@ $s=Join-Path $work 'proof'
 fetchPinned $j 'https://github.com/juce-framework/JUCE.git' 'd6181bde38d858c283c3b7bf699ce6340c050b5d'
 fetchPinned $e 'https://github.com/jiixyj/libebur128.git' '67b33abe1558160ed76ada1322329b0e9e058b02'
 $cleanroom=Join-Path $PSScriptRoot 'windows-desktop-cleanroom.ps1'
-# Exactly one build and test. The standard app is linked without opt-in device or smoke flags.
+# One native build of the selected, explicit app-level consent QA profile; never request permission in CI.
 & $cleanroom -Source $src -Juce $j -Ebur128 $e -Scratch $s -StaticRuntime
 foreach ($cfg in @('build','meter-build')) {
   $cache=Join-Path $s "$cfg/CMakeCache.txt"
@@ -82,7 +82,7 @@ $stage=Join-Path $work 'stage'
 $extract=Join-Path $work 'extracted'
 $packet=Join-Path $work 'download'
 $short=$pin.Substring(0,7)
-$leaf="VoxGleam-Windows-x64-$short-test.zip"
+$leaf="VoxGleam-Windows-x64-$short-input-consent-listening-QA.zip"
 $zip=Join-Path $packet $leaf
 $licenses=Join-Path $stage 'licenses'
 New-Item -ItemType Directory -Path $stage,$extract,$packet,$licenses | Out-Null
@@ -126,7 +126,10 @@ try {
 $zipHash=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 Set-Content -LiteralPath (Join-Path $packet 'SHA256SUMS.txt') -Value "$zipHash  $leaf" -Encoding ascii
 $notice=@'
-# VoxGleam · 声择 Windows x64 便携试装
+# VoxGleam · 声择 Windows x64 输入权限与盲听联合验收版
+此版本开放分析、A/B/C/D 切换及「定位差异」，并开放「机架 → 音频设备 → 录音输入预览」。Windows 10/11 上点击「刷新麦克风」、明确选中一行，再点「向 Windows 请求麦克风权限」。只观察本程序的 Windows 麦克风许可及同一对象复查，不代表选中设备已经开启，不能录音，也不会上传音频。请不要为试装关闭 Windows 的安全保护。
+试听：在分析页载入干声、生成试听，手选 Windows 输出并切换两个匿名字母。点「定位差异」不会开始播放；没有集中的差异段会保持原位。
+若不想测试麦克风权限，只测文件播放即可。首次允许、拒绝、撤销、换设备及耳机实听均未在用户真机验证。
 解压 GitHub Actions 外层 ZIP 后，完整解包里面的便携 ZIP。在 Windows x64 图形桌面打开 VoxGleam.exe；ebur128.dll 必须留在同目录。无需安装器，不覆盖旧版。在 PowerShell 使用 Get-FileHash，核对附带的 SHA256SUMS.txt。
 此包未签名，不是正式发布。若系统安全提示阻止运行，保留报错，不全局关闭 Defender 或 SmartScreen。未验用户机器、实体音频设备、第三方宿主或 Server Core。
 '@
