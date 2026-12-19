@@ -1,6 +1,9 @@
 #pragma once
 #include "apps/desktop/completed_vocal_pair_review.hpp"
 #include "apps/desktop/completed_vocal_pair_snapshot.hpp"
+#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+#include "apps/desktop/mac_vocal_pair_export_dialog.hpp"
+#endif
 #include "core/playback/mac_paired_output.hpp"
 #include "core/recording/mac_capture_bridge.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -52,13 +55,13 @@ private: Owner owner_;
 
 // Snapshot a versioned command at press; dispatch the same command at
 // release. No native action through a JUCE deferred, unversioned trigger.
-class Button final : public juce::TextButton {
+template<class Gesture> class ScopedButton final : public juce::TextButton {
 public:
-    std::function<std::optional<review::Controller::Gesture>()> prepare;
-    std::function<void(const review::Controller::Gesture&)> invoke;
+    std::function<std::optional<Gesture>()> prepare;
+    std::function<void(const Gesture&)> invoke;
     void mouseDown(const juce::MouseEvent& e) override {mouse_=pin();juce::TextButton::mouseDown(e);}
     void mouseUp(const juce::MouseEvent& e) override {
-        auto self=juce::Component::SafePointer<Button>(this);
+        auto self=juce::Component::SafePointer<ScopedButton>(this);
         juce::TextButton::mouseUp(e);
         if(self) self->mouse_.reset();
     }
@@ -74,14 +77,13 @@ public:
     void focusLost(FocusChangeType cause) override {key_.reset();juce::TextButton::focusLost(cause);}
     void visibilityChanged() override {if(!isShowing()) {key_.reset();mouse_.reset();}}
 private:
-    using Gesture=review::Controller::Gesture;
     [[nodiscard]] std::optional<Gesture> pin() const {return isShowing() && isEnabled() && prepare?prepare():std::nullopt;}
     void clicked() override {submit(std::exchange(mouse_,std::nullopt));}
     void submit(std::optional<Gesture> gesture) {
         if(isShowing() && isEnabled() && gesture && invoke) {auto call=invoke;call(*gesture);}
     }
     std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override {
-        const auto self=juce::Component::SafePointer<Button>(this);
+        const auto self=juce::Component::SafePointer<ScopedButton>(this);
         juce::AccessibilityActions a;
         a.addAction(juce::AccessibilityActionType::press,[self]{if(self) self->submit(self->pin());});
         return std::make_unique<juce::AccessibilityHandler>(*this,juce::AccessibilityRole::button,std::move(a));
@@ -89,6 +91,8 @@ private:
     std::optional<Gesture> mouse_,key_;
     int code_{};
 };
+
+using Button=ScopedButton<review::Controller::Gesture>;
 
 class Workspace final : public juce::Component {
 public:
@@ -98,7 +102,11 @@ public:
 #endif
     using Eligible=std::function<bool()>;
     using Acquire=std::function<std::shared_ptr<const native::ExclusiveLease>(const readback::Ticket&,native::Selection)>;
-    Workspace(std::shared_ptr<Bridge> bridge,std::unique_ptr<OutputPort> output,Eligible eligible,Acquire acquire)
+    Workspace(std::shared_ptr<Bridge> bridge,std::unique_ptr<OutputPort> output,Eligible eligible,Acquire acquire
+#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+              ,mac_vocal_pair_export::Dialog::Acquire acquireExport={}
+#endif
+              )
         : owner_(nextOwner()), logic_(owner_), bridge_(std::move(bridge)), output_(std::move(output)),
           eligible_(std::move(eligible)),acquire_(std::move(acquire)) {
         setComponentID("raw.pair-review");
@@ -125,16 +133,46 @@ public:
             refresh();
         };
         position_.onValueChange=[this]{
-            if (position_.isMouseButtonDown() || seek_ || !position_.hasKeyboardFocus(false)) return;
+            if (position_.isMouseButtonDown() || seek_ || exportEngaged() || !position_.hasKeyboardFocus(false)) return;
             const auto frame=std::uint64_t(position_.getValue());
             const auto f=facts();
             if(auto g=logic_.press(seek,f,frame)) if(auto c=logic_.release(*g,f,true)) act(*c);
         };
+#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+        if(acquireExport) {
+            export_=std::make_unique<mac_vocal_pair_export::Dialog>(*this,[this]() -> std::optional<mac_vocal_pair_export::Source> {
+                if(!loaded_ || !claims(loadedTicket_) || hasOutput() || choosing_) return {};
+                return mac_vocal_pair_export::Source{loadedTicket_,loaded_};
+            },std::move(acquireExport));
+            export_->changed=[this]{refresh();};
+            addAndMakeVisible(exportButton_);exportButton_.setComponentID("raw.review.export");
+            exportButton_.setButtonText(t("另存湿声片段…"));
+            exportButton_.prepare=[this]() -> std::optional<readback::Ticket> {
+                if(!readyToExport()) return {};
+                return loadedTicket_;
+            };
+            exportButton_.invoke=[this](const auto& pressed){if(readyToExport()) export_->begin(pressed);};
+        }
+#endif
     }
     ~Workspace() override {
         worker_.request_stop(); // the worker knows only the immutable claim and its stop token
         // Output::~Output consumes close or quarantines the entire exact
         // route including the shared Authority token. No UI callback after us.
+    }
+    [[nodiscard]] bool exportBusy() const noexcept {
+#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+        return export_ && export_->busy();
+#else
+        return false;
+#endif
+    }
+    [[nodiscard]] bool exportEngaged() const noexcept {
+#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+        return export_ && export_->engaged();
+#else
+        return false;
+#endif
     }
     [[nodiscard]] bool hasOutput() const noexcept {return output_ && output_->open();}
     [[nodiscard]] bool waitingForRetry() const noexcept {return quarantined_ && hasOutput();}
@@ -146,7 +184,10 @@ public:
     }
     void enter() {accept_=true;refresh();}
     void depart() {
-        if(!accept_) return; // no timer-based retry after an uncertain close
+        if(!accept_ || exportBusy()) return; // wait for the approved write before leaving
+#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+        if(export_) export_->dismiss();
+#endif
         accept_=false; seek_.reset(); ++chooserSerial_;
         if(choosing_) {choosing_=false;juce::PopupMenu::dismissAllActiveMenus();}
         pick_.reset();pickFailed_=false;
@@ -155,10 +196,18 @@ public:
         refresh();
     }
     void tick() {
+#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+        if(export_) export_->tick();
+#endif
         const auto s=summary();
         const auto current=s?ticket(*s):readback::Ticket{};
         if(pending_.valid() && pending_!=current) {worker_.request_stop();pending_={};}
-        if(loaded_ && loadedTicket_!=current) {loaded_.reset();loadedTicket_={};}
+        if(loaded_ && loadedTicket_!=current && !exportBusy()) {
+#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+            if(export_) {export_->dismiss();export_->clear();}
+#endif
+            loaded_.reset();loadedTicket_={};
+        }
         if(hasOutput() && !quarantined_) {
             const auto same=current==bound_.take && canRemainMounted();
             if(!output_->service(same?current:readback::Ticket{})) {quarantined_=true;resetPick();}
@@ -174,6 +223,9 @@ public:
         auto r=getLocalBounds().reduced(8,2);
         auto top=r.removeFromTop(26);
         load_.setBounds(top.removeFromRight(105).reduced(1));
+#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+        if(export_) exportButton_.setBounds(top.removeFromRight(135).reduced(1));
+#endif
         source_.setBounds(top);
         auto row=r.removeFromTop(31);
         raw_.setBounds(row.removeFromLeft(52).reduced(1));wet_.setBounds(row.removeFromLeft(52).reduced(1));
@@ -213,7 +265,7 @@ private:
         f.route=!output_?review::Route::notAttached:pick_?review::Route::offered:
                 pickFailed_?review::Route::stale:review::Route::unselected;
         if(pick_) f.explicitOutput=endpoint(*pick_);
-        f.mayAcquireOutput=canRemainMounted() && !hasOutput() && !choosing_;
+        f.mayAcquireOutput=canRemainMounted() && !hasOutput() && !choosing_ && !exportEngaged();
         f.playback=bound_;
         if(hasOutput()) f.playback.state=quarantined_?review::Motion::quarantined:
                           output_->playing()?review::Motion::playing:review::Motion::opening;
@@ -235,6 +287,10 @@ private:
         const auto s=summary();return s && ticket(*s)==t;
     }
     void act(const review::Intent& c) {
+        if(exportEngaged()) return;
+#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+        if(export_) export_->clear();
+#endif
         using enum review::Action;
         if(c.action==stop) {
             if(hasOutput() && bound_.lease==c.playbackLease && bound_.take==c.take && bound_.output==c.output)
@@ -320,17 +376,29 @@ private:
             if(quarantined_) resetPick();
         } else if(result!=native::PlayResult::playing) resetPick();
     }
+#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+    [[nodiscard]] bool readyToExport() const {
+        return export_ && !exportEngaged() && loaded_ && claims(loadedTicket_) && !hasOutput() && !choosing_;
+    }
+#endif
     void refresh() {
         const auto s=logic_.present(facts());
         source_.setText(t(review::label(s.source)),juce::dontSendNotification);
-        route_.setText(t(review::label(s.output)),juce::dontSendNotification);
+        auto note=t(review::label(s.output));juce::String tooltip;
+#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+        if(export_) {
+            exportButton_.setEnabled(readyToExport());
+            if(export_->status().isNotEmpty()) {note=export_->status();tooltip=export_->detail();}
+        }
+#endif
+        route_.setText(note,juce::dontSendNotification);route_.setTooltip(tooltip);
         for(auto [button,enabled]:std::array<std::pair<Button*,bool>,6>{{{&load_,s.load},{&raw_,s.raw},{&wet_,s.wet},
-             {&devices_,s.chooseOutput},{&play_,s.play},{&stop_,s.stop}}}) button->setEnabled(enabled);
+             {&devices_,s.chooseOutput},{&play_,s.play},{&stop_,s.stop}}}) button->setEnabled(enabled && !exportEngaged());
         stop_.setButtonText(t(waitingForRetry()?"重试关闭输出":"停止"));
         devices_.setButtonText(pick_?juce::String::fromUTF8(pick_->name.c_str()):t("选择输出"));
         raw_.setToggleState(s.lane==readback::Lane::rawInput,juce::dontSendNotification);
         wet_.setToggleState(s.lane==readback::Lane::printedVocal,juce::dontSendNotification);
-        position_.setEnabled(s.seek);
+        position_.setEnabled(s.seek && !exportEngaged());
         if(!seek_) {position_.setRange(0.,double(s.frames?s.frames:1),1.);position_.setValue(double(s.frame),juce::dontSendNotification);}
         cursor_.setText(s.rate?juce::String(double(s.frame)/s.rate,2)+" / "+juce::String(double(s.frames)/s.rate,1)+" s":"",
                         juce::dontSendNotification);
@@ -351,6 +419,10 @@ private:
     readback::Lane lane_{readback::Lane::rawInput};
     bool accept_{},quarantined_{},choosing_{},pickFailed_{};
     Button load_,raw_,wet_,devices_,play_,stop_;
+#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+    std::unique_ptr<mac_vocal_pair_export::Dialog> export_;
+    ScopedButton<readback::Ticket> exportButton_;
+#endif
     juce::Label source_,route_,cursor_;
     juce::Slider position_;
 };

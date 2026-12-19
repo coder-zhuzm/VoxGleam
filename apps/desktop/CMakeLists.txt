@@ -3,6 +3,10 @@ option(VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP "Build the separate Apple Silicon cla
 option(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL "Enable transient snapshot diagnosis in the combined Mac trial only" OFF)
 option(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE "Build the separate macOS RAW + processed-vocal developer trial" OFF)
 option(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW "Build the separate Mac paired vocal record + review preview" OFF)
+option(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW "Build the separate Mac post-record Wet range export preview" OFF)
+if(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW AND NOT VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW)
+  message(FATAL_ERROR "Wet range export requires the separate opt-in Mac paired Review profile.")
+endif()
 if(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW AND
    (NOT VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE OR VOXGLEAM_ENABLE_MAC_LIVE_RACK))
   message(FATAL_ERROR "Paired review requires the independent non-live paired recording trial profile.")
@@ -31,7 +35,12 @@ if(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP OR VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP)
   if(NOT CMAKE_OBJCXX_COMPILER_LOADED)
     enable_language(OBJCXX)
   endif()
-  if(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW)
+  if(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW)
+    set(_vg_rack_desktop_identity PRODUCT_NAME "VoxGleam Wet Export Preview"
+      BUNDLE_ID "app.voxgleam.desktop.wet-export-preview"
+      MICROPHONE_PERMISSION_ENABLED TRUE
+      MICROPHONE_PERMISSION_TEXT "Records paired vocals only after explicit input selection and Record. Reviews on an explicitly chosen output and saves requested Wet excerpts as new WAV files. No monitoring or streaming.")
+  elseif(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW)
     set(_vg_rack_desktop_identity PRODUCT_NAME "VoxGleam Vocal Review Preview"
       BUNDLE_ID "app.voxgleam.desktop.vocal-review-preview"
       MICROPHONE_PERMISSION_ENABLED TRUE
@@ -58,6 +67,9 @@ endif()
 juce_add_gui_app(VoxGleamDesktop COMPANY_NAME "VoxGleam" ${_vg_rack_desktop_identity})
 unset(_vg_rack_desktop_identity)
 target_sources(VoxGleamDesktop PRIVATE main.cpp)
+if(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW)
+  target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW=1)
+endif()
 if(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW)
   target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW=1)
 endif()
@@ -359,6 +371,23 @@ if(VOXGLEAM_BUILD_PAIRED_REVIEW_GUI_FIXTURE)
     VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE=1 VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW=1
     VOXGLEAM_BUILD_PAIRED_REVIEW_GUI_FIXTURE=1)
   target_link_libraries(VGMacPairedReviewFixture PRIVATE juce::juce_gui_basics)
+endif()
+
+option(VOXGLEAM_BUILD_PAIRED_EXPORT_GUI_FIXTURE "Build the Wet export window with synthetic recording and output only" OFF)
+if(VOXGLEAM_BUILD_PAIRED_EXPORT_GUI_FIXTURE)
+  if(NOT BUILD_TESTING OR NOT (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    message(FATAL_ERROR "The Wet export fixture needs a graphical macOS or Linux test environment.")
+  endif()
+  juce_add_gui_app(VGMacWetExportFixture PRODUCT_NAME "VoxGleam synthetic Wet export fixture")
+  target_sources(VGMacWetExportFixture PRIVATE
+    "${PROJECT_SOURCE_DIR}/tests/desktop/mac_vocal_pair_export_mount_fixture.cpp")
+  target_include_directories(VGMacWetExportFixture PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+  target_compile_features(VGMacWetExportFixture PRIVATE cxx_std_20)
+  target_compile_definitions(VGMacWetExportFixture PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+    VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE=1 VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW=1
+    VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW=1 VOXGLEAM_BUILD_PAIRED_REVIEW_GUI_FIXTURE=1
+    VOXGLEAM_BUILD_PAIRED_EXPORT_GUI_FIXTURE=1)
+  target_link_libraries(VGMacWetExportFixture PRIVATE juce::juce_gui_basics)
 endif()
 
 option(VOXGLEAM_BUILD_DIRECTION_PICKER_WORKSPACE_FIXTURE "Build the Linux synthetic endpoint picker workspace" OFF)

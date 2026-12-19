@@ -182,7 +182,7 @@ public:
               {}, // Manual System Settings guidance only; never launch an external app.
               [this]{return acquire();}
 #if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
-              ,[this]{return !review_ || !review_->hasOutput();}
+              ,[this]{return !review_ || (!review_->hasOutput() && !review_->exportEngaged());}
 #endif
           })),
           panel_(host_,offerSavedPathCopy,vocalPair_) {
@@ -202,7 +202,16 @@ public:
                     if(!saved || saved->intent!=take.intent || saved->lease!=take.lease)
                         return std::shared_ptr<const mac_vocal_pair_review::native::ExclusiveLease>{};
                     return authority_.acquireReview(take,selected);
-                });
+                }
+#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+                ,[this](const auto& take)->Bridge::Lease {
+                    if(!reviewEligible()) return {};
+                    const auto saved=bridge_->savedVocalPairSummary(take.savedVersion);
+                    if(!saved || saved->intent!=take.intent || saved->lease!=take.lease) return {};
+                    return authority_.acquire(); // same Workbench authority through save completion
+                }
+#endif
+                );
             addChildComponent(*review_);
             setNote(t("录后回听另需手选输出；录音时不播放、不监听。"));
         }
@@ -358,6 +367,12 @@ private:
     }
     void beginDeparture(bool quitting,Completion action) {
         if (!action) return;
+#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+        if(review_ && review_->exportBusy()) {
+            setNote(t("正在另存湿声，等完成后再切页或退出。"));
+            return;
+        }
+#endif
 #if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
         leaveSnapshotPane();
 #endif
@@ -520,7 +535,8 @@ private:
 #if (defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) || (defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL)
                 std::shared_ptr<ReviewedCaptureFolder> held;
                 const bool reviewedDialog=safe->nativeDialogs_
-#if defined(VOXGLEAM_BUILD_PAIRED_REVIEW_GUI_FIXTURE) && VOXGLEAM_BUILD_PAIRED_REVIEW_GUI_FIXTURE
+#if (defined(VOXGLEAM_BUILD_PAIRED_REVIEW_GUI_FIXTURE) && VOXGLEAM_BUILD_PAIRED_REVIEW_GUI_FIXTURE) || \
+    (defined(VOXGLEAM_BUILD_PAIRED_EXPORT_GUI_FIXTURE) && VOXGLEAM_BUILD_PAIRED_EXPORT_GUI_FIXTURE)
                     || bool(safe->review_) // synthetic host still needs explicit chooser plus a real private pin
 #endif
                     ;
