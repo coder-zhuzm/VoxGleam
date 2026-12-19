@@ -1,0 +1,44 @@
+name: Apple Silicon paired source and project host proof
+on:
+  push:
+    branches: ['verify/mac-paired-nofollow-20261220']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact source and disposable APFS readback
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD^1)" = 603dfcf4a5fa5a806cd4dc84a3f74c0f770ab40d
+          test "$(git rev-parse 'HEAD^1^{tree}')" = 8328c321ccfa1da785d93872d280b253710f876f
+          test "$(git diff --name-only HEAD^1 HEAD)" = '.github/workflows/mac-project-paired-apfs-proof.yml'
+          work="$(mktemp -d "$RUNNER_TEMP/vg-apfs.XXXXXXXX")"
+          work="$(cd "$work" && pwd -P)"
+          mkdir -m 700 "$work/media" "$work/session"
+          chmod -N "$work/media" "$work/session"
+          chmod 700 "$work/media" "$work/session"
+          xcrun -sdk macosx clang++ -std=c++20 -O2 -I. -Icore/dsp/include tests/recording/native_paired_take_reader_darwin_fixture.cpp -o "$work/pair-proof"
+          "$work/pair-proof" publish "$work/media"
+          "$work/pair-proof" reopen "$work/media"
+          xcrun -sdk macosx clang++ -std=c++20 -O2 -I. -Icore/dsp/include tests/desktop/timeline_selected_pair_session_fixture.cpp -o "$work/host-proof"
+          "$work/host-proof" "$work/session"
+      - name: Compile the real opt-in Mac controller without launching it
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          juce="$RUNNER_TEMP/paired-juce"
+          git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          printf '%s\n' '#include "apps/desktop/mac_timeline_project_controller.hpp"' > "$RUNNER_TEMP/controller.cpp"
+          xcrun -sdk macosx clang++ -std=c++20 -fsyntax-only -I. -Icore/dsp/include -I"$juce/modules" -DJUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 -DJUCE_USE_CURL=0 -DJUCE_WEB_BROWSER=0 -DVOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT=1 "$RUNNER_TEMP/controller.cpp"
