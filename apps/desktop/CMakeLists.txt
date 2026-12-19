@@ -1,3 +1,17 @@
+option(VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT "Build the separate macOS file-only linked-edit workspace preview" OFF)
+if(VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT AND
+   (NOT APPLE OR NOT CMAKE_HOST_APPLE OR NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR
+    NOT CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$" OR
+    NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
+    CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS "27.0" OR
+    CMAKE_OSX_DEPLOYMENT_TARGET VERSION_GREATER_EQUAL "28.0" OR
+    VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP OR VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP OR
+    VOXGLEAM_BUILD_MAC_LIVE_LAB OR VOXGLEAM_ENABLE_MAC_ANALYSIS_OUTPUT OR
+    VOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE OR VOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER OR
+    VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE OR VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD OR
+    VOXGLEAM_ENABLE_DESKTOP_SMOKE OR VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION))
+  message(FATAL_ERROR "Timeline Preview requires native macOS 27 arm64, separate from audio, device, capture, startup-guard and smoke profiles.")
+endif()
 option(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP "Build the separate Apple Silicon raw-capture test app" OFF)
 option(VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP "Build the separate Apple Silicon classic-rack plus capture test app" OFF)
 option(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL "Enable transient snapshot diagnosis in the combined Mac trial only" OFF)
@@ -79,6 +93,9 @@ if(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP OR VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP)
       MICROPHONE_PERMISSION_ENABLED TRUE
       MICROPHONE_PERMISSION_TEXT "Test recording only, after choosing an input and explicitly clicking Record.")
   endif()
+elseif(VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT)
+  set(_vg_rack_desktop_identity PRODUCT_NAME "VoxGleam Timeline Preview"
+    BUNDLE_ID "app.voxgleam.desktop.timeline-project-preview")
 else()
   voxgleam_mac_lab_app_args(_vg_rack_desktop_identity)
 endif()
@@ -88,6 +105,9 @@ target_sources(VoxGleamDesktop PRIVATE main.cpp)
 if(VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW)
   target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_ENABLE_MAC_WHOLE_WET_EXPORT_PREVIEW=1
     VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE=1)
+endif()
+if(VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT)
+  target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT=1)
 endif()
 if(VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW)
   target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_ENABLE_MAC_WET_BACKING_EXPORT_PREVIEW=1)
@@ -594,4 +614,17 @@ if(VOXGLEAM_BUILD_MAC_SELECTION_FIXTURE)
   target_link_libraries(vg_mac_selection PRIVATE juce::juce_gui_basics juce::juce_audio_formats
     ${VOX_DESKTOP_CORE_AUDIO} ${VOX_DESKTOP_CORE_FOUNDATION} ${CMAKE_DL_LIBS})
   add_test(NAME vg_mac_selection_window COMMAND vg_mac_selection)
+endif()
+
+option(VOXGLEAM_BUILD_TIMELINE_ENTRY_MOUNT_FIXTURE "Build the synthetic no-device linked-edit entry fixture" OFF)
+if(VOXGLEAM_BUILD_TIMELINE_ENTRY_MOUNT_FIXTURE)
+  if(NOT BUILD_TESTING OR NOT (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    message(FATAL_ERROR "The timeline entry fixture needs a graphical macOS or Linux test environment.")
+  endif()
+  juce_add_gui_app(VGTimelineEntryFixture PRODUCT_NAME "VoxGleam synthetic timeline entry fixture")
+  target_sources(VGTimelineEntryFixture PRIVATE "${PROJECT_SOURCE_DIR}/tests/desktop/timeline_project_entry_mount_fixture.cpp")
+  target_include_directories(VGTimelineEntryFixture PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+  target_compile_features(VGTimelineEntryFixture PRIVATE cxx_std_20)
+  target_compile_definitions(VGTimelineEntryFixture PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+  target_link_libraries(VGTimelineEntryFixture PRIVATE juce::juce_gui_basics)
 endif()

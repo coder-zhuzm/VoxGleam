@@ -33,6 +33,13 @@
 #else
 #define VOXGLEAM_HAS_DEVICE_WORKSPACE 0
 #endif
+#if JUCE_MAC && defined(VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT) && VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT
+#include "mac_timeline_project_bootstrap.hpp"
+#include "timeline_project_entry_dialog.hpp"
+#define VG_MAC_TIMELINE_ENTRY 1
+#else
+#define VG_MAC_TIMELINE_ENTRY 0
+#endif
 #include "project.hpp"
 #include "suggestion_panel.hpp"
 #include "recovery_handoff_panel.hpp"
@@ -58,6 +65,10 @@
 #include <iostream>
 
 namespace desktop {
+#if VG_MAC_TIMELINE_ENTRY
+namespace timelineBoot=voxgleam::desktop::mac_timeline_project_bootstrap;
+namespace timelineEntry=voxgleam::desktop::timeline_project_entry;
+#endif
 const auto bg = Colour::fromRGB(15, 25, 28);
 const auto face = Colour::fromRGB(23, 36, 40);
 const auto graph = Colour::fromRGB(12, 22, 25);
@@ -805,6 +816,11 @@ public:
         };
         tab.onClick = [this] { showRack(false); };
         rackTab.onClick = [this] { showRack(true); };
+#if VG_MAC_TIMELINE_ENTRY
+        addAndMakeVisible(timelineTab);
+        timelineTab.setComponentID("workbench.timeline");
+        timelineTab.onClick=[this]{showTimeline();};
+#endif
 #if VOXGLEAM_DESKTOP_SMOKE
         rackPanel.onStateChanged = [this](auto state) {
             if (rackProof_) std::cerr << "RACK_STATE " << static_cast<int>(state)
@@ -941,6 +957,9 @@ public:
     }
     void requestWorkbenchQuit();
     ~Workbench() override {
+#if VG_MAC_TIMELINE_ENTRY
+        closeTimeline(false);
+#endif
 #if VG_MAC_ANALYSIS
         for (auto& button : buttons) button.removeKeyListener(this);
 #endif
@@ -997,6 +1016,9 @@ public:
         pickOutput.setBounds(toolbar.removeFromRight(92));
         tab.setBounds(getWidth()/2 - 80, 8, 78, 36);
         rackTab.setBounds(getWidth()/2 + 2, 8, 78, 36);
+#if VG_MAC_TIMELINE_ENTRY
+        timelineTab.setBounds(getWidth()/2 + 85, 8, 100, 36);
+#endif
         rackPanel.setBounds(r);
         auto footer = r.removeFromBottom(64).reduced(10, 10);
         stop.setBounds(footer.removeFromLeft(44).reduced(2, 3));
@@ -1119,6 +1141,9 @@ private:
         return op && projectSwitch==op && op->phase==phase && !rackVisible;
     }
     bool interactionsLocked() const {
+#if VG_MAC_TIMELINE_ENTRY
+        if(timelineDialog_) return true;
+#endif
 #if VG_MAC_ANALYSIS
         if (macReleaseBlocked) return true;
 #endif
@@ -1193,7 +1218,50 @@ private:
             statusText(tr("无法打开离线建议：")+String::fromUTF8(e.what()));
         }
     }
+#if VG_MAC_TIMELINE_ENTRY
+    void showTimeline() {
+        // Separate file-only preview. Never enters Rack, changes device
+        // ownership, probes a selected route, or opens an existing project.
+        if(!isShowing() || interactionsLocked() || !offlineQuitScope() || hasOpenDraft() ||
+           Component::getCurrentlyModalComponent())return;
+        auto safe=SafePointer<Workbench>(this);
+        timelineEntry::Window::Ports services{
+            [safe]() -> voxgleam::desktop::timeline_project_executor::Serial::Queue {
+                if(!safe || !safe->timelineDialog_ || !safe->timelineDialog_->isShowing() ||
+                   !safe->offlineQuitScope())return {};
+                if(!safe->timelineWorker_)safe->timelineWorker_=std::make_unique<timelineBoot::Worker>();
+                return safe->timelineWorker_->queue();
+            },
+            [](auto action,std::stop_token stop){return timelineBoot::run(action,stop);},
+            [safe](const auto& project) -> timelineEntry::Window::Page {
+                if(!safe || !safe->timelineWorker_ || !safe->timelineDialog_ ||
+                   !safe->timelineDialog_->isShowing() || !safe->offlineQuitScope())return {};
+                auto mounted=timelineBoot::mount(project,*safe->timelineWorker_);
+                if(!mounted)return {};
+                const SafePointer<voxgleam::desktop::mac_timeline_project_controller::Workspace> page(mounted.get());
+                return {std::move(mounted),[page]{if(page)page->retire();}};
+            }};
+        try {
+            timelineDialog_=std::make_unique<timelineEntry::Window>(std::move(services),bg);
+            auto window=SafePointer<timelineEntry::Window>(timelineDialog_.get());
+            window->centreAroundComponent(this,660,440);
+            window->enterModalState(true,ModalCallbackFunction::create([safe,window](int){
+                if(safe && window && safe->timelineDialog_.get()==window.getComponent())safe->closeTimeline(true);
+            }),false);
+        } catch(...) {closeTimeline(false);statusText(tr("无法打开剪辑工程入口。"));}
+        update();
+    }
+    void closeTimeline(bool redraw) {
+        if(!timelineDialog_)return;
+        auto closed=std::move(timelineDialog_);
+        closed->retire();closed->exitModalState(0);closed.reset();
+        if(redraw)update();
+    }
+#endif
     void showRack(bool next) {
+#if VG_MAC_TIMELINE_ENTRY
+        if(timelineDialog_)return;
+#endif
         if (next == rackVisible || chooser || projectSwitch || quitAttempt) return;
 #if VOXGLEAM_HAS_DEVICE_WORKSPACE
         if (!next) {
@@ -1788,6 +1856,11 @@ private:
     TextButton focusDifference{tr("定位差异")};
 #endif
     TextButton openProject{tr("打开工程")}, saveProject{tr("保存工程")}, rackTab{tr("机架")};
+#if VG_MAC_TIMELINE_ENTRY
+    TextButton timelineTab{tr("剪辑工程")};
+    std::unique_ptr<timelineBoot::Worker> timelineWorker_;
+    std::unique_ptr<timelineEntry::Window> timelineDialog_;
+#endif
     // The visible recorder has no production lease and this build cannot
     // start either transport. Switch to requireOwners before binding them.
 #if VG_MAC_RACK_CAPTURE_APP
@@ -1857,6 +1930,9 @@ private:
 };
 
 void Workbench::requestWorkbenchQuit() {
+#if VG_MAC_TIMELINE_ENTRY
+    if(timelineDialog_) {closeTimeline(true);return;}
+#endif
     if (quitAttempt) return;
 #if VG_MAC_CAPTURE_WORKSPACE
     if (rackVisible) {
@@ -1965,6 +2041,9 @@ void Workbench::update() {
     const bool ready = clipsReady != nullptr;
     const auto draftAllowed=draftContext();
     const auto locked=interactionsLocked();
+#if VG_MAC_TIMELINE_ENTRY
+    timelineTab.setEnabled(!locked && offlineQuitScope() && !hasOpenDraft());
+#endif
     suggestionButton.setEnabled(draftAllowed && !locked);
     const bool canShowGuide = !locked && offlineQuitScope();
     if (!canShowGuide) recoveryGuideOpen=false;
@@ -2644,6 +2723,8 @@ public:
     MainWindow() : DocumentWindow("VoxGleam Rack Capture Test", bg, DocumentWindow::allButtons) {
 #elif VG_MAC_RAW_CAPTURE_APP
     MainWindow() : DocumentWindow("VoxGleam Capture Test", bg, DocumentWindow::allButtons) {
+#elif VG_MAC_TIMELINE_ENTRY
+    MainWindow() : DocumentWindow("VoxGleam Timeline Preview", bg, DocumentWindow::allButtons) {
 #else
     MainWindow() : DocumentWindow("VoxGleam", bg, DocumentWindow::allButtons) {
 #endif
@@ -2667,6 +2748,8 @@ public:
         return "VoxGleam Rack Capture Test";
 #elif VG_MAC_RAW_CAPTURE_APP
         return "VoxGleam Capture Test";
+#elif VG_MAC_TIMELINE_ENTRY
+        return "VoxGleam Timeline Preview";
 #else
         return "VoxGleam";
 #endif
@@ -2681,8 +2764,10 @@ public:
     void anotherInstanceStarted(const String&) override {}
 #endif
     void initialise(const String&) override {
+#if !VG_MAC_TIMELINE_ENTRY || VOXGLEAM_DESKTOP_SMOKE
         const auto args = getCommandLineParameterArray();
         const auto cwd = File::getCurrentWorkingDirectory();
+#endif
 #if VOXGLEAM_DESKTOP_SMOKE
         // Decode an explicitly supplied fixture without constructing the
         // Workbench, selecting an endpoint or touching audio output.
@@ -2730,7 +2815,9 @@ public:
             return;
         }
 #endif
+#if !VG_MAC_TIMELINE_ENTRY
         if (args.size() == 1) window->workbench().openLocalFile(cwd.getChildFile(args[0]));
+#endif
     }
     void systemRequestedQuit() override {
         if (window) { window->workbench().requestWorkbenchQuit(); return; }
