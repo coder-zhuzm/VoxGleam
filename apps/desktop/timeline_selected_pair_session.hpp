@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // One selected-pair catalog and editor per explicit linked-edit workspace.
 #pragma once
-#include "apps/desktop/timeline_project_actions.hpp"
+#include "apps/desktop/timeline_clip_edit_intents.hpp"
 #include "core/recording/paired_take_receipt_gate.hpp"
 #include <atomic>
 #include <mutex>
@@ -11,6 +11,7 @@
      defined(IOPOL_MATERIALIZE_DATALESS_FILES_OFF) && defined(SF_DATALESS))
 namespace voxgleam::desktop::timeline_selected_pair_session {
 namespace act=timeline_project_actions;
+namespace edit=timeline_clip_edit;
 namespace g=recording::paired_take_receipt_gate;
 namespace r=g::receipt;
 using Id=timeline::Id;
@@ -21,6 +22,8 @@ public:
         act::View view;
         std::size_t confirmed{};
         std::vector<timeline::Clip> clips;
+        unsigned rate{};
+        bool canUndo{};
     };
     // Trusted receipt gate, not receipt parsing, supplies the fields. The
     // callback keeps an exact approved native lease and independent catalog
@@ -44,6 +47,7 @@ public:
         const auto c=readVisible();
         return c && !closed_.load() ? *c : Snapshot{};
     }
+    [[nodiscard]] Id ownerGeneration() const noexcept {return owner_;}
     [[nodiscard]] bool live() const noexcept {
         return owner_ && r::detail::nonzero(project_) && !closed_.load();
     }
@@ -108,6 +112,35 @@ public:
         });
     } catch(...) {return {act::s::Status::io,{},{}};}
 
+    // Serial worker only. Native provenance rechecks can touch disk; the
+    // Workbench click only queues this command, never waits or does that I/O.
+    [[nodiscard]] timeline::Status editClips(const edit::Intent& intent) noexcept try {
+        using S=timeline::Status;
+        const auto stop=lifetime_.get_token();
+        std::scoped_lock lock(serial_);
+        if(!live() || stop.stop_requested() || !editor_ || intent.owner!=owner_ || intent.view!=view())return S::staleRevision;
+
+        // Reserve the entire bounded projection before changing the Editor.
+        // After commit, copying its trivial Clip values cannot allocate.
+        auto next=std::make_shared<Snapshot>();
+        next->clips.reserve(timeline::maxClips);
+        std::vector<timeline::SourceStamp> stamps;
+        stamps.reserve(sources_.size());
+        for(const auto& item:sources_) {
+            if(stop.stop_requested())return S::staleRevision;
+            try {if(item.current(stop))stamps.push_back(item.binding().current);}
+            catch(...) {return S::sourceUnavailable;}
+        }
+        if(!live() || stop.stop_requested())return S::staleRevision;
+        const auto result=edit::applyChecked(intent,view(),owner_,*editor_,stamps);
+        if(result!=S::ok)return result;
+        next->view=view();next->confirmed=sources_.size();
+        next->rate=editor_->rate();next->canUndo=editor_->undoDepth()!=0;
+        for(const auto& clip:editor_->clips())next->clips.push_back(clip);
+        setVisible(std::move(next));
+        return result;
+    } catch(...) {return timeline::Status::limit;}
+
     // Atomic from the owner's point of view. Finish a matched PilotPanel
     // open first. Ordinary material selection never changes the editor.
     [[nodiscard]] bool adopt(const act::View& seen,timeline::Editor replacement) noexcept try {
@@ -150,7 +183,8 @@ private:
                                                                  std::size_t sources) const {
         std::vector<timeline::Clip> clips;
         if(e && !e->clips().empty()) clips.assign(e->clips().begin(),e->clips().end());
-        return std::make_shared<const Snapshot>(Snapshot{{project_,instance,e?e->revision():0,media},sources,std::move(clips)});
+        return std::make_shared<const Snapshot>(Snapshot{{project_,instance,e?e->revision():0,media},sources,std::move(clips),
+                                                       e?e->rate():0u,e && e->undoDepth()!=0});
     }
     void publish() noexcept try { setVisible(makeSnapshot(media_,editorInstance_,nullptr,0)); }
     catch(...) {closed_.store(true);}
