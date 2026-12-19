@@ -90,6 +90,7 @@ public:
         if(state_==State::off || job_ || !valid(newlyReviewed) || newlyReviewed.app.view<=highWater_) return {};
         auto frozen=std::make_shared<const Review>(newlyReviewed);
         offered_=frozen;
+        displayReview_=frozen; // Stable through terminal result; changes only with a fresh review.
         highWater_=newlyReviewed.app.view;
         state_=State::ready;block_=Block::none;
         return frozen;
@@ -161,6 +162,9 @@ public:
         state_=State::unknown;block_=Block::none;return true;
     }
 
+    [[nodiscard]] bool displays(const std::shared_ptr<const Review>& exact) const noexcept {
+        return exact && displayReview_==exact;
+    }
     [[nodiscard]] State state() const noexcept {return state_;}
     [[nodiscard]] Block block() const noexcept {return block_;}
     [[nodiscard]] bool mayStart() const noexcept {return state_==State::ready && bool(offered_) && !job_;}
@@ -216,7 +220,7 @@ private:
     State state_;
     Block block_{Block::none};
     Id highWater_{},sequence_{};
-    std::shared_ptr<const Review> offered_;
+    std::shared_ptr<const Review> offered_,displayReview_;
     Ticket job_;
     bool revokeSent_{},submitted_{},submitting_{},admitted_{};
 };

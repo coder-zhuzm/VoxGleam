@@ -28,6 +28,9 @@ public:
     ReadOnlyFolderReview& operator=(ReadOnlyFolderReview&&) noexcept=default;
     ReadOnlyFolderReview(const ReadOnlyFolderReview&)=delete;
     Shape observed() const noexcept {return shape_;}
+#if defined(VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW) && defined(VOXGLEAM_WIN_MIC_CONSENT_FIXTURE)
+    std::optional<FileIdentity> fixedFixtureObject() const noexcept {return pinned_.current();}
+#endif
 private:
     ReadOnlyFolderReview(Directory&& folder,FileIdentity exact,Shape shape) noexcept
         :pinned_(std::move(folder)),id_(exact),shape_(shape) {}
@@ -76,6 +79,26 @@ public:
         render();
     }
     ~WinDestinationReadReview() override {retire();}
+#if defined(VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW)
+    struct DisplayReview {
+        std::uint64_t observedVisit{};
+        bool failed{};
+#if defined(VOXGLEAM_WIN_MIC_CONSENT_FIXTURE)
+        std::optional<voxgleam::recording::windows_destination_identity::FileIdentity> file;
+#endif
+    };
+    [[nodiscard]] bool pendingPicker() const noexcept {return pending_;}
+    [[nodiscard]] DisplayReview displayReview(Row exact) const {
+        if(exact!=row_ || !current()) return {};
+        DisplayReview observation{checked_?visit_:0,failed_
+#if defined(VOXGLEAM_WIN_MIC_CONSENT_FIXTURE)
+            ,checked_?checked_->fixedFixtureObject():std::nullopt
+#endif
+        };
+        return observation; // viewing information, never creation approval
+    }
+    std::function<void()> onDisplayChange;
+#endif
     void follow(Row row) {
         if(row_==row) return;
         row_=row;
@@ -168,6 +191,9 @@ private:
         }
         note_.setText(text,juce::dontSendNotification);
         note_.setTooltip(text);
+#if defined(VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW)
+        if(onDisplayChange) onDisplayChange();
+#endif
     }
     std::function<Row()> source_;
     Present test_;
