@@ -1,0 +1,36 @@
+name: Compile macOS paired vocal trial (no device access)
+on:
+  push:
+    branches: ['verify/mac-vocal-pair-20261219-1c10e36']
+permissions:
+  contents: read
+jobs:
+  native-proof:
+    runs-on: xcode-27
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Compile real app; run only microphone-free synthetic contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse 'HEAD^1^{tree}')" = 92a8aaadeaf30bdd3c766e6581586421c87fcb99
+          test "$(git diff --name-only HEAD^1 HEAD)" = '.github/workflows/mac-vocal-pair-proof.yml'
+          git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/juce-pinned"
+          test "$(git -C "$RUNNER_TEMP/juce-pinned" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          build="$RUNNER_TEMP/voxgleam-vocal-pair-proof"
+          cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 \
+            -DBUILD_TESTING=ON -DVOXGLEAM_JUCE_SOURCE_DIR="$RUNNER_TEMP/juce-pinned" \
+            -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP=ON \
+            -DVOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE=ON
+          cmake --build "$build" --parallel 3 --target VoxGleamDesktop vg_mac_printed_vocal_fixture vg_raw_input_take vg_stem_take
+          ctest --test-dir "$build" --output-on-failure -R '^vg_(mac_printed_vocal_fixture|raw_input_take|stem_take)$'
+          app="$build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam Vocal Pair Test.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")" = app.voxgleam.desktop.vocal-pair-test
+          test "$(/usr/bin/lipo -archs "$app/Contents/MacOS/VoxGleam Vocal Pair Test")" = arm64
+          printf '%s\n' 'Paired-vocal app compiled/linked; app not launched; no mic, signing, packaging or uploads.'
