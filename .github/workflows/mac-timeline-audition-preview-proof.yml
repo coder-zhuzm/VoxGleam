@@ -1,0 +1,100 @@
+name: Apple Silicon Timeline Audition Preview build and isolated mounted proof
+'on':
+  push:
+    branches: ['verify/mac-timeline-audition-preview-20261220']
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: xcode-27
+    timeout-minutes: 35
+    env:
+      EXACT_SOURCE: '390dac531ed420bafbe11df8f2bb1ea9bd0fa752'
+      EXACT_TREE: '45b00c388433560dc0d30848ebbb2f82cc467fd3'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact source and run the synthetic owner and output graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(uname -m)" = arm64
+          case "$(xcrun --sdk macosx --show-sdk-version)" in 27|27.*) ;; *) exit 2;; esac
+          test "$(git rev-parse HEAD^1)" = "$EXACT_SOURCE"
+          test "$(git rev-parse 'HEAD^1^{tree}')" = "$EXACT_TREE"
+          test "$(git diff --name-status HEAD^1 HEAD)" = "$(printf 'A\t%s' '.github/workflows/mac-timeline-audition-preview-proof.yml')"
+          printf 'source %s tree %s\n' "$EXACT_SOURCE" "$EXACT_TREE"
+          root="$(mktemp -d "$RUNNER_TEMP/vg-preview-fixtures.XXXXXXXX")"
+          mkdir -m700 "$root/native"
+          chmod -N "$root/native"
+          cxx() { xcrun --sdk macosx clang++ -std=c++20 -arch arm64 -mmacosx-version-min=27.0 -O2 -Wall -Wextra -Werror -pthread -I. -Icore/dsp/include "$@"; }
+          cxx -fsyntax-only -DVOXGLEAM_ENABLE_MAC_TIMELINE_NATIVE_OUTPUT_SEAM=1 tests/desktop/timeline_mac_native_output_sdk_compile.cpp
+          cxx -fsyntax-only -DVOXGLEAM_ENABLE_MAC_TIMELINE_NATIVE_OUTPUT_SEAM=1 tests/desktop/timeline_mac_output_inventory_compile.cpp
+          cxx -DVOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW=1 -DVG_TEST_MOUNTED_TIMELINE_PREVIEW=1 tests/desktop/timeline_native_wet_host_fixture.cpp -o "$root/fake-visit"
+          cxx tests/desktop/timeline_mac_output_graph_fixture.cpp -o "$root/fake-graph"
+          for exe in "$root/fake-visit" "$root/fake-graph"; do
+            test "$(/usr/bin/lipo -archs "$exe")" = arm64
+            /usr/bin/nm -u "$exe" > "$exe.imports"
+            if grep -E 'AudioObject(GetProperty|AddPropertyListener)|AudioComponent(FindNext|InstanceNew)|AudioOutputUnit(Start|Stop)|AudioUnit(Initialize|Render)|AudioDevice(Start|Stop|CreateIOProcID)|AudioQueue(Start|New)|AudioServicesPlaySystemSound|OBJC_CLASS_.*(AVCaptureDevice|AVCaptureSession|AVAudioEngine|AVAudioRecorder|AVAudioPlayer)' "$exe.imports"; then exit 1; fi
+          done
+          "$root/fake-visit" "$root/native" | tee "$root/visit.log"
+          grep -E '^PASS [0-9]+ native multi-take host checks' "$root/visit.log"
+          "$root/fake-graph" | tee "$root/graph.log"
+          grep -F 'explicit Mac output chooser/graph checks' "$root/graph.log"
+      - name: Compile and link the separate app without launching
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d "$RUNNER_TEMP/vg-preview-native.XXXXXXXX")"
+          juce="$root/juce"
+          git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          if cmake -S . -B "$root/reject" -G Ninja -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce" -DVOXGLEAM_BUILD_MAC_TIMELINE_AUDITION_PREVIEW=ON -DVOXGLEAM_BUILD_DESKTOP=ON > "$root/reject.log" 2>&1; then exit 1; fi
+          grep -F "Timeline Audition Preview requires a separate native macOS 27 arm64" "$root/reject.log"
+          build="$root/product"
+          cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DBUILD_TESTING=OFF "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce"
+          if cmake --build "$build" --target help | grep -F 'VoxGleamTimelineAuditionPreview' ; then echo 'Unexpected default preview'; exit 1; fi
+          cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DBUILD_TESTING=OFF "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce" -DVOXGLEAM_BUILD_MAC_TIMELINE_AUDITION_PREVIEW=ON
+          cmake --build "$build" --parallel 4 --target VoxGleamTimelineAuditionPreview
+          stage="$(find "$build" -type d -name 'VoxGleam Timeline Audition Preview.app' -print)"
+          test -d "$stage/Contents"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$stage/Contents/Info.plist")" = app.voxgleam.timeline-audition-preview
+          if /usr/libexec/PlistBuddy -c 'Print NSMicrophoneUsageDescription' "$stage/Contents/Info.plist" 2>/dev/null; then echo 'Unexpected microphone permission'; exit 1; fi
+          test "$(/usr/bin/lipo -archs "$stage/Contents/MacOS/VoxGleam Timeline Audition Preview")" = arm64
+          printf 'PASS separate arm64 audition app compiled and linked; not launched, no microphone purpose\n'
+      - name: Mount only the standalone injected JUCE output chooser
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d "$RUNNER_TEMP/vg-preview-selector.XXXXXXXX")"
+          juce="$root/juce"
+          git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          mkdir -m700 "$root/project"
+          export VG_JUCE="$juce" VG_REPO="$GITHUB_WORKSPACE"
+          cat > "$root/project/CMakeLists.txt" <<'CMAKE'
+          cmake_minimum_required(VERSION 3.24)
+          project(VGPreviewChooserProof VERSION 0.1.0 LANGUAGES C CXX OBJC OBJCXX)
+          add_subdirectory("$ENV{VG_JUCE}" juce-build EXCLUDE_FROM_ALL)
+          juce_add_gui_app(VGPreviewChooserProof PRODUCT_NAME "VoxGleam Synthetic Preview Chooser" BUNDLE_ID app.voxgleam.synthetic.preview-chooser MICROPHONE_PERMISSION_ENABLED FALSE)
+          target_sources(VGPreviewChooserProof PRIVATE "$ENV{VG_REPO}/tests/desktop/timeline_mac_output_chooser_mount_fixture.cpp")
+          target_include_directories(VGPreviewChooserProof PRIVATE "$ENV{VG_REPO}" "$ENV{VG_REPO}/core/dsp/include")
+          target_compile_features(VGPreviewChooserProof PRIVATE cxx_std_20)
+          target_compile_definitions(VGPreviewChooserProof PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_CONTROLS=1)
+          target_link_libraries(VGPreviewChooserProof PRIVATE juce::juce_gui_basics)
+          CMAKE
+          cmake -S "$root/project" -B "$root/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DCMAKE_OSX_ARCHITECTURES=arm64
+          cmake --build "$root/build" --parallel 3 --target VGPreviewChooserProof
+          app="$root/build/VGPreviewChooserProof_artefacts/Release/VoxGleam Synthetic Preview Chooser.app/Contents"
+          bin="$app/MacOS/VoxGleam Synthetic Preview Chooser"
+          test -x "$bin"
+          test "$(/usr/bin/lipo -archs "$bin")" = arm64
+          if /usr/libexec/PlistBuddy -c 'Print NSMicrophoneUsageDescription' "$app/Info.plist" 2>/dev/null; then exit 1; fi
+          /usr/bin/nm -u "$bin" > "$root/fixture.imports"
+          if grep -E 'AudioObject(GetProperty|AddPropertyListener)|AudioComponent(FindNext|InstanceNew)|AudioOutputUnit(Start|Stop)|AudioUnit(Initialize|Render)|AudioDevice(Start|Stop|CreateIOProcID)|AudioQueue(Start|New)|AudioServicesPlaySystemSound|OBJC_CLASS_.*(AVCaptureDevice|AVCaptureSession|AVAudioEngine|AVAudioRecorder|AVAudioPlayer)' "$root/fixture.imports"; then exit 1; fi
+          "$bin"
