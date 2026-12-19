@@ -1,0 +1,58 @@
+name: Mac timeline clip editing native proof
+on:
+  push:
+    branches: ['verify/mac-timeline-clip-controls-20261220']
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: xcode-27
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact source and real selected-pair worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD^1)" = 0d7dab351e8749428f63144095befe365235336a
+          test "$(git rev-parse 'HEAD^1^{tree}')" = be491b44f6d0f411c9c6a6c80584c53fdff7529a
+          test "$(git diff --name-only HEAD^1 HEAD)" = '.github/workflows/mac-timeline-clip-controls-proof.yml'
+          cc=(xcrun -sdk macosx clang++ -std=c++20 -O2 -pthread -I. -Icore/dsp/include)
+          work="$(mktemp -d "$RUNNER_TEMP/vg-clip-meta.XXXXXXXX")"
+          "${cc[@]}" tests/desktop/timeline_clip_edit_intents_fixture.cpp -o "$work/intents"
+          "$work/intents"
+          "${cc[@]}" tests/desktop/timeline_selected_pair_edits_fixture.cpp -o "$work/owner"
+          mkdir -m 700 "$work/project"
+          chmod -N "$work/project"
+          "$work/owner" "$work/project"
+      - name: Build actual file-only app and exercise mounted clip controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          juce="$RUNNER_TEMP/clip-juce"
+          git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          # Add one synthetic test target to this disposable CI checkout only.
+          cat >>apps/desktop/CMakeLists.txt <<'EOF'
+          
+          juce_add_gui_app(VGClipProof PRODUCT_NAME "VGClipProof")
+          target_sources(VGClipProof PRIVATE "../../tests/desktop/timeline_clip_edit_controls_mount_fixture.cpp")
+          target_include_directories(VGClipProof PRIVATE "../.." "../../core/dsp/include")
+          target_compile_features(VGClipProof PRIVATE cxx_std_20)
+          target_compile_definitions(VGClipProof PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_CLIP_CONTROLS=1)
+          target_link_libraries(VGClipProof PRIVATE juce::juce_gui_basics)
+          EOF
+          build="$RUNNER_TEMP/vg-clip-build"
+          cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DVOXGLEAM_BUILD_DESKTOP=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce" -DVOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT=ON
+          cmake --build "$build" --parallel 4 --target VoxGleamDesktop VGClipProof
+          bin="$build/apps/desktop/VGClipProof_artefacts/Release/VGClipProof.app/Contents/MacOS/VGClipProof"
+          test "$(/usr/bin/lipo -archs "$bin")" = arm64
+          /usr/bin/nm -u "$bin" > "$RUNNER_TEMP/vg-clip-imports"
+          if grep -E 'AudioComponentInstanceNew|AudioOutputUnitStart|AudioUnitRender|AudioDeviceStart|AudioQueue(Start|New)|OBJC_CLASS_.*(AVCaptureDevice|AVCaptureSession|AVAudioEngine)' "$RUNNER_TEMP/vg-clip-imports"; then exit 1; fi
+          "$bin"
