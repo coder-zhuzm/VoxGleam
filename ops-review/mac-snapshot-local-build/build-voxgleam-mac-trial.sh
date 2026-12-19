@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 export LC_ALL=C
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
-readonly src_pin=bf740c7ea6835019966c77639347c06a87bf9c74
+readonly src_pin=99ea98dbce5a634b169a05fdc6ccc9083d3119b5
 readonly juce_pin=d6181bde38d858c283c3b7bf699ce6340c050b5d
 readonly meter_pin=67b33abe1558160ed76ada1322329b0e9e058b02
 fail() { printf 'VoxGleam Rack Capture Test：%s\n' "$*" >&2; exit 1; }
