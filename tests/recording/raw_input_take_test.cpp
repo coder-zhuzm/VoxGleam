@@ -53,6 +53,195 @@ std::uint32_t word(const std::vector<unsigned char>& b,std::size_t i,std::size_t
     for(std::size_t j=0;j<bytes;++j) n|=std::uint32_t(b.at(i+j)) << (8*j);
     return n;
 }
+
+
+std::vector<unsigned char> readWav(const fs::path& p) {
+    std::ifstream f(p,std::ios::binary);
+    verify(bool(f),"expected WAV can be read");
+    return {std::istreambuf_iterator<char>(f),{}};
+}
+
+// A real post-chain signal on both lanes; deliberately no effects return.
+// If Wet were secretly returns-only this fixture would produce silence.
+struct Processor {
+    unsigned blocks{};
+    unsigned failOn{}, omitRightOn{};
+    PrintedVocalProcessor config(unsigned rate) noexcept {
+        return {rate,0u,this,[](void* ctx,Samples raw,std::span<float> l,std::span<float> r) noexcept {
+            auto& p=*static_cast<Processor*>(ctx);
+            ++p.blocks;
+            if(p.blocks==p.failOn) return false;
+            for(std::size_t i=0;i<raw.size();++i) {
+                l[i]=raw[i]*.5f;
+                if(p.blocks!=p.omitRightOn || i+1!=raw.size()) r[i]=-raw[i]*.25f;
+            }
+            return true;
+        }};
+    }
+};
+struct PairSink final : PrintedTakeSink {
+    unsigned rawBytes{},wetBytes{},publishes{},abandons{};
+    bool breakWet{};
+    TakeStatus appendResult{TakeStatus::published};
+    bool appendPackedPairTrack(bool wet,std::span<const char> bytes) noexcept override {
+        if(wet && breakWet) return false;
+        (wet?wetBytes:rawBytes)+=static_cast<unsigned>(bytes.size());
+        return true;
+    }
+    TakeStatus publishPair(std::uint64_t frames) noexcept override {
+        ++publishes;
+        return frames==rawBytes/3 && frames==wetBytes/6?appendResult:TakeStatus::writeFailed;
+    }
+    void abandon() noexcept override { ++abandons; }
+};
+struct OnlyRawSink final : RawTakeSink {
+    bool appendPacked(std::span<const char>) noexcept override {return false;}
+    TakeStatus publishRaw(std::uint64_t) noexcept override {return TakeStatus::writeFailed;}
+    void abandon() noexcept override {}
+};
+void printed(const fs::path& parent) {
+    const std::array<float,3> first{0.f,.5f,0.f}, second{0.f,-.5f,0.f};
+    const std::array<float,3> reject{.125f,.125f,.125f};
+    const std::array<Samples,2> a{reject,first}, b{reject,second};
+    for(const auto rate:{44100u,48000u}) {
+        const Choice device{412,3,9,rate,2,1};
+        const Observation exact{device,true,true,true};
+        Take take;
+        const auto open=[&] {
+            const auto id=take.reserve(device,exact,true);
+            verify(id && take.prepared(id,exact),"printed mode fresh device lease");
+            return id;
+        };
+        const auto packet=[&](Id frame,std::span<const Samples> spans) {
+            return Packet{device.input,device.incarnation,frame,spans,true,false};
+        };
+        constexpr Id firstFrame=(Id{1}<<40)+11;
+        const auto publish=[&](Id id) {
+            verify(take.feed(id,packet(firstFrame,a))==Feed::queued,"paired block one");
+            take.service(id);
+            verify(take.feed(id,packet(firstFrame+3,b))==Feed::queued &&
+                   take.stop(id) &&
+                   take.feed(id,packet(firstFrame+6,a))==Feed::stopBoundary,"same source STOP");
+            verify(!take.close(id,Drain::unknown),"no pair without positive drain");
+            const auto result=take.close(id,Drain::closedAndDrained);
+            verify(result && result->completion==Phase::sealed && result->writer.status==TakeStatus::published &&
+                   result->writer.frames==6 && result->firstFrame==firstFrame && result->endFrame==firstFrame+6,
+                   "same exact pair source interval");
+            return result->kind;
+        };
+
+        const auto base=parent/std::to_string(rate);
+        verify(fs::create_directory(base),"fixture-only path");
+        const auto rawDest=base/"raw-only";
+        auto id=open();
+        verify(take.start(id,rawDest,exact) && publish(id)==RecordingKind::rawOnly,"legacy RAW mode");
+        Processor p;
+        const auto dst=base/"raw-and-printed";
+        id=open();
+        auto bad=p.config(rate);
+        bad.latencyFrames.reset();
+        verify(!take.startPrinted(id,dst,exact,bad),"unknown fixed delay must not be accepted");
+        bad.latencyFrames=1;
+        verify(!take.startPrinted(id,dst,exact,bad),"nonzero fixed delay must not become unaligned WAVs");
+        bad=p.config(rate);
+        ++bad.sampleRate;
+        verify(!take.startPrinted(id,dst,exact,bad),"processor rate must match physical capture");
+        bad=p.config(rate);
+        bad.process=nullptr;
+        verify(!take.startPrinted(id,dst,exact,bad) && take.phase(id)==Phase::ready &&
+               std::distance(fs::directory_iterator(base),fs::directory_iterator{})==1,
+               "missing rack output cannot leave a staging or public artifact");
+        verify(take.startPrinted(id,dst,exact,p.config(rate)) && !fs::exists(dst) &&
+               publish(id)==RecordingKind::rawAndPrintedVocal && p.blocks==2,"strictly two paired callbacks");
+        const auto raw=readWav(dst/"raw.wav");
+        const auto wet=readWav(dst/"wet.wav");
+        verify(raw==readWav(rawDest/"raw.wav") &&
+               first==std::array<float,3>{0.f,.5f,0.f} && second==std::array<float,3>{0.f,-.5f,0.f},
+               "raw samples and PCM are independent of the rack");
+        verify(std::distance(fs::directory_iterator(dst),fs::directory_iterator{})==2 &&
+               word(raw,22,2)==1 && word(wet,22,2)==2 &&
+               word(wet,24,4)==rate && word(wet,34,2)==24 && word(wet,40,4)==36,
+               "only mono RAW and stereo PCM24 processed vocal");
+        for(std::size_t i=0;i<6;++i) {
+            const auto l=i==1?0x200000u:i==4?0xe00000u:0u;
+            const auto r=i==1?0xf00000u:i==4?0x100000u:0u;
+            verify(word(wet,44+6*i,3)==l && word(wet,47+6*i,3)==r,
+                   "post-chain vocal in both wet lanes with observed zero-latency impulse positions");
+        }
+
+        // After one healthy block, incomplete output or a rack failure
+        // invalidates the whole group; no stale reused audio is published.
+        for(bool omitRight:{false,true}) {
+            Processor broken;
+            if(omitRight) broken.omitRightOn=2;
+            else broken.failOn=2;
+            id=open();
+            const auto noPair=base/(omitRight?"short-render":"rack-error");
+            verify(take.startPrinted(id,noPair,exact,broken.config(rate)) &&
+                   take.feed(id,packet(firstFrame,a))==Feed::queued,
+                   "healthy prefix followed by bad rack output");
+            take.service(id);
+            verify(take.feed(id,packet(firstFrame+3,b))==Feed::rejected && !take.stop(id),
+                   "no rescue via stale or missing processed data");
+            const auto fail=take.close(id,Drain::closedAndDrained);
+            verify(fail && fail->kind==RecordingKind::rawAndPrintedVocal &&
+                   fail->completion==Phase::processorFailed && !fail->writer.frames &&
+                   !fs::exists(noPair),"no partial group from failed rack output");
+        }
+        p={};
+        id=open();
+        const auto gap=base/"gap";
+        verify(take.startPrinted(id,gap,exact,p.config(rate)) &&
+               take.feed(id,packet(firstFrame,a))==Feed::queued && take.stop(id) &&
+               take.feed(id,packet(firstFrame+4,b))==Feed::rejected && p.blocks==1,
+               "gap rejected even at stop boundary, before DSP");
+        const auto discontinuous=take.close(id,Drain::closedAndDrained);
+        verify(discontinuous && discontinuous->writer.status==TakeStatus::frameGap && !fs::exists(gap),
+               "gap not silently shortened");
+        verify(std::distance(fs::directory_iterator(base),fs::directory_iterator{})==2,
+               "failed pairs leave no extra files in this fixture");
+    }
+
+    const Choice device{412,3,9,48000,2,1};
+    const Observation exact{device,true,true,true};
+    const auto dst=parent/"native-pair";
+    for(int fault:{0,1,2}) {
+        Take take;
+        Processor p;
+        auto sink=std::make_shared<PairSink>();
+        sink->breakWet=fault==1;
+        if(fault==2) sink->appendResult=TakeStatus::destinationExists;
+        const auto id=take.reserve(device,exact,true);
+        verify(id && take.prepared(id,exact) && take.startPrinted(id,dst,exact,p.config(48000),sink) &&
+               take.feed(id,{device.input,device.incarnation,21,a,true,false})==Feed::queued,
+               "staged native pair");
+        verify(sink->rawBytes==0 && sink->wetBytes==0 && !sink->publishes,"no I/O from input callback");
+        verify(take.stop(id) &&
+               take.feed(id,{device.input,device.incarnation,24,b,true,false})==Feed::stopBoundary,
+               "one native stop");
+        const auto done=take.close(id,Drain::closedAndDrained);
+        if(fault==0) verify(done && done->writer.status==TakeStatus::published &&
+                            done->kind==RecordingKind::rawAndPrintedVocal && sink->rawBytes==9 &&
+                            sink->wetBytes==18 && sink->publishes==1 && !sink->abandons,"publish both once");
+        else if(fault==1) verify(done && done->writer.status==TakeStatus::writeFailed &&
+                                 !sink->publishes && sink->abandons==1,"second stem I/O error cancels the pair");
+        else verify(done && done->writer.status==TakeStatus::destinationExists &&
+                    !done->writer.frames && sink->publishes==1 && sink->abandons==1,"no replacement or success");
+        verify(!fs::exists(dst),"descriptor backend does not use pathname fallback");
+    }
+    auto rawSink=std::make_shared<OnlyRawSink>();
+    auto pairSink=std::make_shared<PairSink>();
+    const auto noFallback=[&](Tracks tracks,bool recover,std::shared_ptr<RawTakeSink> raw,
+                             std::shared_ptr<PrintedTakeSink> pair) {
+        StemTake take(dst,{48000,std::nullopt,tracks,recover},std::move(raw),std::move(pair));
+        verify(take.status()==TakeStatus::badConfig && !fs::exists(dst),"explicit sink scope");
+    };
+    noFallback({true,false,true,false},false,rawSink,{});
+    noFallback({true,false,false,false},false,{},pairSink);
+    noFallback({true,false,true,true},false,{},pairSink);
+    noFallback({true,false,true,false},true,{},pairSink);
+    noFallback({true,false,true,false},false,rawSink,pairSink);
+}
 }
 
 int main() try {
@@ -170,6 +359,9 @@ int main() try {
            "failed takes left private files");
     std::cout<<"PASS raw input only: consent, exact native observation/rate/identity, no-output WAV, stale epochs, "
                 "close quarantine, gaps, revoke, queue ceiling, exact PCM24\n";
+    printed(t.path);
+    std::cout<<"PASS paired vocals: physical RAW unchanged, same-callback full Wet, zero-latency impulse, "
+                "failed processing and gaps expose no files, explicit native pair publication\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr<<e.what()<<'\n';

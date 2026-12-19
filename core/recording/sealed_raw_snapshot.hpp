@@ -50,6 +50,7 @@ public:
             Scope scope, raw_input::Drain drain, const raw_input::Finished& done,
             unsigned rate, std::string_view pcmSha, int takeDirectory, int originalRaw) noexcept try {
         if (!scope.valid() || drain != raw_input::Drain::closedAndDrained || scope.lease != done.lease ||
+            done.kind != raw_input::RecordingKind::rawOnly ||
             done.completion != raw_input::Phase::sealed || done.writer.status != TakeStatus::published ||
             !done.writer.frames || done.endFrame < done.firstFrame ||
             done.writer.frames != done.endFrame - done.firstFrame || (rate != 44100 && rate != 48000) ||

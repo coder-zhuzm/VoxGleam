@@ -1,7 +1,13 @@
 #pragma once
 #if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
 #include "apps/desktop/mac_capture_snapshot_provider.hpp"
+#endif
+#if (defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) || (defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL)
 #include "apps/desktop/reviewed_capture_folder.hpp"
+#include "core/recording/native_raw_identity.hpp"
+#endif
+#if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
+#include "apps/desktop/mac_vocal_pair_review_workspace.hpp"
 #endif
 #include "apps/desktop/raw_capture_host.hpp"
 #include "core/recording/mac_capture_bridge.hpp"
@@ -36,6 +42,7 @@ inline gui::String inputReason(InputStatus status) {
         case InputStatus::unsupportedRate: return t("当前采样率不支持；录音仅支持 44.1 或 48 kHz。");
         case InputStatus::streamLayout: return t("当前输入不是单一音频流，暂不能录音。");
         case InputStatus::format: return t("当前流格式或缓冲区与录音要求不符。");
+        case InputStatus::capturePeriod: return t("双轨试装仅支持 64–2048 帧的固定输入缓冲区。");
         case InputStatus::unreadable: return t("当前输入参数未能核验。请关闭后重新查看。");
         case InputStatus::noInput: return t("本次未检测到输入设备。播放设备不列在这里。");
         case InputStatus::scanFailed: return t("未能读取系统输入目录；不表示没有麦克风。");
@@ -56,6 +63,23 @@ class Authority final {
     private:
         std::shared_ptr<State> state_;
     };
+#if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
+    class ReviewToken final : public mac_vocal_pair_review::native::ExclusiveLease {
+    public:
+        ReviewToken(std::shared_ptr<State> state,const mac_vocal_pair_review::readback::Ticket& take,
+                    mac_vocal_pair_review::native::Selection selected) noexcept
+            :state_(std::move(state)),take_(take),selection_(selected) {}
+        ~ReviewToken() override {state_->held=false;}
+        [[nodiscard]] bool current(const mac_vocal_pair_review::readback::Ticket& take,
+                                   mac_vocal_pair_review::native::Selection selected) const noexcept override {
+            return state_->recordingPage && state_->held && !state_->revoked && take_==take && selection_==selected;
+        }
+    private:
+        std::shared_ptr<State> state_;
+        mac_vocal_pair_review::readback::Ticket take_;
+        mac_vocal_pair_review::native::Selection selection_;
+    };
+#endif
 public:
     Authority()=default;
     Authority(const Authority&)=delete;
@@ -73,6 +97,16 @@ public:
         state_->held=true;
         return token;
     }
+    [[nodiscard]] bool idleOnCapturePage() const noexcept {return state_->recordingPage && !state_->revoked && !state_->held;}
+#if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
+    [[nodiscard]] std::shared_ptr<const mac_vocal_pair_review::native::ExclusiveLease> acquireReview(
+            const mac_vocal_pair_review::readback::Ticket& take,mac_vocal_pair_review::native::Selection selected) {
+        if(!idleOnCapturePage() || !take.valid() || !selected.catalog || !selected.object) return {};
+        auto token=std::make_shared<ReviewToken>(state_,take,selected);
+        state_->held=true;
+        return token;
+    }
+#endif
     void retire() noexcept {state_->recordingPage=false;state_->revoked=true;}
     [[nodiscard]] bool analysisAvailable() const noexcept {return !state_->recordingPage && !state_->held;}
 private:
@@ -117,12 +151,27 @@ public:
 #else
         : Workspace(voxgleam::recording::mac_capture::makeNativeBackend(),&checkLocalFolder,
                     true,offerSavedPathCopy) {}
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+    Workspace(bool offerSavedPathCopy,voxgleam::recording::mac_capture::PrintedVocalProvider printed)
+        : Workspace(voxgleam::recording::mac_capture::makeNativeBackend(
+                        [this](const fs::path& folder){return reviewedGrant(folder);},std::move(printed)),
+                    &checkLocalFolder,true,offerSavedPathCopy,true
+#if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
+                    ,std::make_unique<mac_vocal_pair_review::Output<mac_vocal_pair_review::native::NativeOutputOwner>>()
+#endif
+                    ) {}
+#endif
 #endif
 #endif
     Workspace(std::unique_ptr<Backend> backend,InspectFolder check,bool nativeDialogs=true,
-              bool offerSavedPathCopy=false)
-        : inspectFolder_(std::move(check)),nativeDialogs_(nativeDialogs),
-#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+              bool offerSavedPathCopy=false,bool vocalPair=false
+#if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
+              ,std::unique_ptr<mac_vocal_pair_review::OutputPort> reviewOutput={}
+#endif
+              )
+        : inspectFolder_(std::move(check)),nativeDialogs_(nativeDialogs),vocalPair_(vocalPair),
+#if (defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) || \
+    (defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW)
           bridge_(std::make_shared<Bridge>(std::move(backend))),
           host_(Host::create(bridge_,{
 #else
@@ -131,19 +180,48 @@ public:
               [this](auto rows,auto complete){showInputs(rows,std::move(complete));},
               [this](auto complete){showFolder(std::move(complete));},
               {}, // Manual System Settings guidance only; never launch an external app.
-              [this]{return acquire();}})),
-          panel_(host_,offerSavedPathCopy) {
+              [this]{return acquire();}
+#if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
+              ,[this]{return !review_ || (!review_->hasOutput() && !review_->exportEngaged());}
+#endif
+          })),
+          panel_(host_,offerSavedPathCopy,vocalPair_) {
         addAndMakeVisible(panel_);
         addAndMakeVisible(notice_);
         notice_.setComponentID("raw.workspace-note");
         notice_.setFont(gui::Font(gui::FontOptions(13.f)));
         notice_.setColour(gui::Label::textColourId,gui::Colour::fromRGB(175,196,188));
         notice_.setMinimumHorizontalScale(.85f);
-        setNote(t("录音测试 · 仅原始干声，不播放、不启用监听。"));
+        setNote(t(vocalPair_?"双轨试装 · 不播放、不监听。":"录音测试 · 仅原始干声，不播放、不启用监听。"));
+#if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
+        if(vocalPair_ && reviewOutput) {
+            review_=std::make_unique<mac_vocal_pair_review::Workspace>(bridge_,std::move(reviewOutput),
+                [this]{return reviewEligible();},[this](const auto& take,auto selected){
+                    if(!reviewEligible()) return std::shared_ptr<const mac_vocal_pair_review::native::ExclusiveLease>{};
+                    const auto saved=bridge_->savedVocalPairSummary(take.savedVersion);
+                    if(!saved || saved->intent!=take.intent || saved->lease!=take.lease)
+                        return std::shared_ptr<const mac_vocal_pair_review::native::ExclusiveLease>{};
+                    return authority_.acquireReview(take,selected);
+                }
+#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+                ,[this](const auto& take)->Bridge::Lease {
+                    if(!reviewEligible()) return {};
+                    const auto saved=bridge_->savedVocalPairSummary(take.savedVersion);
+                    if(!saved || saved->intent!=take.intent || saved->lease!=take.lease) return {};
+                    return authority_.acquire(); // same Workbench authority through save completion
+                }
+#endif
+                );
+            addChildComponent(*review_);
+            setNote(t("录后回听另需手选输出；录音时不播放、不监听。"));
+        }
+#endif
     }
     ~Workspace() override {
 #if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
         leaveSnapshotPane();
+#endif
+#if (defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) || (defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL)
         heldFolder_.reset();
 #endif
         stopTimer();
@@ -166,15 +244,30 @@ public:
         if (!outputClosed || !analysisReleased || !analysisReleased() || !authority_.begin()) return false;
         host_->mount();
         if (host_->mayRelease()) {authority_.retire(); return false;}
-        setNote(t("仅录制原始干声。若系统拒绝，请在「隐私与安全性 → 麦克风」手动设置。"));
+        setNote(t(vocalPair_?"原始干声 + 机架湿声 · 不包含伴奏、监听或停止后的尾音。":
+            "仅录制原始干声。若系统拒绝，请在「隐私与安全性 → 麦克风」手动设置。"));
         startTimerHz(20);
+#if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
+        if(review_) review_->enter();
+#endif
         panel_.refresh();
         return true;
+    }
+    void explainVocalPrintBlocked() {
+        setNote(t("无法录制双轨：请确认机架安全停用，并旁通或移除第三方插件。"));
     }
     void requestAnalysis(Completion action) { beginDeparture(false,std::move(action)); }
     void requestQuit(Completion action) { beginDeparture(true,std::move(action)); }
     void resized() override {
         auto area=getLocalBounds().reduced(10,7);
+#if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
+        if(review_ && review_->isVisible()) {
+            review_->setBounds(area.removeFromBottom(88));
+            panel_.setBounds(area);
+            notice_.setBounds({});
+            return;
+        }
+#endif
         auto foot=area.removeFromBottom(30);
 #if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
         if (snapshotToggle_.isVisible()) snapshotToggle_.setBounds(foot.removeFromRight(135));
@@ -185,14 +278,23 @@ public:
     }
 
 private:
+#if (defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) || (defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL)
+    [[nodiscard]] bool needsPinnedFolder() const noexcept {
 #if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+        return vocalPair_ || bool(snapshotProvider_);
+#else
+        return vocalPair_;
+#endif
+    }
     using Grant=voxgleam::recording::native_raw_identity::FolderGrant;
     [[nodiscard]] std::optional<Grant> reviewedGrant(const fs::path& folder) const {
-        if(!snapshotProvider_ || !heldFolder_ || retiring_ || !isShowing() || !selectedFolder_ ||
+        if(!needsPinnedFolder() || !heldFolder_ || retiring_ || !isShowing() || !selectedFolder_ ||
            selectedFolder_->path!=folder) return {};
         const auto fd=heldFolder_->borrow(folder,heldFolderEpoch_);
         return fd?std::optional<Grant>{Grant{*fd,true}}:std::nullopt;
     }
+#endif
+#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
     [[nodiscard]] bool snapshotScope() const {
         return !retiring_ && isShowing() && !chooser_ && !inputs_ &&
             analysisReleased && analysisReleased() && bridge_->mayLeave();
@@ -238,6 +340,12 @@ private:
     using Stage=raw_capture_panel::capture::Stage;
     struct VerifiedFolder {fs::path path;FolderIdentity identity;};
     void setNote(const gui::String& text) {notice_.setText(text,gui::dontSendNotification);notice_.setTooltip(text);}
+#if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
+    [[nodiscard]] bool reviewEligible() const noexcept try {
+        return !retiring_ && isShowing() && !chooser_ && !inputs_ && bridge_->mayLeave() &&
+               analysisReleased && analysisReleased();
+    } catch(...) {return false;}
+#endif
     [[nodiscard]] Bridge::Lease acquire() {
         if (retiring_ || !isShowing() || !analysisReleased || !analysisReleased() ||
             !selectedFolder_ || !inspectFolder_ ||
@@ -259,6 +367,12 @@ private:
     }
     void beginDeparture(bool quitting,Completion action) {
         if (!action) return;
+#if defined(VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW) && VOXGLEAM_ENABLE_MAC_WET_EXPORT_PREVIEW
+        if(review_ && review_->exportBusy()) {
+            setNote(t("正在另存湿声，等完成后再切页或退出。"));
+            return;
+        }
+#endif
 #if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
         leaveSnapshotPane();
 #endif
@@ -276,10 +390,13 @@ private:
         }
         retiring_=true;quitPending_=quitting;done_=std::move(action);
         authority_.retire();
+#if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
+        if(review_) review_->depart(); // canceled read, one explicit Back-driven stop, retain unknown closure
+#endif
         host_->unmount(); // revoke chooser and exact recording intent first
         dismissChoosers();
         selectedFolder_.reset();
-#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+#if (defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) || (defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL)
         heldFolder_.reset(); heldFolderEpoch_=0;
 #endif
         setNote(t("等待录音关闭和文件处理结束…"));
@@ -288,6 +405,13 @@ private:
     }
     void timerCallback() override {
         host_->tick();
+#if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
+        if(review_) {
+            const auto show=review_->shouldShow();
+            if(show!=review_->isVisible()) {review_->setVisible(show);resized();}
+            review_->tick();
+        }
+#endif
         panel_.refresh();
 #if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
         updateSnapshotPane();
@@ -408,9 +532,15 @@ private:
             [safe=SafePointer<Workspace>(this),epoch,complete=std::move(complete)](const gui::FileChooser& dialog) mutable {
                 if (!safe || safe->chooser_.get()!=&dialog || safe->chooserEpoch_!=epoch) return;
                 const auto selected=dialog.getResult();
-#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+#if (defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) || (defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL)
                 std::shared_ptr<ReviewedCaptureFolder> held;
-                if(safe->snapshotProvider_ && safe->nativeDialogs_ && !safe->retiring_ &&
+                const bool reviewedDialog=safe->nativeDialogs_
+#if (defined(VOXGLEAM_BUILD_PAIRED_REVIEW_GUI_FIXTURE) && VOXGLEAM_BUILD_PAIRED_REVIEW_GUI_FIXTURE) || \
+    (defined(VOXGLEAM_BUILD_PAIRED_EXPORT_GUI_FIXTURE) && VOXGLEAM_BUILD_PAIRED_EXPORT_GUI_FIXTURE)
+                    || bool(safe->review_) // synthetic host still needs explicit chooser plus a real private pin
+#endif
+                    ;
+                if(safe->needsPinnedFolder() && reviewedDialog && !safe->retiring_ &&
                    safe->isShowing() && selected!=gui::File{}) {
                     try {
                         const fs::path chosen(reinterpret_cast<const char8_t*>(selected.getFullPathName().toRawUTF8()));
@@ -430,8 +560,8 @@ private:
                     // alias into a different folder than the user selected.
                     const fs::path path(reinterpret_cast<const char8_t*>(selected.getFullPathName().toRawUTF8()));
                     auto verified=safe->inspectFolder_?safe->inspectFolder_(path):std::nullopt;
-#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
-                    if(safe->snapshotProvider_) {
+#if (defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) || (defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL)
+                    if(safe->needsPinnedFolder()) {
                         if(!held || !held->borrow(path,epoch)) verified.reset();
                         safe->heldFolder_=verified?std::move(held):nullptr;
                         safe->heldFolderEpoch_=verified?epoch:0;
@@ -440,11 +570,12 @@ private:
 #endif
                     if (verified) {
                         safe->selectedFolder_=VerifiedFolder{path,*verified};
-                        safe->setNote(t("当前只录制干声。点击「开始录音」才会打开所选输入。"));
+                        safe->setNote(t(safe->vocalPair_?"点击「开始双轨录音」后才打开所选输入，使用机架当前已保存的内置设置。":
+                            "当前只录制干声。点击「开始录音」才会打开所选输入。"));
                     } else {
                         safe->selectedFolder_.reset();
-#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
-                        if(!safe->snapshotProvider_)
+#if (defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) || (defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL)
+                        if(!safe->needsPinnedFolder())
 #endif
                             safe->setNote(t("请选择本机、可写、由你拥有且不对其他用户开放写入的目录。"));
                     }
@@ -456,20 +587,27 @@ private:
 
     Authority authority_;
     InspectFolder inspectFolder_;
-    bool nativeDialogs_{};
+    bool nativeDialogs_{},vocalPair_{};
     std::optional<VerifiedFolder> selectedFolder_;
-#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+#if (defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) || \
+    (defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW)
     std::shared_ptr<Bridge> bridge_;
 #endif
     std::shared_ptr<Host> host_;
-#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+#if (defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) || (defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL)
     std::shared_ptr<ReviewedCaptureFolder> heldFolder_;
-    std::uint64_t heldFolderEpoch_{},snapshotVisit_{};
+    std::uint64_t heldFolderEpoch_{};
+#endif
+#if defined(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL) && VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL
+    std::uint64_t snapshotVisit_{};
     std::shared_ptr<CaptureSnapshotProvider> snapshotProvider_;
     std::unique_ptr<transient::Panel> snapshotPane_;
     gui::TextButton snapshotToggle_;
 #endif
     raw_capture_panel::RawCapturePanel panel_;
+#if defined(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW) && VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW
+    std::unique_ptr<mac_vocal_pair_review::Workspace> review_;
+#endif
     gui::Label notice_;
     std::unique_ptr<gui::FileChooser> chooser_;
     SafePointer<gui::AlertWindow> inputs_;

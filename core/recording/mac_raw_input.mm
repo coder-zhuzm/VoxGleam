@@ -7,6 +7,9 @@
 #import <dispatch/dispatch.h>
 
 #include "core/rack/coreaudio_hal_block.hpp"
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+#include "core/recording/native_printed_vocal_destination.hpp"
+#endif
 #include <atomic>
 #include <chrono>
 #include <utility>
@@ -134,6 +137,11 @@ struct Callback {
     struct List { UInt32 mNumberBuffers{}; AudioBuffer mBuffers[32]; };
     static_assert(offsetof(List,mBuffers)==offsetof(AudioBufferList,mBuffers));
     Selected selected;
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+    // Keep DSP alive for exactly the lifetime of this HAL registration.
+    std::unique_ptr<mac_printed_vocal::Processor> printedVocal;
+    unsigned printedPeriod{};
+#endif
     raw::Take take;
     raw::Id epoch{};
     AudioUnit unit{};
@@ -162,6 +170,12 @@ struct Callback {
             s.take.revoke(s.epoch);
             return noErr;
         }
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+        if (s.printedVocal && frames!=s.printedPeriod) {
+            s.take.revoke(s.epoch); // changed callback size: do not guess a pair window
+            return noErr;
+        }
+#endif
         const auto channels=s.selected.input.channels;
         s.data.mNumberBuffers=channels;
         for(unsigned i=0;i<channels;++i)
@@ -206,6 +220,10 @@ struct Recorder::Native {
     bool sourceRegistered{};
     std::optional<Recorder::Completed> finished;
     std::shared_ptr<native_raw_identity::Writer> writer;
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+    mac_printed_vocal::DrainWorker printedDrainer;
+    std::shared_ptr<native_printed_vocal_destination::Writer> pairWriter;
+#endif
     Clock::time_point progress{};
     std::uint64_t seen{};
 
@@ -288,6 +306,9 @@ struct Recorder::Native {
         if(!cb) return true;
         auto& s=*cb;
         s.gate.shut();
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+        printedDrainer.requestStop(); // also on an uncertain native close
+#endif
         const auto uncertain=[&]() noexcept {s.take.revoke(s.epoch); return false;};
         if(startAttempted) {
             if(!s.unit || AudioOutputUnitStop(s.unit)!=noErr) return uncertain();
@@ -326,6 +347,9 @@ struct Recorder::Native {
         }
         if(!s.inputSource.drain()) return uncertain();
         if(inspect(s.selected)!=wanted) s.take.revoke(s.epoch);
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+        if (!printedDrainer.join()) return uncertain();
+#endif
         const auto closed=s.take.close(s.epoch,raw::Drain::closedAndDrained);
         if(closed) {
             finished.emplace(Recorder::Completed{*closed,{}});
@@ -333,8 +357,16 @@ struct Recorder::Native {
                closed->writer.status==TakeStatus::published && closed->writer.frames) {
                 if(auto identity=writer->takeEvidence()) finished->identity.emplace(std::move(*identity));
             }
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+            if(pairWriter && closed->lease==s.epoch) {
+                if(auto evidence=pairWriter->takeEvidence(*closed)) finished->vocalPair.emplace(std::move(*evidence));
+            }
+#endif
         }
         writer.reset();
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+        pairWriter.reset();
+#endif
         listener=nullptr; sourceListener=nullptr; events=nullptr; count=0;
         cb.reset();
         slot.store(false,std::memory_order_release);
@@ -349,13 +381,29 @@ Recorder::~Recorder() {
 }
 Recorder::Start Recorder::start(const Selected& selected,const std::filesystem::path& dest,
                                 bool explicitClick,bool ownsTransport,
-                                std::optional<native_raw_identity::FolderGrant> reviewedPrivateFolder) noexcept try {
+                                std::optional<native_raw_identity::FolderGrant> reviewedPrivateFolder
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+                                ,std::optional<mac_printed_vocal::Settings> printed
+#endif
+                                ) noexcept try {
     auto& n=*native_;
     if(n.cb || n.finished || slot.load(std::memory_order_acquire)) return Start::busy;
     const auto facts=explicitClick&&ownsTransport?inspect(selected):Facts{};
     if(!facts) return Start::unavailable;
     auto ctx=std::make_shared<Callback>();
     ctx->selected=selected;
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+    std::shared_ptr<native_printed_vocal_destination::Writer> pair;
+    if (printed) {
+        if (!reviewedPrivateFolder) return Start::badDestination;
+        if (!mac_printed_vocal::acceptablePeriod(selected.input.rate,facts.period)) return Start::unavailable;
+        ctx->printedPeriod=facts.period;
+        ctx->printedVocal=std::make_unique<mac_printed_vocal::Processor>();
+        if (!ctx->printedVocal->prepare(selected.input.rate,*printed)) return Start::unavailable;
+        pair=native_printed_vocal_destination::Writer::begin(*reviewedPrivateFolder,dest,selected.input.rate);
+        if (!pair) return Start::badDestination;
+    }
+#endif
     const raw::Observation observed{selected.input,true,true,true};
     ctx->epoch=ctx->take.reserve(selected.input,observed,true);
     if(!ctx->epoch) return Start::unavailable;
@@ -368,11 +416,21 @@ Recorder::Start Recorder::start(const Selected& selected,const std::filesystem::
     };
     if(!n.configure() || !authorized()) return fail(Start::failedOrQuarantined);
     if(!ctx->take.prepared(ctx->epoch,observed)) return fail(Start::failedOrQuarantined);
-    if(reviewedPrivateFolder) {
-        n.writer=native_raw_identity::Writer::begin(*reviewedPrivateFolder,dest,selected.input.rate);
-        if(!n.writer) return fail(Start::badDestination);
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+    if (printed) {
+        if (!ctx->take.startPrinted(ctx->epoch,dest,observed,ctx->printedVocal->binding(),pair))
+            return fail(Start::badDestination);
+        n.pairWriter=std::move(pair); // keep this exact pair through close/reset of StemTake
+        if (!n.printedDrainer.start(ctx->take,ctx->epoch)) return fail(Start::failedOrQuarantined);
+    } else
+#endif
+    {
+        if(reviewedPrivateFolder) {
+            n.writer=native_raw_identity::Writer::begin(*reviewedPrivateFolder,dest,selected.input.rate);
+            if(!n.writer) return fail(Start::badDestination);
+        }
+        if(!ctx->take.start(ctx->epoch,dest,observed,n.writer)) return fail(Start::badDestination);
     }
-    if(!ctx->take.start(ctx->epoch,dest,observed,n.writer)) return fail(Start::badDestination);
     if(inspect(selected)!=facts || !n.readBack() || ctx->take.phase(ctx->epoch)!=raw::Phase::capturing)
         return fail(Start::failedOrQuarantined);
     n.startAttempted=true;
@@ -408,7 +466,10 @@ void Recorder::service() noexcept {
     auto p=s.take.phase(s.epoch);
     if((p==raw::Phase::capturing || p==raw::Phase::stopping) && now-n.progress>=timeout)
         s.take.revoke(s.epoch);
-    s.take.service(s.epoch);
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+    if (!s.printedVocal)
+#endif
+        s.take.service(s.epoch);
     p=s.take.phase(s.epoch);
     if(p!=raw::Phase::capturing && p!=raw::Phase::stopping) (void)n.finish();
 }

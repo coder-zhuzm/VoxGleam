@@ -24,6 +24,7 @@ struct View {
     raw::Choice input{};
     std::filesystem::path folder, publishedRaw;
     bool mayChooseFolder{}, mayChooseInput{}, mayStart{}, mayStop{};
+    std::filesystem::path publishedVocalPair; // exact directory only, not a reopen grant
 };
 struct Start {
     Id intent{}, permissionRevision{};
@@ -39,8 +40,9 @@ struct Cancel { Id intent{}; };
 // preserve its exclusive input lease, and route Cancel to revoke/close.
 class Workflow final {
 public:
-    explicit Workflow(Platform platform,bool nativeEnabled=false) noexcept
-        : platform_(platform),enabled_(nativeEnabled) {}
+    explicit Workflow(Platform platform,bool nativeEnabled=false,
+                      raw::RecordingKind kind=raw::RecordingKind::rawOnly) noexcept
+        : platform_(platform),enabled_(nativeEnabled),kind_(kind) {}
 
     void appear() noexcept {
         if(enabled_ && !visible_) {visible_=true; bump();}
@@ -117,8 +119,10 @@ public:
         const auto next=!allowed?Need::hidden:busy()?Need::busy:
            permission_.access!=Access::granted?Need::permission:!input_.input?Need::input:
            (folder_.empty() || picker_)?Need::destination:Need::confirm;
-        return {version_,next,stage_,permission_.access,permissionAction(),input_,folder_,published_,
-                available && !picker_,available,next==Need::confirm && !ask_,allowed && stage_==Stage::recording};
+        return {version_,next,stage_,permission_.access,permissionAction(),input_,folder_,
+                kind_==raw::RecordingKind::rawOnly?published_:std::filesystem::path{},
+                available && !picker_,available,next==Need::confirm && !ask_,allowed && stage_==Stage::recording,
+                kind_==raw::RecordingKind::rawAndPrintedVocal?published_:std::filesystem::path{}};
     }
 
     // Called only on the separate Record button's current activation. A
@@ -160,10 +164,11 @@ public:
     bool closed(Id request,raw::Drain proof,const raw::Finished& done,const std::filesystem::path& directory) {
         if(!request || request!=intent_ || !busy() || proof!=raw::Drain::closedAndDrained) return false;
         const bool saved=stage_==Stage::stopping && visible_ && permission_.access==Access::granted &&
-           done.lease && done.completion==raw::Phase::sealed && done.writer.status==TakeStatus::published &&
+           done.kind==kind_ && done.lease && done.completion==raw::Phase::sealed &&
+           done.writer.status==TakeStatus::published &&
            done.writer.frames && done.endFrame>=done.firstFrame && done.writer.frames==done.endFrame-done.firstFrame &&
            directory.is_absolute() && directory==directory.lexically_normal() && directory.parent_path()==folder_;
-        published_=saved?directory/"raw.wav":std::filesystem::path{};
+        published_=saved?(kind_==raw::RecordingKind::rawOnly?directory/"raw.wav":directory):std::filesystem::path{};
         stage_=saved?Stage::saved:visible_?Stage::failed:Stage::idle;
         intent_=0; bump(); return true;
     }
@@ -199,6 +204,7 @@ private:
 
     Platform platform_;
     bool enabled_{},visible_{};
+    raw::RecordingKind kind_{};
     Id version_{1},issued_{},ask_{},picker_{},intent_{};
     Stage stage_{Stage::idle};
     Permission permission_{};

@@ -17,7 +17,12 @@ public:
 #if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP) && VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP
     RackCaptureWorkspace()
         :classic_(rackScene::TransportBinding::noInAppTransportsInThisBuild),
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+         dirty_(&classicDirty),raw_(/*offerSavedPathCopy=*/true,[this]{ return stoppedVocalPrint(); }),
+         vocalPair_(true) { setup(); }
+#else
          dirty_(&classicDirty),raw_(/*offerSavedPathCopy=*/true) { setup(); }
+#endif
 #endif
     RackCaptureWorkspace(RackPanel::Readers readers,Dirty dirty,std::unique_ptr<Backend> backend,
                          InspectFolder check,bool nativeDialogs=false)
@@ -62,6 +67,17 @@ private:
 #if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP) && VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP
     static bool classicDirty(const RackWithScenes& rack,bool quitting) {
         return !rack.mayLeaveDrafts(quitting);
+    }
+#endif
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+    [[nodiscard]] std::optional<voxgleam::recording::mac_printed_vocal::Settings> stoppedVocalPrint() {
+        if (front_==Front::capture && !classic_.isEnabled() && ticket_ &&
+            classic_.readersDrained(*ticket_) && hasAnalysisRelease() && !mustKeepClassic(false)) {
+            const auto& active=classic_.sceneControls().sceneBank().snapshot().current;
+            if (auto settings=voxgleam::recording::mac_printed_vocal::Settings::fromScene(active)) return settings;
+        }
+        raw_.explainVocalPrintBlocked();
+        return {};
     }
 #endif
     void setup() {
@@ -201,7 +217,7 @@ private:
                 setNote(t("录音页未取得独占条件，仍在机架。"));
                 return;
             }
-            setNote(t("仅录制干声 · 不播放、不监听。"));
+            setNote(t(vocalPair_?"干湿双轨试装 · 不播放、不监听。":"仅录制干声 · 不播放、不监听。"));
             refresh();
             return;
         }
@@ -239,6 +255,6 @@ private:
     Completion transition_;
     Front front_{Front::away};
     Next pending_{Next::idle};
-    bool entered_{};
+    bool entered_{},vocalPair_{};
 };
 }

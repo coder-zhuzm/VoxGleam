@@ -2,6 +2,10 @@
 #include "core/recording/raw_input_take.hpp"
 #if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
 #include "core/recording/native_raw_identity.hpp"
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+#include "core/recording/mac_printed_vocal.hpp"
+#include "core/recording/native_vocal_pair_evidence.hpp"
+#endif
 #endif
 #include <cmath>
 #include <string>
@@ -86,7 +90,13 @@ struct Lane {
 class Recorder final {
 public:
     enum class Start { started, busy, unavailable, badDestination, failedOrQuarantined };
-    struct Completed { raw::Finished finished; std::optional<native_raw_identity::Evidence> identity; };
+    struct Completed {
+        raw::Finished finished;
+        std::optional<native_raw_identity::Evidence> identity;
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+        std::optional<native_printed_vocal_destination::Evidence> vocalPair{};
+#endif
+    };
     Recorder();
     ~Recorder();
     Recorder(const Recorder&)=delete;
@@ -94,7 +104,11 @@ public:
 
     [[nodiscard]] Start start(const Selected&,const std::filesystem::path& explicitNewDirectory,
                               bool userPressedRecord,bool ownsExclusiveInputTransport,
-                              std::optional<native_raw_identity::FolderGrant> reviewedPrivateFolder={}) noexcept;
+                              std::optional<native_raw_identity::FolderGrant> reviewedPrivateFolder={}
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+                              ,std::optional<mac_printed_vocal::Settings> printed={}
+#endif
+                              ) noexcept;
     [[nodiscard]] bool stop() noexcept; // momentary intent; keep polling until terminal
     void cancel() noexcept;
     void service() noexcept; // owner poll, <=100 ms apart while recording

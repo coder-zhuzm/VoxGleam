@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <functional>
 #include <utility>
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+#include "core/recording/native_vocal_pair_evidence.hpp"
+#endif
 
 namespace voxgleam::recording::mac_capture {
 namespace ui=capture_workflow;
@@ -20,7 +23,7 @@ struct Prompt final {
 
 enum class InputStatus {
     selectable, identity, transport, channelCount, unknownRate, unsupportedRate,
-    streamLayout, format, unreadable, noInput, scanFailed
+    streamLayout, format, capturePeriod, unreadable, noInput, scanFailed
 };
 
 // Read-only HAL facts. Property reads and transport remain separately
@@ -45,6 +48,9 @@ struct Backend {
     virtual bool request(std::weak_ptr<Prompt>) noexcept=0;
     virtual endpoints::Snapshot readInputs() noexcept=0;
     virtual bool supported(const mac_raw::Selected&) noexcept=0;
+    [[nodiscard]] virtual raw_input::RecordingKind recordingKind() const noexcept {
+        return raw_input::RecordingKind::rawOnly;
+    }
     virtual InputStatus inspectInput(const mac_raw::Selected& input) noexcept {
         return supported(input)?InputStatus::selectable:InputStatus::format;
     }
@@ -54,6 +60,9 @@ struct Backend {
         raw_input::Finished take;
 #if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
         std::shared_ptr<const native_raw_identity::Evidence> identity{};
+#endif
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+        std::shared_ptr<const native_printed_vocal_destination::Evidence> vocalPair{};
 #endif
     };
     virtual Open open(Id,const mac_raw::Selected&,const fs::path&) noexcept=0;
@@ -80,6 +89,10 @@ struct InputRow {
 // must exclude all other VoxGleam render/capture ownership until released.
 // Never share adapter/lease instances with Analysis, Lab or a second page.
 class Bridge final {
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+    using PairEvidence=native_printed_vocal_destination::Evidence;
+    struct BackingClaimTag final {};
+#endif
 public:
     struct TransportLease {
         virtual ~TransportLease()=default;
@@ -90,7 +103,8 @@ public:
     };
     using Lease=std::shared_ptr<const TransportLease>;
     explicit Bridge(std::unique_ptr<Backend> backend)
-        : backend_(std::move(backend)),workflow_(ui::Platform::mac,backend_!=nullptr) {}
+        : backend_(std::move(backend)),workflow_(ui::Platform::mac,backend_!=nullptr,
+              backend_?backend_->recordingKind():raw_input::RecordingKind::rawOnly) {}
     Bridge(const Bridge&)=delete;
     Bridge& operator=(const Bridge&)=delete;
     ~Bridge() {
@@ -110,13 +124,7 @@ public:
     // opens a pathname. The scope survives a one-shot claim so the owner can
     // still reject a late worker reply for a new take, pane or permission.
     [[nodiscard]] bool savedIdentityCurrent(Id seen) const noexcept {
-        if (!visible_ || active_ || !backend_ || savedRevoked_ || !savedVersion_ ||
-            !savedIntent_ || !savedLease_ || seen!=savedVersion_ || !workflow_.currentSavedVersion(seen)) return false;
-        if(backend_->access()!=ui::Access::granted) {
-            savedRevoked_=true; // no resurrection after an observed revocation
-            return false;
-        }
-        return true;
+        return savedKind_==raw_input::RecordingKind::rawOnly && savedCurrent(seen);
     }
     [[nodiscard]] bool savedIdentityAvailable(Id seen) const noexcept {
         return savedIdentity_ && savedIdentity_->intent==savedIntent_ &&
@@ -130,6 +138,109 @@ public:
         return std::exchange(savedIdentity_,std::nullopt);
     }
 #endif
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+    // Metadata only, retained for a successful pair even when readback is
+    // unavailable (e.g. too many frames). Not permission to read anything.
+    struct VocalPairSummary {
+        Id savedVersion{},intent{},lease{};
+        unsigned rate{};
+        std::uint64_t frames{};
+        friend bool operator==(const VocalPairSummary&,const VocalPairSummary&)=default;
+    };
+    [[nodiscard]] std::optional<VocalPairSummary> savedVocalPairSummary(Id seen) const noexcept {
+        return savedVocalPairCurrent(seen)?std::optional<VocalPairSummary>{{seen,savedIntent_,savedLease_,
+            savedPairRate_,savedPairFrames_}}:std::nullopt;
+    }
+    struct VocalPairClaim {
+        Id savedVersion{},intent{};
+        raw_input::Finished take;
+        std::shared_ptr<const native_printed_vocal_destination::Evidence> evidence;
+    };
+    // One explicit claim per saved take. A late completion must recheck
+    // savedVocalPairCurrent() and its own mount lifetime before display.
+    [[nodiscard]] bool savedVocalPairCurrent(Id seen) const noexcept {
+        return savedKind_==raw_input::RecordingKind::rawAndPrintedVocal && savedCurrent(seen);
+    }
+    [[nodiscard]] bool savedVocalPairAvailable(Id seen) const noexcept {
+        return savedIdentity_ && savedIdentity_->vocalPair && savedIdentity_->intent==savedIntent_ &&
+               savedIdentity_->take.lease==savedLease_ && savedVocalPairCurrent(seen);
+    }
+    [[nodiscard]] std::optional<VocalPairClaim> takeSavedVocalPair(Id seen,bool pressed) noexcept {
+        if (!pressed || !savedVocalPairAvailable(seen)) return {};
+        auto claimed=std::exchange(savedIdentity_,std::nullopt);
+        return VocalPairClaim{seen,claimed->intent,claimed->take,std::move(claimed->vocalPair)};
+    }
+
+    class BackingReviewClaim;
+    // Consumer gets this opaque value only after the backing-specific
+    // worker read. It is not an input open/record/play/render/save grant.
+    class BackingReviewOrigin final {
+    public:
+        BackingReviewOrigin(const BackingReviewOrigin&)=default;
+        BackingReviewOrigin(BackingReviewOrigin&&) noexcept=default;
+    private:
+        friend class Bridge;
+        friend class BackingReviewClaim;
+        BackingReviewOrigin(VocalPairSummary saved,std::weak_ptr<const BackingClaimTag> issuer,
+                            PairEvidence::ObjectExclusion objects) noexcept
+            :saved_(saved),issuer_(std::move(issuer)),objects_(objects) {}
+        VocalPairSummary saved_;
+        std::weak_ptr<const BackingClaimTag> issuer_;
+        PairEvidence::ObjectExclusion objects_;
+    };
+    class BackingReviewClaim final {
+    public:
+        BackingReviewClaim(BackingReviewClaim&&) noexcept=default;
+        BackingReviewClaim(const BackingReviewClaim&)=delete;
+        struct Prepared {
+            // Future mount consumes the two regular prepared snapshots, then
+            // retains only their readback model and opaque no-FD origin.
+            raw_input::Finished take;
+            PairEvidence::Candidate audio;
+            std::string rawPcmSha,wetPcmSha;
+            BackingReviewOrigin origin;
+        };
+        [[nodiscard]] std::optional<Prepared> load(
+                const VocalPairSummary& current,std::stop_token stop={}) && noexcept try {
+            if(current!=saved_ || issuer_.expired() || stop.stop_requested()) return {};
+            auto evidence=std::move(claim_.evidence);
+            if(!evidence) return {};
+            auto read=evidence->readForBackingReview(claim_.take,current.rate,stop);
+            if(!read || issuer_.expired() || stop.stop_requested()) return {};
+            return Prepared{claim_.take,std::move(read->audio),evidence->rawPcmSha(),evidence->wetPcmSha(),
+                            BackingReviewOrigin{current,issuer_,read->objects}};
+        } catch(...) {return {};}
+    private:
+        friend class Bridge;
+        BackingReviewClaim(VocalPairSummary saved,std::weak_ptr<const BackingClaimTag> issuer,VocalPairClaim claim) noexcept
+            :saved_(saved),issuer_(std::move(issuer)),claim_(std::move(claim)) {}
+        VocalPairSummary saved_;
+        std::weak_ptr<const BackingClaimTag> issuer_;
+        VocalPairClaim claim_;
+    };
+
+    // Unused by ordinary paired review. Opening this separate branch still
+    // consumes precisely the same one-shot publisher claim after a gesture.
+    [[nodiscard]] std::optional<BackingReviewClaim> takeSavedVocalPairForBackingReview(
+            const VocalPairSummary& selected,bool pressed) noexcept try {
+        if(!pressed || savedVocalPairSummary(selected.savedVersion)!=selected ||
+           !savedVocalPairAvailable(selected.savedVersion)) return {};
+        auto issuer=std::make_shared<const BackingClaimTag>();
+        auto claim=takeSavedVocalPair(selected.savedVersion,true);
+        if(!claim) return {};
+        backingClaim_=issuer;
+        return BackingReviewClaim{selected,issuer,std::move(*claim)};
+    } catch(...) {return {};}
+
+    // Called by the same serialized control owner, alongside a check of its
+    // exact active desktop Ticket and positively pinned backing identity.
+    // No guesses from paths, timestamps, or missing provenance.
+    [[nodiscard]] bool backingObjectIsDistinct(const BackingReviewOrigin& origin,const VocalPairSummary& selected,
+            std::uint64_t volume,std::uint64_t inode) const noexcept {
+        return selected==origin.saved_ && savedVocalPairSummary(selected.savedVersion)==selected &&
+               backingClaim_ && origin.issuer_.lock()==backingClaim_ && origin.objects_.distinct(volume,inode);
+    }
+#endif
     void appear() {
         if (active_ || !backend_) return;
         visible_=true;
@@ -137,7 +248,8 @@ public:
         observePermission();
     }
     void leave() {
-#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+#if (defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT) || \
+    (defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE)
         clearSavedIdentity();
 #endif
         visible_=false;
@@ -220,7 +332,8 @@ public:
         auto retained=std::make_unique<Lease>(std::move(exclusiveTransport));
         const auto request=workflow_.record(seen,true,{selected_.input,true,true,true},{permissionRevision_,access_});
         if (!request) return false;
-#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+#if (defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT) || \
+    (defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE)
         clearSavedIdentity();
 #endif
         active_=request->intent; destination_=std::move(pendingDestination); transport_=std::move(retained);
@@ -248,8 +361,9 @@ public:
     void tick() {
         if (!backend_ || (!active_ && !visible_)) return;
         observePermission();
-#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
-        if(savedVersion_ && !savedIdentityCurrent(savedVersion_)) clearSavedIdentity();
+#if (defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT) || \
+    (defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE)
+        if(savedVersion_ && !savedCurrent(savedVersion_)) clearSavedIdentity();
 #endif
         if (!active_) return;
         if (!cancelling_ && !(*transport_)->current()) {
@@ -326,17 +440,35 @@ private:
             exactSelection()?result->take:raw_input::Finished{};
         if (!workflow_.closed(active_,raw_input::Drain::closedAndDrained,finished,destination_)) return;
         active_=0; cancelling_=false; destination_.clear(); transport_.reset();
-#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+#if (defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT) || \
+    (defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE)
         clearSavedIdentity();
         const auto after=view();
-        if(after.version && workflow_.currentSavedVersion(after.version) && result && result->identity &&
-           result->intent==intent && finished.lease && finished.writer.frames &&
+        if(!after.version || !workflow_.currentSavedVersion(after.version) || !result || result->intent!=intent ||
+           !finished.lease || !finished.writer.frames) return;
+        bool retain=false;
+#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+        if(finished.kind==raw_input::RecordingKind::rawOnly && result->identity &&
            result->identity->frames==finished.writer.frames &&
            result->identity->rate==selected_.input.rate &&
            (result->identity->rate==44100 || result->identity->rate==48000) &&
            result->identity->frames<=std::uint64_t(result->identity->rate)*app::maxSelectionSeconds &&
            result->identity->directory && result->identity->readonly && result->identity->pcmSha.size()==64 &&
-           result->identity->pcmSha.find_first_not_of("0123456789abcdef")==std::string::npos) {
+           result->identity->pcmSha.find_first_not_of("0123456789abcdef")==std::string::npos) retain=true;
+#endif
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+        if(finished.kind==raw_input::RecordingKind::rawAndPrintedVocal) {
+            savedKind_=finished.kind;
+            savedVersion_=after.version;
+            savedIntent_=intent;
+            savedLease_=finished.lease;
+            savedPairRate_=selected_.input.rate;
+            savedPairFrames_=finished.writer.frames;
+            if(result->vocalPair && result->vocalPair->matches(finished,savedPairRate_)) retain=true;
+        }
+#endif
+        if(retain) {
+            savedKind_=finished.kind;
             savedVersion_=after.version;
             savedIntent_=intent;
             savedLease_=finished.lease;
@@ -345,15 +477,39 @@ private:
 #endif
     }
     std::unique_ptr<Backend> backend_;
-#if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
+#if (defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT) || \
+    (defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE)
+    [[nodiscard]] bool savedCurrent(Id seen) const noexcept {
+        if (!visible_ || active_ || !backend_ || savedRevoked_ || !savedVersion_ ||
+            !savedIntent_ || !savedLease_ || seen!=savedVersion_ || !workflow_.currentSavedVersion(seen)) return false;
+        if(backend_->access()!=ui::Access::granted) {
+            savedRevoked_=true; // no resurrection after an observed revocation
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+            backingClaim_.reset();
+#endif
+            return false;
+        }
+        return true;
+    }
     void clearSavedIdentity() noexcept {
         savedIdentity_.reset();
         savedVersion_=savedIntent_=savedLease_=0;
         savedRevoked_=false;
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+        savedPairRate_=0;
+        savedPairFrames_=0;
+        backingClaim_.reset();
+#endif
     }
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+    unsigned savedPairRate_{};
+    std::uint64_t savedPairFrames_{};
+    mutable std::shared_ptr<const BackingClaimTag> backingClaim_;
+#endif
     std::optional<Backend::Result> savedIdentity_;
     Id savedVersion_{},savedIntent_{},savedLease_{};
     mutable bool savedRevoked_{};
+    raw_input::RecordingKind savedKind_{raw_input::RecordingKind::rawOnly};
 #endif
     ui::Workflow workflow_;
     endpoints::Snapshot catalog_;
@@ -372,6 +528,12 @@ private:
 // Leave unset for the ordinary/default recording path. An opt-in provider
 // must only return an exact held directory from the current explicit chooser.
 using ReviewedPrivateFolderProvider=std::function<std::optional<native_raw_identity::FolderGrant>(const fs::path&)>;
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+using PrintedVocalProvider=std::function<std::optional<mac_printed_vocal::Settings>()>;
+[[nodiscard]] std::unique_ptr<Backend> makeNativeBackend(ReviewedPrivateFolderProvider={},
+                                                         PrintedVocalProvider={});
+#else
 [[nodiscard]] std::unique_ptr<Backend> makeNativeBackend(ReviewedPrivateFolderProvider={});
+#endif
 #endif
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "aligned_player.hpp"
+#include "mac_output_slot.hpp"
 #include "core/rack/mac_endpoint_registry.hpp"
 #include <memory>
 #include <thread>
@@ -40,12 +41,16 @@ public:
         if (key_ || !owner || !supported(selected) || !latest.retain(Side::output,&selected) ||
             owner->count<1 || owner->count>4 || owner->length<=0 ||
             (owner->rate!=44100 && owner->rate!=48000) ||
-            next_==std::numeric_limits<Token>::max() || occupied_.test_and_set()) return 0;
+            !ProcessOutputSlot::claim()) return 0;
+        if (next_==std::numeric_limits<Token>::max()) {
+            ProcessOutputSlot::release();
+            return 0;
+        }
         std::array<Clip,4> sources{};
         for (int i=0;i<owner->count;++i)
             sources[static_cast<std::size_t>(i)]={owner->at(i),static_cast<std::size_t>(owner->length)};
         if (!player.prepare(sources.data(),static_cast<std::size_t>(owner->count),static_cast<unsigned>(owner->rate))) {
-            occupied_.clear(); return 0;
+            ProcessOutputSlot::release(); return 0;
         }
         clips_=std::move(owner);
         channels_=selected.output.channels;
@@ -87,7 +92,7 @@ public:
         if (rendering_.test()) return false;
         current_.store(nullptr);
         clips_.reset(); key_=0;
-        occupied_.clear();
+        ProcessOutputSlot::release();
         return true;
     }
     bool open() const noexcept { return key_!=0; }
@@ -96,7 +101,7 @@ public:
 private:
     inline static std::atomic<Lease*> current_{};
     inline static std::atomic<Token> active_{};
-    inline static std::atomic_flag occupied_{},rendering_{};
+    inline static std::atomic_flag rendering_{};
     inline static Token next_{};
     std::shared_ptr<const void> clips_;
     Token key_{};

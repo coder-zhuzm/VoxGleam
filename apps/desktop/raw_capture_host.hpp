@@ -39,6 +39,8 @@ public:
         // Actual Workbench authority; a flag, stub or an independent lease
         // cannot stand in for exclusive ownership of render and capture.
         std::function<typename Bridge::Lease()> acquireExclusive;
+        // Optional preview hint only. acquireExclusive remains authoritative.
+        std::function<bool()> captureControlsAvailable{};
     };
     static std::shared_ptr<Host> create(std::shared_ptr<Bridge> bridge,Services services) {
         return std::shared_ptr<Host>(new Host(std::move(bridge),std::move(services)));
@@ -78,6 +80,8 @@ public:
         if(!services_.showInputs) v.mayChooseInput=false;
         if(!services_.showFolder) v.mayChooseFolder=false;
         if(!services_.acquireExclusive) v.mayStart=false;
+        if(services_.captureControlsAvailable && !services_.captureControlsAvailable())
+            v.mayStart=v.mayChooseInput=v.mayChooseFolder=false;
         if(!services_.showPrivacySettings && v.permission==cw::PermissionAction::showSystemSettings)
             v.permission=cw::PermissionAction::none;
         return {v,v.input.input && v.input==named_?name_:juce::String{},false};
