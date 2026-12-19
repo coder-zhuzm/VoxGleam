@@ -1,0 +1,66 @@
+name: Paired close registration native proof
+on:
+  push:
+    branches: ['verify/paired-close-registration-native-20261220']
+permissions:
+  contents: read
+jobs:
+  apple:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Compile native opt-in sources and run synthetic APFS data only
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD^1)" = 1c2a4244b2d679bf59a44f18ebe533c8680532ba
+          test "$(git rev-parse 'HEAD^1^{tree}')" = ed98611cc093d4ad7593d8156b2f078aa5d9ce61
+          test "$(git diff --name-only HEAD^1 HEAD)" = '.github/workflows/paired-close-registration-native-proof.yml'
+          cc=(xcrun -sdk macosx clang++ -std=c++20 -O2 -I. -Icore/dsp/include)
+          pair=(-DVOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE=1 -DVOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION=1)
+          work="$(mktemp -d "$RUNNER_TEMP/vg-linked-close.XXXXXXXX")"
+          work="$(cd "$work" && pwd -P)"
+          for native in mac_raw_input mac_capture_bridge; do
+            "${cc[@]}" -DVOXGLEAM_BUILD_MAC_RAW_INPUT=1 "${pair[@]}" -DVOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE=1 -fobjc-arc -fblocks -c "core/recording/$native.mm" -o "$work/$native.o"
+          done
+          "${cc[@]}" tests/recording/native_linked_pair_publication_fixture.cpp -o "$work/default"
+          "${cc[@]}" "${pair[@]}" tests/recording/native_linked_pair_publication_fixture.cpp -o "$work/linked"
+          "${cc[@]}" "${pair[@]}" tests/recording/mac_linked_catalog_capture_fixture.cpp -o "$work/close"
+          "${cc[@]}" "${pair[@]}" -DVOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE=1 tests/recording/mac_linked_catalog_capture_fixture.cpp -o "$work/close-long"
+          for f in default linked close close-long; do
+            mkdir -m 700 "$work/$f-data"
+            chmod -N "$work/$f-data"
+            "$work/$f" "$work/$f-data"
+          done
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Recheck native Windows legacy pair flow with synthetic endpoints
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ((git rev-parse HEAD^1) -ne "1c2a4244b2d679bf59a44f18ebe533c8680532ba") { throw "Wrong source" }
+          if ((git rev-parse 'HEAD^1^{tree}') -ne "ed98611cc093d4ad7593d8156b2f078aa5d9ce61") { throw "Wrong tree" }
+          cmake -S . -B "$env:RUNNER_TEMP/stem" -A x64 -DBUILD_TESTING=ON
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build "$env:RUNNER_TEMP/stem" --config Release --target vg_stem_take
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ctest --test-dir "$env:RUNNER_TEMP/stem" -C Release --output-on-failure -R '^vg_stem_take$'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake -S tests/windows_pair_session -B "$env:RUNNER_TEMP/win-pair" -A x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build "$env:RUNNER_TEMP/win-pair" --config Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ctest --test-dir "$env:RUNNER_TEMP/win-pair" -C Release --output-on-failure
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
