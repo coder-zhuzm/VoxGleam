@@ -1,0 +1,66 @@
+name: Windows private paired receipt Workbench native proof
+'on':
+  push:
+    branches: ['verify/windows-pair-workbench-20261220']
+permissions:
+  contents: read
+jobs:
+  workbench:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      EXACT_SOURCE: '91e2cc75d74df3b21139e63b38110499677e250a'
+      EXACT_TREE: 'a18b2573442715a4c37feb9527c0e78dc8f2682d'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify provenance and compile-only product with isolated fake Workbench UI
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $source = (Get-Location).Path
+          $parent, $parentTree = git rev-parse 'HEAD^1' 'HEAD^1^{tree}'
+          if ($parent -cne $env:EXACT_SOURCE -or $parentTree -cne $env:EXACT_TREE) { throw "Unexpected source: $parent / $parentTree" }
+          if ((git diff --name-status 'HEAD^1' HEAD) -cne "A`t.github/workflows/windows-pair-workbench-proof.yml") { throw 'Unexpected proof-only diff' }
+          Write-Output "source $parent tree $parentTree"
+          $root = Join-Path $env:RUNNER_TEMP ("vg-win-pair-workbench-" + [Guid]::NewGuid().ToString('N'))
+          $juce = Join-Path $root 'juce'
+          $build = Join-Path $root 'build'
+          $scratch = Join-Path $root 'synthetic NTFS'
+          New-Item -ItemType Directory -Path $root,$scratch | Out-Null
+          $origTemp=$env:TEMP; $origTmp=$env:TMP
+          try {
+            git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+            if ((git -C "$juce" rev-parse HEAD) -cne 'd6181bde38d858c283c3b7bf699ce6340c050b5d') { throw 'Unexpected JUCE source' }
+            $argsCommon = @(
+              '-DBUILD_TESTING=ON','-DVOXGLEAM_BUILD_DESKTOP=ON',
+              '-DVOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER=ON','-DVOXGLEAM_ENABLE_WINDOWS_CAPTURE_INTERFACE_PREVIEW=ON',
+              '-DVOXGLEAM_ENABLE_WINDOWS_EXACT_CONSENT_ROW=ON','-DVOXGLEAM_ENABLE_WINDOWS_MIC_CONSENT_HOST=ON',
+              '-DVOXGLEAM_ENABLE_WINDOWS_DESTINATION_READ_REVIEW=ON','-DVOXGLEAM_BUILD_WINDOWS_CONSENT_HOST_FIXTURE=ON',
+              '-DVOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE=OFF','-DVOXGLEAM_ENABLE_WINDOWS_MIC_PRIVACY_PRESENTER=OFF',
+              '-DVOXGLEAM_ENABLE_WINDOWS_MIC_PRIVACY_DIAGNOSTIC=OFF','-DVOXGLEAM_ENABLE_DESKTOP_SMOKE=OFF'
+            )
+            cmake -S "$source" -B "$build" -G 'Visual Studio 17 2022' -A x64 "-DVOXGLEAM_JUCE_SOURCE_DIR:PATH=$juce" @argsCommon
+            $project = @(Get-ChildItem -Path $build -Recurse -Filter 'VoxGleamDesktop.vcxproj' -File)
+            if ($project.Count -ne 1) { throw 'Cannot identify exact desktop project' }
+            if (Select-String -LiteralPath $project[0].FullName -Pattern 'VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW') { throw 'Default build unexpectedly enables the paired receipt preview' }
+            cmake -S "$source" -B "$build" -G 'Visual Studio 17 2022' -A x64 "-DVOXGLEAM_JUCE_SOURCE_DIR:PATH=$juce" @argsCommon '-DVOXGLEAM_ENABLE_WINDOWS_PAIRED_RECEIPT_PREVIEW=ON'
+            if (-not (Select-String -LiteralPath $project[0].FullName -Pattern 'VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW')) { throw 'Opt-in target did not take the preview flag' }
+            cmake --build "$build" --config Release --parallel 3 --target VoxGleamDesktop VGConsentHostFixture
+            # Never execute the compiled application. Only its injected fixture.
+            $env:TEMP = $scratch; $env:TMP = $scratch
+            $tests = ctest --test-dir "$build" -C Release --no-tests=error -R '^vg_windows_destination_read_review$' -V
+            $tests | ForEach-Object { Write-Output $_ }
+            if (-not (($tests -join "`n").Contains('PASS native private Workbench paired preview mount: explicit entry, typed receipt, retired selection, Start blocked; fake ports only'))) { throw 'Fake native mounted path did not report required evidence' }
+            if (-not (($tests -join "`n").Contains('PASS private Workbench preview isolation: keyboard/accessibility removed underlay, Back restores focus, crossed A/B review denied'))) { throw 'Mounted UI isolation evidence missing' }
+            if (git status --porcelain --untracked-files=all) { throw 'Fixture changed source tree' }
+            Write-Output 'Release product compiled but not run; mounted Device page used fake permission/writer ports only.'
+          } finally {
+            $env:TEMP=$origTemp; $env:TMP=$origTmp
+            Remove-Item -LiteralPath $root -Recurse -Force
+          }
