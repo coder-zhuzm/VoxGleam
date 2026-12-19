@@ -1,6 +1,7 @@
 #pragma once
 #include "core/rack/wasapi_catalog.hpp"
 #include "core/recording/raw_input_take.hpp"
+#include <array>
 #include <bit>
 #include <cstring>
 
@@ -61,6 +62,57 @@ struct PacketView {
     std::uint64_t position{};
     bool positionKnown{}, discontinuity{}, silent{};
 };
+// Data projection only: never opens an input or authorizes a take. Both views
+// refer to the same worker-owned copy, valid until its next project() call.
+// Consumers must not retain either span; the RAW lifecycle still owns cross-
+// packet continuity, Stop/drain and write approval.
+struct SelectedBlock {
+    std::uint64_t firstFrame{};
+    Samples mono;
+};
+struct ProjectedPacket {
+    raw::Packet rawPacket;
+    std::optional<SelectedBlock> selected;
+};
+class PacketScratch final {
+public:
+    PacketScratch()=default;
+    PacketScratch(const PacketScratch&)=delete;
+    PacketScratch& operator=(const PacketScratch&)=delete;
+
+    [[nodiscard]] ProjectedPacket project(const raw::Choice& choice,const NativeFormat& format,
+                                          const PacketView& p) noexcept {
+        static_assert(std::endian::native==std::endian::little &&
+                      std::numeric_limits<float>::is_iec559 && sizeof(float)==4);
+        const auto n=p.frames;
+        const auto nc=format.channels;
+        const bool shape=n && n<=StemTake::maxFrames && nc && nc<=rows_.size() &&
+            nc==choice.channels && choice.monoChannel<nc && format.sharedFloat32 &&
+            (format.rate==44100 || format.rate==48000) && format.rate==choice.rate &&
+            format.bytesPerFrame==nc*sizeof(float) &&
+            (p.silent || p.interleaved.size()==std::size_t(n)*format.bytesPerFrame);
+        // On bad time forward the original flags to the RAW gate. Never expose
+        // samples from the preceding call as a valid selected block.
+        lanes_.fill(Samples{});
+        ProjectedPacket result{{choice.input,choice.incarnation,p.position,
+            {lanes_.data(),shape?nc:0},p.positionKnown,p.discontinuity},std::nullopt};
+        if (!shape || !p.positionKnown || p.discontinuity) return result;
+        for (unsigned c=0;c<nc;++c) {
+            auto& row=rows_[c];
+            if (p.silent) std::fill_n(row.begin(),n,0.f); // no sample pointer is needed
+            else for (std::size_t i=0;i<n;++i)
+                std::memcpy(&row[i],p.interleaved.data()+(i*nc+c)*sizeof(float),sizeof(float));
+            lanes_[c]={row.data(),n};
+        }
+        if (p.position<=std::numeric_limits<std::uint64_t>::max()-n)
+            result.selected=SelectedBlock{p.position,lanes_[choice.monoChannel]};
+        return result;
+    }
+private:
+    std::array<std::array<float,StemTake::maxFrames>,32> rows_{}; // preallocated before Start
+    std::array<Samples,32> lanes_{};
+};
+
 class PlanarPacket final {
 public:
     PlanarPacket(wa::CaptureChoice selected,raw::Choice expected,raw::Id lease)
@@ -76,33 +128,18 @@ public:
         const auto& selected=expected_;
         const auto observed=observe({exact_,selected},stream,current);
         if (!observed.available || !observed.existingSystemPermission || !observed.nativePlanarFloat32 ||
-            !selected.channels || selected.channels>channels_.size()) {
+            !selected.channels || selected.channels>32) {
             take.revoke(lease_);
             return raw::Feed::rejected;
         }
-        const auto n=packet.frames;
-        const bool shape=n && n<=StemTake::maxFrames &&
-            (packet.silent || packet.interleaved.size()==std::size_t(n)*stream.format.bytesPerFrame);
-        std::array<Samples,32> lanes{};
-        if (shape && packet.positionKnown && !packet.discontinuity) {
-            for (unsigned c=0;c<selected.channels;++c) {
-                auto& row=channels_[c];
-                if (packet.silent) std::fill_n(row.begin(),n,0.f);
-                else for (std::size_t i=0;i<n;++i) {
-                    const auto sample=i*selected.channels+c;
-                    std::memcpy(&row[i],packet.interleaved.data()+sample*sizeof(float),sizeof(float));
-                }
-                lanes[c]=Samples(row.data(),n);
-            }
-        }
-        return take.feed(lease_,{selected.input,selected.incarnation,packet.position,
-            {lanes.data(),shape?selected.channels:0},packet.positionKnown,packet.discontinuity});
+        const auto projected=scratch_.project(selected,stream.format,packet);
+        return take.feed(lease_,projected.rawPacket);
     }
 private:
     const wa::CaptureChoice exact_;
     const raw::Choice expected_;
     const raw::Id lease_;
-    std::array<std::array<float,StemTake::maxFrames>,32> channels_{}; // allocate before Start
+    PacketScratch scratch_;
 };
 
 #ifdef _WIN32

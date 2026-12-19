@@ -90,6 +90,50 @@ struct Fake final : Port {
     }
 };
 
+// No driver/route/permission needed. One selected plane is the source for
+// both taps; equality of frame counts by itself would not catch a swapped lane.
+void checkSelectedSource() {
+    auto scratch=std::make_unique<wf::PacketScratch>();
+    std::array<float,6> data{.875f,.25f,-.75f,-.375f,.0625f,.5f};
+    const auto bytes=std::as_bytes(std::span{data});
+    wf::PacketView src{bytes,3,origin,true,false,false};
+    const auto rd=scratch->project(input,floatFormat,src);
+    need(rd.selected && rd.selected->firstFrame==origin && rd.rawPacket.firstFrame==origin &&
+         rd.rawPacket.input==input.input && rd.rawPacket.incarnation==input.incarnation &&
+         rd.rawPacket.capture.size()==2 && rd.selected->mono.size()==3 &&
+         rd.selected->mono.data()==rd.rawPacket.capture[1].data(),"selected lane/clock from single block");
+    data.fill(-1.f); // native borrow can end without changing this scratch copy
+    need(rd.selected->mono[0]==.25f && rd.selected->mono[1]==-.375f && rd.selected->mono[2]==.5f &&
+         rd.rawPacket.capture[0][0]==.875f,"choose the physical channel, do not mix or retain driver storage");
+    data={.875f,.25f,-.75f,-.375f,.0625f,.5f};
+    auto left=input; left.monoChannel=0;
+    const auto l=scratch->project(left,floatFormat,src);
+    need(l.selected && l.selected->mono.data()==l.rawPacket.capture[0].data() &&
+         l.selected->mono[0]==.875f && l.selected->mono[1]==-.75f,"selected left source is not right");
+    const auto z=scratch->project(input,floatFormat,{{},2,origin+3,true,false,true});
+    need(z.selected && z.selected->firstFrame==origin+3 && z.selected->mono.size()==2 &&
+         z.selected->mono[0]==0.f && z.selected->mono[1]==0.f && z.rawPacket.capture[0][0]==0.f,
+         "silent packet needs no pointer or payload, and stale samples must not leak");
+    const auto missing=scratch->project(input,floatFormat,{bytes,3,origin+5,false,false,false});
+    need(!missing.selected && !missing.rawPacket.timeKnown && missing.rawPacket.capture[1].empty(),
+         "unknown stamp does not expose prior samples");
+    const auto gap=scratch->project(input,floatFormat,{bytes,3,origin+5,true,true,false});
+    need(!gap.selected && gap.rawPacket.discontinuity && gap.rawPacket.capture[1].empty(),"discontinuity rejected");
+    need(!scratch->project(input,floatFormat,{bytes.first(4),3,origin,true,false,false}).selected,
+         "truncated data not eligible");
+    need(!scratch->project(input,floatFormat,{{},0,origin,true,false,true}).selected,"empty packet");
+    need(!scratch->project(input,floatFormat,{{},StemTake::maxFrames+1,origin,true,false,true}).selected,
+         "oversize silent packet also rejected");
+    need(!scratch->project(input,floatFormat,{bytes,3,UINT64_MAX-2,true,false,false}).selected &&
+         scratch->project(input,floatFormat,{bytes,3,UINT64_MAX-3,true,false,false}).selected,
+         "half-open source interval must fit in uint64");
+    auto bad=input; bad.monoChannel=bad.channels;
+    need(!scratch->project(bad,floatFormat,src).selected,"no channel fallback");
+    auto mismatched=floatFormat; mismatched.bytesPerFrame=4;
+    need(!scratch->project(input,mismatched,src).selected,"bad native frame stride");
+    std::cout<<"PASS same-packet selected mono, 64-bit frame interval, channel contrast, silent null payload and malformed inputs\n";
+}
+
 void checkGuard(const act::Target& target,const fs::path& dest) {
     raw::Take take;
     Start req{target,input,dest,confirmed,true};
@@ -133,6 +177,7 @@ void checkGuard(const act::Target& target,const fs::path& dest) {
 }
 
 int main() try {
+    checkSelectedSource();
     Temp tmp;
     act::InterfaceDirectory scope(identities);
     const auto target=scope.choose(1);
