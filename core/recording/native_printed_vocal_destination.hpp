@@ -3,10 +3,21 @@
 #include "core/recording/native_raw_identity.hpp"
 #include "core/recording/native_vocal_pair_evidence.hpp"
 
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+#include "core/recording/native_paired_take_reader.hpp"
+#endif
+
 #if defined(__APPLE__) || (defined(__linux__) && defined(SYS_renameat2))
 namespace voxgleam::recording::native_printed_vocal_destination {
 namespace fd=native_capture_destination::detail;
 namespace fs=std::filesystem;
+
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+namespace linked_catalog=paired_take_catalog;
+namespace linked_fs=native_paired_take_catalog;
+namespace linked_reader=native_paired_take_reader;
+static_assert(linked_reader::supported,"Linked pair publication needs the exact native private catalog and reader");
+#endif
 
 // Serialized consumer only. Both WAVs remain in one descriptor-pinned,
 // private staging directory until both files and the group's name check out.
@@ -40,6 +51,60 @@ public:
         return p;
     } catch(...) { return {}; }
 
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+    struct LinkPlan {
+        paired_take_receipt::Key project{},take{},independentlyObservedVolume{};
+        std::uint64_t incarnation{};
+        raw::Id exactReservedLease{};
+        std::shared_ptr<const linked_fs::Store> independent;
+    };
+    // Explicit opt-in from the trusted recorder owner. Call only after reserve
+    // and before startPrinted. Keys/volume/captured lease are supplied by that
+    // owner, never inferred from a group name, path, sidecar or runtime token.
+    [[nodiscard]] bool armLinkedCatalog(LinkPlan plan) noexcept {
+        using paired_take_receipt::detail::nonzero;
+        if(linkPlan_ || closed_ || failed_ || !plan.independent || !plan.exactReservedLease ||
+           !plan.incarnation || !nonzero(plan.project) || !nonzero(plan.take) ||
+           !nonzero(plan.independentlyObservedVolume) || !stillDirectory(staging_) ||
+           lanes_[0].frames || lanes_[1].frames) return false;
+        linkPlan_.emplace(std::move(plan));return true;
+    }
+    // Owner-only; call with the actual positive raw::Take::close result.
+    // Linked publication proof is independent of optional bounded readback.
+    // Not a recovery or retry path. A failure never removes saved WAVs.
+    [[nodiscard]] linked_catalog::Write registerLinked(const raw::Finished& done,raw::Drain drain) noexcept {
+        return registerLinked(done,drain,[]() noexcept {return true;});
+    }
+    template<class Current>
+    [[nodiscard]] linked_catalog::Write registerLinked(const raw::Finished& done,raw::Drain drain,Current&& current) noexcept try {
+        using W=linked_catalog::Write;
+        if(!linkPlan_ || std::exchange(linkRegisteredAttempt_,true)) return W::invalid;
+        if(!linkFields_ || !linkFullyPublished_ || !current() || done.lease!=linkPlan_->exactReservedLease ||
+           drain!=raw::Drain::closedAndDrained || done.completion!=raw::Phase::sealed ||
+           done.kind!=raw::RecordingKind::rawAndPrintedVocal || done.writer.status!=TakeStatus::published ||
+           done.writer.frames!=linkFields_->frames || done.firstFrame!=linkFields_->firstFrame ||
+           done.endFrame!=done.firstFrame+linkFields_->frames) return W::invalid;
+#if defined(__APPLE__)
+        const voxgleam::app::suggestion_file::detail::NoMaterialize noHydration;
+        if(!noHydration.ready) return W::unsupported;
+#endif
+        if(!stillDirectory(final_) || !sameNamedLane(0,sealed_[0]) || !sameNamedLane(1,sealed_[1]) ||
+           !linkedReceiptCurrent() || !sync(parent_.get())) return W::failed;
+        struct stat group{};
+        if(!fd::privateDirectory(directory_.get(),group) || !fd::same(dirIdentity_,group)) return W::failed;
+        const auto& volume=linkPlan_->independentlyObservedVolume;
+        const auto g=linked_reader::detail::identify(directory_.get(),group,volume);
+        const auto a=linked_reader::detail::identify(lanes_[0].read.get(),sealed_[0],volume);
+        const auto b=linked_reader::detail::identify(lanes_[1].read.get(),sealed_[1],volume);
+        if(!g || !a || !b || !stillDirectory(final_) ||
+           !sameNamedLane(0,sealed_[0]) || !sameNamedLane(1,sealed_[1]) || !linkedReceiptCurrent())
+            return W::failed;
+        return linked_catalog::registerNew({*linkFields_,{*g,*a,*b}},[&](const auto& address,const auto& bytes){
+            return current()?linkPlan_->independent->insertNew(address,bytes):W::invalid;
+        });
+    } catch(...) {return linked_catalog::Write::failed;}
+#endif
+
     // Serialized owner, after this exact Take has positively closed. A
     // failed/unavailable handoff does not change the already committed WAVs.
     [[nodiscard]] std::optional<Evidence> takeEvidence(const raw::Finished& done) noexcept try {
@@ -72,6 +137,13 @@ private:
         return true;
     }
 
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+    TakeStatus publishPairAt(std::uint64_t first,std::uint64_t frames) noexcept override {
+        if(linkPlan_ && !closed_ && !failed_) linkFirst_=first;
+        return publishPair(frames);
+    }
+#endif
+
     TakeStatus publishPair(std::uint64_t frames) noexcept override {
         if (closed_ || failed_ || !frames || frames>maxFrames || !stillDirectory(staging_))
             return TakeStatus::publishFailed;
@@ -92,6 +164,9 @@ private:
                 !lane.output.close() || !sameNamedLane(i,sealed[i]) ||
                 !sameHeader(lane.read.get(),h)) return TakeStatus::publishFailed;
         }
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        if(linkPlan_ && (!stageLinkedReceipt(frames) || !linkedReceiptCurrent())) return TakeStatus::writeFailed;
+#endif
         if (!stillDirectory(staging_) || !sameNamedLane(0,sealed[0]) || !sameNamedLane(1,sealed[1]))
             return TakeStatus::publishFailed;
 #if defined(__APPLE__)
@@ -105,15 +180,64 @@ private:
         ownsStage_=false; // never remove a committed destination on an uncertain recheck
         if (!stillDirectory(final_) || !sameNamedLane(0,sealed[0]) || !sameNamedLane(1,sealed[1]))
             return TakeStatus::publishFailed;
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        if(linkPlan_ && !linkedReceiptCurrent()) return TakeStatus::publishFailed;
+        linkFullyPublished_=bool(linkPlan_);
+#endif
         sealed_=sealed;
         publishedFrames_=frames;
         return TakeStatus::published;
     }
 
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+    [[nodiscard]] bool stageLinkedReceipt(std::uint64_t frames) noexcept try {
+        namespace r=paired_take_receipt;
+        if(!linkPlan_ || !linkFirst_ || !stillDirectory(staging_)) return false;
+        const auto a=r::decodeWriterDigest(lanes_[0].pcm.digest());
+        const auto b=r::decodeWriterDigest(lanes_[1].pcm.digest());
+        if(!a || !b) return false;
+        const r::Fields facts{linkPlan_->project,linkPlan_->take,linkPlan_->incarnation,
+                              rate_,*linkFirst_,frames,*a,*b};
+        const auto bytes=r::encode(facts);
+        if(!bytes) return false;
+#if defined(__APPLE__)
+        const voxgleam::app::suggestion_file::detail::NoMaterialize noHydration;
+        if(!noHydration.ready) return false;
+#endif
+        fd::Fd output(::openat(directory_.get(),linkLeaf_,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600));
+        if(!output || ::fstat(output.get(),&linkCreated_)!=0 || !S_ISREG(linkCreated_.st_mode) ||
+           linkCreated_.st_dev!=dirIdentity_.st_dev || linkCreated_.st_uid!=::geteuid()) return false;
+        linkOwnLeaf_=true;
+        if(!linked_fs::detail::rawEntry(linkCreated_,dirIdentity_.st_dev,0) || !fd::noExternalAcl(output.get()) ||
+           !linked_fs::detail::exactName(directory_.get(),linkLeaf_,linkCreated_) ||
+           !linked_fs::detail::writeAll(output.get(),*bytes) || !sync(output.get()) ||
+           !linked_fs::detail::observed(output.get(),linkSealed_,dirIdentity_.st_dev,r::encodedBytes) ||
+           !fd::same(linkCreated_,linkSealed_)) return false;
+        linkRead_.reset(::openat(directory_.get(),linkLeaf_,linked_fs::detail::openFlags));
+        if(!linkRead_ || !output.close() || !sync(directory_.get())) return false;
+        linkFields_=facts;linkEncoded_=*bytes;
+        return linkedReceiptCurrent();
+    } catch(...) {return false;}
+    [[nodiscard]] bool linkedReceiptCurrent() const noexcept {
+        namespace r=paired_take_receipt;
+        struct stat s{};
+        r::Encoded bytes{};
+        return linkFields_ && linkRead_ &&
+               linked_fs::detail::observed(linkRead_.get(),s,dirIdentity_.st_dev,r::encodedBytes) &&
+               fd::sameWrittenFile(s,linkSealed_) && linked_fs::detail::exactName(directory_.get(),linkLeaf_,s) &&
+               linked_fs::detail::readExact(linkRead_.get(),bytes) && bytes==linkEncoded_ &&
+               linked_fs::detail::exactName(directory_.get(),linkLeaf_,s);
+    }
+#endif
+
     void abandon() noexcept override {
         closed_=true;
         publishedFrames_=0;
         for (auto& lane:lanes_) { (void)lane.output.close(); (void)lane.read.close(); }
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        linkFullyPublished_=false;
+        (void)linkRead_.close();
+#endif
         if (!std::exchange(ownsStage_,false)) return;
         struct stat exact{},named{};
         // Only remove our own stage and each of our own inode entries. A
@@ -126,6 +250,10 @@ private:
             if (made.st_ino && ::fstatat(directory_.get(),names_[i],&named,AT_SYMLINK_NOFOLLOW)==0 &&
                 fd::same(made,named)) (void)::unlinkat(directory_.get(),names_[i],0);
         }
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        if(linkOwnLeaf_ && ::fstatat(directory_.get(),linkLeaf_,&named,AT_SYMLINK_NOFOLLOW)==0 &&
+           fd::same(linkCreated_,named)) (void)::unlinkat(directory_.get(),linkLeaf_,0);
+#endif
         (void)::unlinkat(parent_.get(),staging_.c_str(),AT_REMOVEDIR);
     }
 
@@ -229,6 +357,17 @@ private:
     std::array<struct stat,2> sealed_{};
     std::uint64_t publishedFrames_{};
     bool closed_{},failed_{},ownsStage_{};
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+    static constexpr const char* linkLeaf_=linked_reader::detail::names[0];
+    std::optional<LinkPlan> linkPlan_;
+    std::optional<std::uint64_t> linkFirst_;
+    std::optional<paired_take_receipt::Fields> linkFields_;
+    paired_take_receipt::Encoded linkEncoded_{};
+    fd::Fd linkRead_;
+    struct stat linkCreated_{},linkSealed_{};
+    bool linkOwnLeaf_{},linkRegisteredAttempt_{},linkFullyPublished_{};
+#endif
+
 };
 
 } // namespace voxgleam::recording::native_printed_vocal_destination

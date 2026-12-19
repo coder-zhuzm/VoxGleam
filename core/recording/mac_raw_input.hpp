@@ -1,6 +1,7 @@
 #pragma once
 #include "core/recording/raw_input_take.hpp"
 #include "core/recording/mac_long_archive_handoff.hpp"
+#include "core/recording/mac_linked_catalog_handoff.hpp"
 #if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
 #include "core/recording/native_raw_identity.hpp"
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
@@ -99,6 +100,9 @@ public:
 #if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
         std::shared_ptr<const mac_capture::ScopedLongWetArchive> wetArchive{};
 #endif
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        std::optional<mac_linked_catalog::Closed> linkedCatalog{};
+#endif
 #endif
     };
     Recorder();
@@ -114,6 +118,9 @@ public:
 #endif
 #if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
                               ,mac_capture::Opening archiveKey={},raw::Id archiveIntent=0
+#endif
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+                              ,std::optional<mac_linked_catalog::Context> linkedCatalog={}
 #endif
                               ) noexcept;
     [[nodiscard]] bool stop() noexcept; // momentary intent; keep polling until terminal

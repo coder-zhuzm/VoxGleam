@@ -28,8 +28,16 @@ constinit std::atomic_bool asking{};
 class Native final : public Backend {
 public:
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
-    explicit Native(ReviewedPrivateFolderProvider review,PrintedVocalProvider print)
-        :reviewPrivateFolder_(std::move(review)),printVocal_(std::move(print)) {}
+    explicit Native(ReviewedPrivateFolderProvider review,PrintedVocalProvider print
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+                    ,LinkedCatalogProvider linked
+#endif
+                    )
+        :reviewPrivateFolder_(std::move(review)),printVocal_(std::move(print))
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        ,linkedCatalog_(std::move(linked))
+#endif
+        {}
     [[nodiscard]] raw_input::RecordingKind recordingKind() const noexcept override {
         return printVocal_?raw_input::RecordingKind::rawAndPrintedVocal:raw_input::RecordingKind::rawOnly;
     }
@@ -110,6 +118,14 @@ public:
             if (!reviewed || !(printed=printVocal_())) return Open::notOpened;
         }
 #endif
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        std::optional<mac_linked_catalog::Context> linked;
+        if(linkedCatalog_) {
+            if(!reviewed || !printed) return Open::notOpened;
+            linked=linkedCatalog_(intent,destination.parent_path(),*reviewed);
+            if(!linked || linked->intent!=intent || !linked->current()) return Open::notOpened;
+        }
+#endif
         recorder_=std::make_unique<mac_raw::Recorder>();
         intent_=intent;
         const auto started=recorder_->start(input,destination,true,true,reviewed
@@ -117,6 +133,9 @@ public:
                                             ,std::move(printed)
 #if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
                                             ,std::move(archiveKey),intent
+#endif
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+                                            ,std::move(linked)
 #endif
 #endif
         );
@@ -147,6 +166,9 @@ public:
 #if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
         receipt.wetArchive=std::move(result->wetArchive);
 #endif
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        if(result->linkedCatalog) receipt.linkedCatalog.emplace(std::move(*result->linkedCatalog));
+#endif
         return receipt;
     }
 private:
@@ -155,12 +177,23 @@ private:
     ReviewedPrivateFolderProvider reviewPrivateFolder_;
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
     PrintedVocalProvider printVocal_;
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+    LinkedCatalogProvider linkedCatalog_;
+#endif
 #endif
 };
 }
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
-std::unique_ptr<Backend> makeNativeBackend(ReviewedPrivateFolderProvider review,PrintedVocalProvider print) {
-    return std::make_unique<Native>(std::move(review),std::move(print));
+std::unique_ptr<Backend> makeNativeBackend(ReviewedPrivateFolderProvider review,PrintedVocalProvider print
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+                                           ,LinkedCatalogProvider linked
+#endif
+                                           ) {
+    return std::make_unique<Native>(std::move(review),std::move(print)
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+                                    ,std::move(linked)
+#endif
+                                    );
 }
 #else
 std::unique_ptr<Backend> makeNativeBackend(ReviewedPrivateFolderProvider review) {

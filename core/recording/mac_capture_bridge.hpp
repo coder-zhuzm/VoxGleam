@@ -66,6 +66,9 @@ struct Backend {
 #if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
         std::shared_ptr<const ScopedLongWetArchive> wetArchive{};
 #endif
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        std::optional<mac_linked_catalog::Closed> linkedCatalog{};
+#endif
 #endif
     };
     virtual Open open(Id,const mac_raw::Selected&,const fs::path&) noexcept=0;
@@ -162,6 +165,11 @@ public:
         return savedVocalPairCurrent(seen)?std::optional<VocalPairSummary>{{seen,savedIntent_,savedLease_,
             savedPairRate_,savedPairFrames_}}:std::nullopt;
     }
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+    [[nodiscard]] std::optional<paired_take_catalog::Write> savedLinkedWrite(Id seen) const noexcept {
+        return savedVocalPairCurrent(seen)?savedLinkedWrite_:std::nullopt;
+    }
+#endif
 #if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
     // Explicit export gesture only. Independent from the one-shot short review.
     [[nodiscard]] std::shared_ptr<const ScopedLongWetArchive> claimLongWetArchive(
@@ -492,6 +500,21 @@ private:
             (*transport_)->current() && backend_->access()==ui::Access::granted &&
             exactSelection()?result->take:raw_input::Finished{};
         if (!workflow_.closed(active_,raw_input::Drain::closedAndDrained,finished,destination_)) return;
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        const auto savedView=workflow_.view().version;
+        std::optional<paired_take_catalog::Write> enrollment;
+        if(result && result->linkedCatalog && finished.lease && workflow_.currentSavedVersion(savedView)) {
+            // Native drain alone is not sufficient. Keep this transport and
+            // exact input until the current saved/permission/owner guard is
+            // checked again, including after the writer's parent sync.
+            enrollment=std::move(*result->linkedCatalog).enroll(intent,finished,[&]{
+                return visible_ && active_==intent && !cancelling_ && transport_ && (*transport_)->current() &&
+                    backend_->access()==ui::Access::granted && exactSelection() &&
+                    workflow_.currentSavedVersion(savedView);
+            });
+        }
+        if(result) result->linkedCatalog.reset(); // never retain/expose pending registration
+#endif
         active_=0; cancelling_=false; destination_.clear(); transport_.reset();
 #if (defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT) || \
     (defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE)
@@ -517,6 +540,9 @@ private:
             savedLease_=finished.lease;
             savedPairRate_=selected_.input.rate;
             savedPairFrames_=finished.writer.frames;
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+            savedLinkedWrite_=enrollment;
+#endif
 #if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
             if(result->wetArchive && result->wetArchive->admit(opening,intent,finished,savedPairRate_))
                 savedArchive_=std::move(result->wetArchive);
@@ -561,6 +587,9 @@ private:
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
         savedPairRate_=0;
         savedPairFrames_=0;
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        savedLinkedWrite_.reset();
+#endif
         backingClaim_.reset();
 #endif
     }
@@ -575,6 +604,9 @@ private:
 #endif
     unsigned savedPairRate_{};
     std::uint64_t savedPairFrames_{};
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+    std::optional<paired_take_catalog::Write> savedLinkedWrite_;
+#endif
     mutable std::shared_ptr<const BackingClaimTag> backingClaim_;
 #endif
     std::optional<Backend::Result> savedIdentity_;
@@ -601,8 +633,18 @@ private:
 using ReviewedPrivateFolderProvider=std::function<std::optional<native_raw_identity::FolderGrant>(const fs::path&)>;
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
 using PrintedVocalProvider=std::function<std::optional<mac_printed_vocal::Settings>()>;
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+// Called only for explicit Record after exact folder and printed-chain review.
+// A supplied provider may reject any intent; no legacy/default fallback.
+using LinkedCatalogProvider=std::function<std::optional<mac_linked_catalog::Context>(
+    Id,const fs::path&,const native_raw_identity::FolderGrant&)>;
+#endif
 [[nodiscard]] std::unique_ptr<Backend> makeNativeBackend(ReviewedPrivateFolderProvider={},
-                                                         PrintedVocalProvider={});
+                                                         PrintedVocalProvider={}
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+                                                         ,LinkedCatalogProvider={}
+#endif
+                                                         );
 #else
 [[nodiscard]] std::unique_ptr<Backend> makeNativeBackend(ReviewedPrivateFolderProvider={});
 #endif

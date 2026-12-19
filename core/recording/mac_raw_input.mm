@@ -223,6 +223,9 @@ struct Recorder::Native {
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
     mac_printed_vocal::DrainWorker printedDrainer;
     std::shared_ptr<native_printed_vocal_destination::Writer> pairWriter;
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+    std::optional<mac_linked_catalog::Armed> linkedPending;
+#endif
 #if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
     std::optional<mac_capture::ScopedLongWetArchive::Bound> longPending;
 #endif
@@ -365,6 +368,12 @@ struct Recorder::Native {
 #if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
                 if(longPending) finished->wetArchive=longPending->finish(*closed);
 #endif
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+                if(linkedPending) {
+                    if(auto transfer=std::move(*linkedPending).seal(*closed,raw::Drain::closedAndDrained))
+                        finished->linkedCatalog.emplace(std::move(*transfer));
+                }
+#endif
                 if(auto evidence=pairWriter->takeEvidence(*closed)) finished->vocalPair.emplace(std::move(*evidence));
             }
 #endif
@@ -372,6 +381,9 @@ struct Recorder::Native {
         writer.reset();
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
         pairWriter.reset();
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+        linkedPending.reset();
+#endif
 #if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
         longPending.reset();
 #endif
@@ -397,9 +409,18 @@ Recorder::Start Recorder::start(const Selected& selected,const std::filesystem::
 #if defined(VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE) && VOXGLEAM_ENABLE_MAC_LONG_WET_ARCHIVE_BRIDGE
                                 ,mac_capture::Opening archiveKey,raw::Id archiveIntent
 #endif
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+                                ,std::optional<mac_linked_catalog::Context> linkedCatalog
+#endif
                                 ) noexcept try {
     auto& n=*native_;
     if(n.cb || n.finished || slot.load(std::memory_order_acquire)) return Start::busy;
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+    if(linkedCatalog && (!explicitClick || !ownsTransport || !printed || !reviewedPrivateFolder ||
+       !reviewedPrivateFolder->explicitlyChosen || !linkedCatalog->current() ||
+       !mac_linked_catalog::sameApfsVolume(reviewedPrivateFolder->directory,linkedCatalog->volume)))
+        return Start::badDestination;
+#endif
     const auto facts=explicitClick&&ownsTransport?inspect(selected):Facts{};
     if(!facts) return Start::unavailable;
     auto ctx=std::make_shared<Callback>();
@@ -426,6 +447,13 @@ Recorder::Start Recorder::start(const Selected& selected,const std::filesystem::
         if(!n.finish()) return Start::failedOrQuarantined;
         return reason;
     };
+#if defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION
+    if(linkedCatalog) {
+        auto pending=mac_linked_catalog::Armed::bind(std::move(*linkedCatalog),ctx->epoch,pair);
+        if(!pending) return fail(Start::badDestination);
+        n.linkedPending.emplace(std::move(*pending));
+    }
+#endif
     if(!n.configure() || !authorized()) return fail(Start::failedOrQuarantined);
     if(!ctx->take.prepared(ctx->epoch,observed)) return fail(Start::failedOrQuarantined);
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
