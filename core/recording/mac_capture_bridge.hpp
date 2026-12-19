@@ -135,6 +135,17 @@ public:
     }
 #endif
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+    // Metadata only, retained for a successful pair even when readback is
+    // unavailable (e.g. too many frames). Not permission to read anything.
+    struct VocalPairSummary {
+        Id savedVersion{},intent{},lease{};
+        unsigned rate{};
+        std::uint64_t frames{};
+    };
+    [[nodiscard]] std::optional<VocalPairSummary> savedVocalPairSummary(Id seen) const noexcept {
+        return savedVocalPairCurrent(seen)?std::optional<VocalPairSummary>{{seen,savedIntent_,savedLease_,
+            savedPairRate_,savedPairFrames_}}:std::nullopt;
+    }
     struct VocalPairClaim {
         Id savedVersion{},intent{};
         raw_input::Finished take;
@@ -371,8 +382,15 @@ private:
            result->identity->pcmSha.find_first_not_of("0123456789abcdef")==std::string::npos) retain=true;
 #endif
 #if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
-        if(finished.kind==raw_input::RecordingKind::rawAndPrintedVocal && result->vocalPair &&
-           result->vocalPair->matches(finished,selected_.input.rate)) retain=true;
+        if(finished.kind==raw_input::RecordingKind::rawAndPrintedVocal) {
+            savedKind_=finished.kind;
+            savedVersion_=after.version;
+            savedIntent_=intent;
+            savedLease_=finished.lease;
+            savedPairRate_=selected_.input.rate;
+            savedPairFrames_=finished.writer.frames;
+            if(result->vocalPair && result->vocalPair->matches(finished,savedPairRate_)) retain=true;
+        }
 #endif
         if(retain) {
             savedKind_=finished.kind;
@@ -399,7 +417,15 @@ private:
         savedIdentity_.reset();
         savedVersion_=savedIntent_=savedLease_=0;
         savedRevoked_=false;
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+        savedPairRate_=0;
+        savedPairFrames_=0;
+#endif
     }
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+    unsigned savedPairRate_{};
+    std::uint64_t savedPairFrames_{};
+#endif
     std::optional<Backend::Result> savedIdentity_;
     Id savedVersion_{},savedIntent_{},savedLease_{};
     mutable bool savedRevoked_{};

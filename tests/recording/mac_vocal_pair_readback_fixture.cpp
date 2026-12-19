@@ -166,12 +166,16 @@ int main() {
     src.hideEvidence=true;
     const auto no=root.path/"no-proof"; begin(bridge,src,no);const auto nv=finish(bridge,src);
     check(bridge.view().publishedVocalPair==no && !bridge.takeSavedVocalPair(nv,true),"saved status is not readback authority");
+    const auto summary=bridge.savedVocalPairSummary(nv);
+    check(summary && summary->frames==3 && summary->rate==48000 && summary->intent && summary->lease &&
+          summary->savedVersion==nv && !bridge.savedVocalPairSummary(nv-1),"current saved metadata survives missing evidentiary capabilities");
     src.hideEvidence=false; src.wrongLease=true;
     begin(bridge,src,root.path/"wrong");const auto wv=finish(bridge,src);
     check(!bridge.takeSavedVocalPair(wv,true),"reject evidence from wrong lease");
     src.wrongLease=false; src.wrongIntent=true;
     begin(bridge,src,root.path/"late");const auto lv=finish(bridge,src);
-    check(bridge.view().publishedVocalPair.empty() && !bridge.takeSavedVocalPair(lv,true),"reject invalid intent entirely");
+    check(bridge.view().publishedVocalPair.empty() && !bridge.takeSavedVocalPair(lv,true) &&
+          !bridge.savedVocalPairSummary(lv) && !bridge.savedVocalPairSummary(nv),"reject invalid intent and stale metadata entirely");
     src.wrongIntent=false;
     const auto eof=root.path/"abort";begin(bridge,src,eof);check(bridge.cancel(bridge.view().version,true),"cancel exact take");
     check(!bridge.savedVocalPairAvailable(bridge.view().version) && !fs::exists(eof),"aborted take never publishes partial output or handle");

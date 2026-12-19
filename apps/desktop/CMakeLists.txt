@@ -2,6 +2,11 @@ option(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP "Build the separate Apple Silicon raw-
 option(VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP "Build the separate Apple Silicon classic-rack plus capture test app" OFF)
 option(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL "Enable transient snapshot diagnosis in the combined Mac trial only" OFF)
 option(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE "Build the separate macOS RAW + processed-vocal developer trial" OFF)
+option(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW "Build the separate Mac paired vocal record + review preview" OFF)
+if(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW AND
+   (NOT VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE OR VOXGLEAM_ENABLE_MAC_LIVE_RACK))
+  message(FATAL_ERROR "Paired review requires the independent non-live paired recording trial profile.")
+endif()
 if(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE AND
    (NOT VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP OR VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL))
   message(FATAL_ERROR "The paired vocal trial requires Mac Rack Capture Test with the raw-only snapshot panel OFF.")
@@ -26,7 +31,12 @@ if(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP OR VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP)
   if(NOT CMAKE_OBJCXX_COMPILER_LOADED)
     enable_language(OBJCXX)
   endif()
-  if(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE)
+  if(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW)
+    set(_vg_rack_desktop_identity PRODUCT_NAME "VoxGleam Vocal Review Preview"
+      BUNDLE_ID "app.voxgleam.desktop.vocal-review-preview"
+      MICROPHONE_PERMISSION_ENABLED TRUE
+      MICROPHONE_PERMISSION_TEXT "Records paired vocals only after you select an input and press Record. Recorded vocals can be reviewed on an explicitly chosen output. No monitoring or streaming.")
+  elseif(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE)
     set(_vg_rack_desktop_identity PRODUCT_NAME "VoxGleam Vocal Pair Test"
       BUNDLE_ID "app.voxgleam.desktop.vocal-pair-test"
       MICROPHONE_PERMISSION_ENABLED TRUE
@@ -48,6 +58,9 @@ endif()
 juce_add_gui_app(VoxGleamDesktop COMPANY_NAME "VoxGleam" ${_vg_rack_desktop_identity})
 unset(_vg_rack_desktop_identity)
 target_sources(VoxGleamDesktop PRIVATE main.cpp)
+if(VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW)
+  target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW=1)
+endif()
 if(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL)
   target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL=1)
 endif()
@@ -330,6 +343,22 @@ if(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_WORKSPACE_FIXTURE)
   target_compile_features(VGMacRawCaptureWorkspaceFixture PRIVATE cxx_std_20)
   target_compile_definitions(VGMacRawCaptureWorkspaceFixture PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
   target_link_libraries(VGMacRawCaptureWorkspaceFixture PRIVATE juce::juce_gui_basics)
+endif()
+
+option(VOXGLEAM_BUILD_PAIRED_REVIEW_GUI_FIXTURE "Build actual paired review controls with synthetic device owners only" OFF)
+if(VOXGLEAM_BUILD_PAIRED_REVIEW_GUI_FIXTURE)
+  if(NOT BUILD_TESTING OR NOT (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    message(FATAL_ERROR "The paired review fixture needs a graphical macOS or Linux test environment.")
+  endif()
+  juce_add_gui_app(VGMacPairedReviewFixture PRODUCT_NAME "VoxGleam synthetic paired review fixture")
+  target_sources(VGMacPairedReviewFixture PRIVATE
+    "${PROJECT_SOURCE_DIR}/tests/desktop/mac_vocal_pair_review_mount_fixture.cpp")
+  target_include_directories(VGMacPairedReviewFixture PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+  target_compile_features(VGMacPairedReviewFixture PRIVATE cxx_std_20)
+  target_compile_definitions(VGMacPairedReviewFixture PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+    VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE=1 VOXGLEAM_ENABLE_MAC_PAIRED_REVIEW=1
+    VOXGLEAM_BUILD_PAIRED_REVIEW_GUI_FIXTURE=1)
+  target_link_libraries(VGMacPairedReviewFixture PRIVATE juce::juce_gui_basics)
 endif()
 
 option(VOXGLEAM_BUILD_DIRECTION_PICKER_WORKSPACE_FIXTURE "Build the Linux synthetic endpoint picker workspace" OFF)
