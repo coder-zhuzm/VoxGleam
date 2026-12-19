@@ -1,0 +1,55 @@
+name: Mac linked recorder confirmation native proof
+on:
+  push:
+    branches: ['verify/mac-linked-recorder-confirmation-20261220']
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: xcode-27
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact source and native ownership confirmation
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD^1)" = 9e222b3ff03d9978bfb354a5dffec92a97c1bd6b
+          test "$(git rev-parse 'HEAD^1^{tree}')" = 83f78e329c7d94a7823a7c6c7c8ac4b51edb6e33
+          test "$(git diff --name-only HEAD^1 HEAD)" = '.github/workflows/mac-linked-recorder-confirmation-proof.yml'
+          work="$(mktemp -d "$RUNNER_TEMP/vg-confirm-model.XXXXXXXX")"
+          mkdir -m 700 "$work/model" "$work/bridge"
+          chmod -N "$work/model" "$work/bridge"
+          cc=(xcrun -sdk macosx clang++ -std=c++20 -O2 -pthread -I. -Icore/dsp/include)
+          "${cc[@]}" tests/desktop/mac_capture_project_selection_fixture.cpp -o "$work/owner"
+          "$work/owner" "$work/model"
+          "${cc[@]}" -DVOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE=1 -DVOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION=1 tests/recording/mac_linked_catalog_capture_fixture.cpp -o "$work/close"
+          "$work/close" "$work/bridge"
+      - name: Build the exact opt-in recorder without launching and mount test-only UI
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          juce="$RUNNER_TEMP/capture-confirm-juce"
+          git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$juce"
+          test "$(git -C "$juce" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          build="$RUNNER_TEMP/vg-capture-confirm-build"
+          cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DBUILD_TESTING=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$juce" -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP=ON -DVOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE=ON -DVOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION=ON -DVOXGLEAM_BUILD_MAC_CAPTURE_PROJECT_MOUNT_FIXTURE=ON
+          cmake --build "$build" --parallel 4 --target VoxGleamDesktop VGMacCaptureProjectFixture
+          app="$build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam Linked Pair Recorder Preview.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")" = app.voxgleam.desktop.linked-pair-recorder-preview
+          /usr/libexec/PlistBuddy -c 'Print NSMicrophoneUsageDescription' "$app/Contents/Info.plist" | grep -F 'confirm an existing linked-edit workspace'
+          test "$(/usr/bin/lipo -archs "$app/Contents/MacOS/VoxGleam Linked Pair Recorder Preview")" = arm64
+          name="VoxGleam synthetic recorder workspace confirmation"
+          bin="$build/apps/desktop/VGMacCaptureProjectFixture_artefacts/Release/$name.app/Contents/MacOS/$name"
+          test "$(/usr/bin/lipo -archs "$bin")" = arm64
+          /usr/bin/nm -u "$bin" > "$RUNNER_TEMP/vg-confirm-imports"
+          if grep -E 'AudioComponentInstanceNew|AudioOutputUnitStart|AudioUnitRender|AudioDeviceStart|AudioQueue(Start|New)|OBJC_CLASS_.*(AVCaptureDevice|AVCaptureSession|AVAudioEngine)' "$RUNNER_TEMP/vg-confirm-imports"; then exit 1; fi
+          private="$(mktemp -d "$RUNNER_TEMP/vg-confirm-fixture.XXXXXXXX")"
+          chmod -N "$private"
+          "$bin" "$private"
