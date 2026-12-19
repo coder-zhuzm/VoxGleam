@@ -1,0 +1,13 @@
+name: Windows input consent and listening acceptance (pinned 99ea98d)
+on:
+  push:
+    branches: [trial/windows-input-and-listen-99ea98d-20261219]
+    paths: ['.github/workflows/windows-consent-listening-99ea98d.yml']
+permissions:
+  contents: read
+jobs:
+  joint_qa:
+    uses: ./.github/workflows/windows-x64-portable-test.yml
+    with:
+      source_sha: '99ea98dbce5a634b169a05fdc6ccc9083d3119b5'
+      confirmed_upload: true
