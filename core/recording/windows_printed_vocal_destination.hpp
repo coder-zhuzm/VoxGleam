@@ -2,11 +2,13 @@
 #if defined(_WIN32) && defined(VOXGLEAM_ENABLE_WINDOWS_PRIVATE_PAIR_CANDIDATE)
 #include "core/recording/windows_pair_destination.hpp"
 #include "core/recording/stem_take.hpp"
+#include "core/recording/windows_pair_publication_receipt.hpp"
 
 namespace voxgleam::recording::windows_printed_vocal_destination {
 namespace id=windows_destination_identity;
 namespace nt=windows_raw_stage::detail;
 namespace acl=windows_folder_acl_observation;
+namespace publication=windows_pair_publication;
 namespace native_pair {
 inline constexpr wchar_t rawName[]=L"raw.wav",wetName[]=L"wet.wav";
 
@@ -161,26 +163,36 @@ public:
     ~Writer() override {abandon();}
     Writer(const Writer&)=delete;Writer& operator=(const Writer&)=delete;
     [[nodiscard]] static std::shared_ptr<Writer> begin(Lease&& permission,std::wstring_view finalLeaf,
-                                                      unsigned rate) noexcept try {
+        unsigned rate,std::shared_ptr<publication::Witness> evidence={}) noexcept {
         Lease once(std::move(permission)); // consume even on any early veto
-        if(!once.live() || Clock::now()>once.expiry_ || !id::detail::safeComponent(finalLeaf) ||
-           finalLeaf.size()>64 || finalLeaf.front()==L'.' || (rate!=44100 && rate!=48000)) return {};
-        auto result=std::shared_ptr<Writer>(new Writer(std::move(once),std::wstring(finalLeaf),rate));
-        const auto name=native_pair::stageName();
-        if(!name || !result->lease_.live() || Clock::now()>result->lease_.expiry_) return {};
-        result->stageName_=*name;
-        result->stage_=native_pair::relative(result->lease_.parent_.get(),*name,result->user(),true,true,
-            FILE_ADD_FILE|FILE_LIST_DIRECTORY|FILE_TRAVERSE|FILE_READ_ATTRIBUTES|READ_CONTROL|DELETE|SYNCHRONIZE);
-        if(!result->stage_) return {};
-        result->stageId_=id::detail::identity(result->stage_.get());
-        if(!result->live() || !result->initLane(0) || !result->initLane(1)) return {};
-        return result;
-    } catch(...) {return {};}
+        if(evidence && std::exchange(evidence->claimed_,true)) return {}; // one exact witness per attempt
+        const auto rejected=[&]() noexcept -> std::shared_ptr<Writer> {
+            if(evidence) evidence->result_={publication::Outcome::confirmedNoRename,0};
+            return {};
+        };
+        try {
+            if(!once.live() || Clock::now()>once.expiry_ || !id::detail::safeComponent(finalLeaf) ||
+               finalLeaf.size()>64 || finalLeaf.front()==L'.' || (rate!=44100 && rate!=48000)) return rejected();
+            auto result=std::shared_ptr<Writer>(new Writer(std::move(once),std::wstring(finalLeaf),rate,evidence));
+            const auto name=native_pair::stageName();
+            if(!name || !result->lease_.live() || Clock::now()>result->lease_.expiry_) return rejected();
+            result->stageName_=*name;
+            result->stage_=native_pair::relative(result->lease_.parent_.get(),*name,result->user(),true,true,
+                FILE_ADD_FILE|FILE_LIST_DIRECTORY|FILE_TRAVERSE|FILE_READ_ATTRIBUTES|READ_CONTROL|DELETE|SYNCHRONIZE);
+            if(!result->stage_) return rejected();
+            result->stageId_=id::detail::identity(result->stage_.get());
+            if(!result->live() || !result->initLane(0) || !result->initLane(1)) return rejected();
+            return result;
+        } catch(...) {return rejected();}
+    }
 
 #if defined(VOXGLEAM_TEST_WINDOWS_PRIVATE_PAIR_CANDIDATE)
     // Deterministically requests one byte less on the next actual wet
     // WriteFile inside the disposable native fixture; never a product port.
     void shortenNextWetWriteForTest() noexcept {shortWet_=true;}
+    // A successful real rename whose final readback is unavailable. No
+    // rollback and no synthetic kernel success; the actual output survives.
+    void failPostRenameReadbackForTest() noexcept {noReadback_=true;}
 #endif
 
     bool appendPackedPairTrack(bool wet,std::span<const char> bytes) noexcept override {
@@ -198,29 +210,45 @@ public:
         return fastLive() || fail();
     }
     TakeStatus publishPair(std::uint64_t frames) noexcept override {
-        if(finished_ || failed_ || !frames || frames>maxFrames || !live()) return TakeStatus::publishFailed;
-        finished_=true;
-        if(lanes_[0].frames!=frames || lanes_[1].frames!=frames) return TakeStatus::publishFailed;
-        if(!seal(0) || !seal(1)) return TakeStatus::writeFailed;
+        if(finished_) return TakeStatus::publishFailed;
+        finished_=true; // the same writer never gets a second publication attempt
+        const auto before=[&](TakeStatus status) noexcept {rejectBeforeAdmission();return status;};
+        if(failed_ || !frames || frames>maxFrames || !live() ||
+           lanes_[0].frames!=frames || lanes_[1].frames!=frames) return before(TakeStatus::publishFailed);
+        if(!seal(0) || !seal(1)) return before(TakeStatus::writeFailed);
         if(!live() || !native_pair::onlyExpectedNames(stage_.get()) ||
-           !sameSealed(0) || !sameSealed(1)) return TakeStatus::publishFailed;
+           !sameSealed(0) || !sameSealed(1)) return before(TakeStatus::publishFailed);
         native_pair::RenameRequest request(final_);
         const auto rename=nt::ntFunction<nt::NtSet>("NtSetInformationFile");
-        if(!rename || !live()) return TakeStatus::publishFailed;
+        if(!rename || !live()) return before(TakeStatus::publishFailed);
         // Final admission after all descendant handles closed; a revoke
         // after admission cannot recall the one synchronous kernel operation.
+        // Except for a definite no-replace collision, leave anything this
+        // attempt may have committed untouched, even on unexpected status.
+        retainAfterAdmission_=true;
+        setReceipt(publication::Outcome::admittedUnverified);
         IO_STATUS_BLOCK io{};
         constexpr ULONG fileRenameInformation=10u,objectNameCollision=0xc0000035u;
         const auto code=static_cast<ULONG>(rename(stage_.get(),&io,request.bytes.data(),request.size,
                                                    fileRenameInformation));
-        if(code!=0) return code==objectNameCollision?TakeStatus::destinationExists:TakeStatus::publishFailed;
-        committed_=true; // Never clean up a possibly public result.
-        return sameStageName(final_)?TakeStatus::published:TakeStatus::publishFailed;
+        if(code==objectNameCollision) {
+            retainAfterAdmission_=false;
+            setReceipt(publication::Outcome::confirmedNoRename);
+            return TakeStatus::destinationExists;
+        }
+        if(code!=0) return TakeStatus::publishFailed;
+#if defined(VOXGLEAM_TEST_WINDOWS_PRIVATE_PAIR_CANDIDATE)
+        if(noReadback_) return TakeStatus::publishFailed;
+#endif
+        if(!sameStageName(final_) || !native_pair::onlyExpectedNames(stage_.get()) || !sameSealed(0) ||
+           !sameSealed(1) || !sameStageName(final_)) return TakeStatus::publishFailed;
+        setReceipt(publication::Outcome::verifiedPair,frames);
+        return TakeStatus::published;
     }
 
     void abandon() noexcept override {
-        finished_=true;
-        if(!stage_ || committed_ || !lease_.scope_ || !lease_.scope_->onOwner()) return;
+        finished_=true;rejectBeforeAdmission();
+        if(!stage_ || retainAfterAdmission_ || !lease_.scope_ || !lease_.scope_->onOwner()) return;
         // Abort only known objects at the original stage name. A replaced,
         // unverified or unknown stage/file is left untouched for review.
         if(!sameStageName(stageName_)) return;
@@ -243,8 +271,15 @@ public:
         stage_.reset();
     }
 private:
-    explicit Writer(Lease&& l,std::wstring leaf,unsigned rate) noexcept
-        :lease_(std::move(l)),final_(std::move(leaf)),rate_(rate) {}
+    explicit Writer(Lease&& l,std::wstring leaf,unsigned rate,std::shared_ptr<publication::Witness> witness) noexcept
+        :lease_(std::move(l)),final_(std::move(leaf)),rate_(rate),witness_(std::move(witness)) {}
+    void setReceipt(publication::Outcome verdict,std::uint64_t frames=0) noexcept {
+        if(witness_) witness_->result_={verdict,frames};
+    }
+    void rejectBeforeAdmission() noexcept {
+        if(witness_ && witness_->result_.outcome==publication::Outcome::unobserved)
+            setReceipt(publication::Outcome::confirmedNoRename);
+    }
     PSID user() const noexcept {return lease_.scope_->user.view();}
     [[nodiscard]] bool fastLive() const noexcept {
         return lease_.scope_ && lease_.scope_->onOwner() &&
@@ -308,13 +343,14 @@ private:
     Lease lease_;
     const std::wstring final_;
     const unsigned rate_;
+    const std::shared_ptr<publication::Witness> witness_;
     std::wstring stageName_;
     id::detail::Handle stage_;
     std::optional<id::FileIdentity> stageId_;
     std::array<Lane,2> lanes_{};
-    bool finished_{},failed_{},committed_{};
+    bool finished_{},failed_{},retainAfterAdmission_{};
 #if defined(VOXGLEAM_TEST_WINDOWS_PRIVATE_PAIR_CANDIDATE)
-    bool shortWet_{};
+    bool shortWet_{},noReadback_{};
 #endif
 };
 }
