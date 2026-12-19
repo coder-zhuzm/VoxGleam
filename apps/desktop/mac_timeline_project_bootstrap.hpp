@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: MIT
 // Optional app-private composition point for the Mac Workbench command.
 #pragma once
-#if defined(__APPLE__) && defined(VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT) && VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT
+#if defined(__APPLE__) && \
+    ((defined(VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT) && VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT) || \
+     (defined(VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION) && VOXGLEAM_ENABLE_MAC_PAIR_CATALOG_PUBLICATION))
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT) && VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT
 #include "apps/desktop/mac_timeline_project_controller.hpp"
+#endif
 #include "apps/desktop/timeline_project_bootstrap.hpp"
 #include "apps/desktop/timeline_project_executor.hpp"
 #include <pwd.h>
 
 namespace voxgleam::desktop::mac_timeline_project_bootstrap {
 namespace base=timeline_project_bootstrap;
-namespace product=mac_timeline_project_controller;
 namespace fd=base::fd;
 namespace local=voxgleam::app::suggestion_file::detail;
 using Worker=timeline_project_executor::Serial;
@@ -71,6 +74,11 @@ inline constexpr char appLeaf[]="VoxGleam Timeline Preview";
 // and its exclusive workspace transaction, never arbitrary user paths.
 [[nodiscard]] inline base::Result run(base::Action action,std::stop_token stop={}) noexcept try {
     using S=base::Status;
+#if !defined(VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT) || !VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT
+    // The recorder can only adopt the independently created workspace.
+    // Even an accidental create call is refused before account lookup.
+    if(action!=base::Action::openExisting)return {S::unsupported,{}};
+#endif
     if(stop.stop_requested())return {S::cancelled,{}};
     const local::NoMaterialize noHydration;
     if(!noHydration.ready)return {S::unsupported,{}};
@@ -90,6 +98,8 @@ inline constexpr char appLeaf[]="VoxGleam Timeline Preview";
     return base::runAct(directory.get(),action,stop);
 } catch(...) {return {base::Status::io,{}};}
 
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT) && VOXGLEAM_ENABLE_MAC_TIMELINE_PROJECT_PILOT
+namespace product=mac_timeline_project_controller;
 // UI thread, after Workbench rechecks the same explicitly requested page and
 // previously released Rack and Analysis routes. Writer and reader capability
 // use this identical Project key/catalog; never construct either from WAVs.
@@ -105,5 +115,6 @@ inline constexpr char appLeaf[]="VoxGleam Timeline Preview";
     config.catalog=loaded.catalog;config.enqueue=worker.queue();
     return product::Workspace::create(std::move(config));
 }
+#endif
 }
 #endif
