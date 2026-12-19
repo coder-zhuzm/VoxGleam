@@ -67,6 +67,23 @@ struct ExactFake final : cap::RefreshReader {
     }
 };
 #endif
+#if defined(VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW)
+namespace pairUi=desktop::win_reviewed_pair_presenter;
+namespace published=voxgleam::recording::windows_pair_publication;
+struct PairDisplayFake final:pairUi::Port {
+    pairUi::Fresh observe(const pairUi::Ticket& ticket) noexcept override {
+        const auto& r=*ticket->reviewed;
+        return {ticket,r.app,pairUi::consent::Access::allowed,pairUi::PermissionProof::freshAwaitedSameApp,
+                r.input,r.format.format,r.folder,true,true};
+    }
+    pairUi::Submit submit(const pairUi::Ticket& shown) noexcept override {
+        ticket=shown;
+        return pairUi::Submit::accepted;
+    }
+    void revoke(const pairUi::Ticket&) noexcept override {}
+    pairUi::Ticket ticket;
+};
+#endif
 void run() {
     auto counts=std::make_shared<Counts>();unsigned identityQueries{};
     std::atomic_uint reads{};
@@ -87,6 +104,10 @@ void run() {
     } temp;
     const auto folder=temp.root/"folder-A", moved=temp.root/"observed-move";
     need(fs::create_directory(folder),"fixture folder");
+#if defined(VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW)
+    const auto folderB=temp.root/"folder-B";
+    need(fs::create_directory(folderB),"separate fixture folder B");
+#endif
     const juce::File chosen(juce::String(folder.c_str()));
     desktop::WinDestinationReadReview::Complete pendingFolder;
     unsigned folderRequests{};
@@ -130,6 +151,32 @@ void run() {
     auto& folderStatus=get<juce::Label>(page,"winFolderRead.status");
     need(!folderChoose.isEnabled() && !folderConfirm.isEnabled() && !folderRequests,
          "destination card chose or read without exact row and explicit action");
+#endif
+#if defined(VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW)
+    page.toFront(true); // fixture window only; verify real keyboard focus handoff
+    auto& openPair=get<juce::Button>(page,"winPairedPreview.open");
+    auto& pairPane=get<desktop::WinPairedRecordingPreview>(page,"winPairedPreview.pane");
+    auto& pairStart=get<juce::Button>(page,"winPairedPreview.start");
+    auto& pairBack=get<juce::Button>(page,"winPairedPreview.back");
+    auto& pairLabel=get<juce::Label>(page,"winPairedPreview.receipt");
+    need(openPair.isShowing() && !pairPane.isShowing(),"paired trial entry only, no mounted pane on launch");
+    openPair.onClick();
+    need(pairPane.isShowing() && pairPane.getPeer()==page.getPeer() &&
+         !pairStart.isEnabled() && !pairStart.onClick &&
+         !identityQueries && !folderRequests && !reads && !counts->made && !exact->reads,
+         "opening private pair pane never asks Windows, chooses a folder, or scans");
+    for(auto* control:{&refresh,&ask,&folderChoose,&folderConfirm,&openPair})
+        need(!control->isShowing() && !control->isEnabled() && !control->isAccessible(),
+             "covered permission/chooser/refresh controls leave focus and accessibility trees");
+    pairStart.triggerClick();refresh.triggerClick();folderChoose.triggerClick();ask.triggerClick();pump();
+    need(!identityQueries && !counts->made && !counts->started && !folderRequests && !reads && !exact->reads,
+         "queued covered controls and disabled Start cannot reach a backend");
+    pairBack.onClick();
+    need(!pairPane.isShowing() && openPair.isShowing() && openPair.isEnabled() && openPair.isAccessible() &&
+         refresh.isShowing() && refresh.isEnabled() && refresh.isAccessible() &&
+         !identityQueries && !counts->made && !folderRequests && !reads && !exact->reads,
+         "Back restores ordinary controls with no permission, directory or enumeration side effects");
+    until([&]{return openPair.hasKeyboardFocus(false);},"explicit Back did not restore focus to the opener");
 #endif
     auto select=[&] {
         refresh.onClick();until([&]{return input.getNumItems()!=0;},"no synthetic catalog");
@@ -201,10 +248,93 @@ void run() {
          !folderConfirm.isEnabled() && folderStatus.getText().contains(juce::String::fromUTF8("已固定目录")) &&
          !counts->made && !counts->started && fs::is_empty(folder),
          "confirmed object not retained or folder action altered consent or disk");
+#if defined(VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW)
+    openPair.onClick();
+    const auto pairedScope=pairPane.currentReviewScope();
+    const auto& pairedFolder=get<juce::Label>(page,"winPairedPreview.folder");
+    need(pairPane.isShowing() && pairedScope && pairedScope.folderVisit && pairedScope.fixtureVolume &&
+         !pairStart.isEnabled() && pairedFolder.getText().contains(juce::String::fromUTF8("只读观察")),
+         "mounted real profile shows exact NTFS review, not writable grant or Start");
+    folderChoose.onClick(); // direct callback bypasses disabled button: view guard must still deny it.
+    need(folderRequests==3 && !pendingFolder,"covered directory cannot open a new picker even with a queued callback");
+    PairDisplayFake receiptFixture;
+    auto presenter=std::make_shared<pairUi::Presenter>(receiptFixture,true);
+    // Distinct clock domains: these synthetic app/device/create IDs are
+    // not obtained by treating the real page's display visit as authority.
+    const pairUi::Review synthetic{{17,21,4,313,pairedScope.catalog,91,11},
+         {pairedScope.row,91,pairedScope.catalog,48000,2,1},{6,313,{48000,2,3}},
+         {313,12,23,14,pairedScope.fixtureVolume,pairedScope.fixtureFile,L"synthetic-a"}};
+    const desktop::WinPairedRecordingPreview::FixtureJoin joinedA{pairedScope,synthetic};
+    const auto armed=presenter->offer(synthetic);
+    need(presenter->start(armed,true) && pairPane.attachFixtureReceiptOwner(joinedA,presenter,armed),
+         "test-only exact joined app/device/folder projects typed writer evidence without a real host route");
+    need(desktop::presentWindowsPairWriterReceipt(*presenter,receiptFixture.ticket,
+             {published::Outcome::admittedUnverified,0},true),"inject typed admitted native-writer outcome");
+    until([&]{return pairLabel.getText().contains(juce::String::fromUTF8("不要重复保存"));},
+          "true receipt category not rendered by the mounted pane");
+    need(!desktop::presentWindowsPairWriterReceipt(*presenter,receiptFixture.ticket,
+              {published::Outcome::confirmedNoRename,0},true) && !pairStart.isEnabled(),
+         "contradictory native receipt cannot unlock mounted Start");
+    need(desktop::presentWindowsPairWriterReceipt(*presenter,receiptFixture.ticket,
+             {published::Outcome::verifiedPair,20},true),"matching terminal writer receipt");
+    until([&]{return pairLabel.getText().contains("raw.wav") && pairLabel.getText().contains("wet.wav");},
+         "paired readback not displayed");
+    pairBack.onClick();
+    need(!pairPane.isShowing() && !pairLabel.getText().contains("raw.wav") && folderChoose.isEnabled(),
+         "leaving mounted preview retires the displayed owner, not the read-only Device review");
+#endif
     clear.onClick();
     need(!folderChoose.isEnabled() && !folderConfirm.isEnabled() &&
          MoveFileExW(folder.c_str(),moved.c_str(),0) && MoveFileExW(moved.c_str(),folder.c_str(),0),
          "clearing input did not retire its read-only pin");
+#if defined(VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW)
+    list.setSelectedId(list.getItemId(0),juce::sendNotificationSync);
+    until([&]{return folderChoose.isEnabled();},"fresh B row was not selectable after Back");
+    folderChoose.onClick();
+    need(folderRequests==4 && pendingFolder,"new B scope requires a new explicit folder choice");
+    std::exchange(pendingFolder,{})(juce::File(juce::String(folderB.c_str())));
+    folderConfirm.onClick();
+    openPair.onClick();
+    const auto previewB=pairPane.currentReviewScope();
+    need(previewB && previewB.fixtureFile!=pairedScope.fixtureFile && previewB.row!=pairedScope.row,
+         "B uses actual separate disposable NTFS object and selected row");
+    PairDisplayFake fakeB;
+    auto ownerB=std::make_shared<pairUi::Presenter>(fakeB,true);
+    auto verifiedB=synthetic;
+    verifiedB.app.view=414;verifiedB.app.incarnation=92;verifiedB.app.policy=12;
+    verifiedB.app.catalog=previewB.catalog;verifiedB.input.catalog=previewB.catalog;
+    verifiedB.input.input=previewB.row;verifiedB.input.incarnation=92;verifiedB.format.view=414;
+    verifiedB.folder.view=414;verifiedB.folder.volume=previewB.fixtureVolume;
+    verifiedB.folder.file=previewB.fixtureFile;verifiedB.folder.leaf=L"synthetic-b";
+    const desktop::WinPairedRecordingPreview::FixtureJoin joinedB{previewB,verifiedB};
+    const auto armedB=ownerB->offer(verifiedB);
+    auto relabelledA=joinedA;
+    relabelledA.mounted=previewB;
+    need(!pairPane.attachFixtureReceiptOwner(joinedB,presenter,armed) &&
+         !pairPane.attachFixtureReceiptOwner(joinedA,presenter,armed) &&
+         !pairPane.attachFixtureReceiptOwner(relabelledA,presenter,armed) &&
+         pairLabel.getText().contains(juce::String::fromUTF8("当前没有可核对的保存回执")),
+         "live Presenter A and its accurate Review A cannot attach to mounted B, even with Scope B supplied");
+    auto wrongRow=joinedB;wrongRow.reviewed.input.input=pairedScope.row;
+    auto wrongRowOwner=std::make_shared<pairUi::Presenter>(fakeB,true);
+    auto wrongRowReview=wrongRowOwner->offer(wrongRow.reviewed);
+    need(!pairPane.attachFixtureReceiptOwner(wrongRow,wrongRowOwner,wrongRowReview),
+         "even matching app and folder cannot override independently selected B row");
+    auto wrongFolder=joinedB;wrongFolder.reviewed.folder.file=pairedScope.fixtureFile;
+    auto wrongOwner=std::make_shared<pairUi::Presenter>(fakeB,true);
+    auto wrongReview=wrongOwner->offer(wrongFolder.reviewed);
+    need(!pairPane.attachFixtureReceiptOwner(wrongFolder,wrongOwner,wrongReview) &&
+         pairPane.attachFixtureReceiptOwner(joinedB,ownerB,armedB),
+         "a matching presenter cannot substitute actual pinned folder; exact B still binds");
+    auto newer=verifiedB;++newer.app.view;++newer.format.view;++newer.folder.view;
+    need(bool(ownerB->offer(newer)) && !pairPane.attachFixtureReceiptOwner(joinedB,ownerB,armedB),
+         "new presenter review cannot reuse its old UI receipt binding");
+    pairBack.onClick();
+    need(!pairStart.isEnabled() && !counts->made && !counts->started &&
+         fs::is_empty(folder) && fs::is_empty(folderB),"neither reviewed folder was written or prompted");
+    std::puts("PASS native private Workbench paired preview mount: explicit entry, typed receipt, retired selection, Start blocked; fake ports only");
+    std::puts("PASS private Workbench preview isolation: keyboard/accessibility removed underlay, Back restores focus, crossed A/B review denied");
+#endif
     list.setSelectedId(list.getItemId(1),juce::sendNotificationSync);
     until([&]{return ask.isEnabled() && folderChoose.isEnabled();},"electing again did not reset scope");
     std::puts("PASS real opt-in device page: manual fixed-folder read confirmation, stale A-B-A/cancel ignored, "

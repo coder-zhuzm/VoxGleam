@@ -11,6 +11,9 @@
 #if defined(VOXGLEAM_WIN_DESTINATION_READ_REVIEW)
 #include "apps/desktop/win_destination_read_review.hpp"
 #endif
+#if defined(VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW)
+#include "apps/desktop/win_paired_recording_preview.hpp"
+#endif
 #include <functional>
 #include <memory>
 #include <thread>
@@ -110,6 +113,20 @@ public:
             }
 #endif
         }
+#if defined(VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW)
+        if(capturePreview_ && folderReview_ && consentCheck_) {
+            pairedPreview_=std::make_unique<WinPairedRecordingPreview>();
+            pairedPreview_->setVisible(false);
+            addChildComponent(*pairedPreview_);
+            addAndMakeVisible(pairedPreviewOpen_);
+            pairedPreviewOpen_.setComponentID("winPairedPreview.open");
+            pairedPreviewOpen_.setButtonText(t("双轨录音预览"));
+            pairedPreviewOpen_.setWantsKeyboardFocus(true);
+            pairedPreviewOpen_.onClick=[this] {openPairedPreview();};
+            pairedPreview_->onBack=[this] {closePairedPreview(true);};
+            folderReview_->onDisplayChange=[this]{refreshPairedReview();};
+        }
+#endif
         update();
     }
     ~WinDevicePickerPanel() override { worker_.request_stop(); }
@@ -144,7 +161,14 @@ public:
         input_.setBounds(top.removeFromLeft((top.getWidth()-6)/2));
         top.removeFromLeft(6);
         output_.setBounds(top);
-        note_.setBounds(getLocalBounds().withTrimmedTop(34).removeFromTop(26));
+        auto noteRow=getLocalBounds().withTrimmedTop(34).removeFromTop(26);
+#if defined(VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW)
+        if(pairedPreview_) {
+            pairedPreviewOpen_.setBounds(noteRow.removeFromRight(132).reduced(1));
+            pairedPreview_->setBounds(getLocalBounds());
+        }
+#endif
+        note_.setBounds(noteRow);
 #if defined(VG_HAS_MIC_CONSENT_CHECK)
         if (consentCheck_) consentCheck_->setBounds(getLocalBounds().withTrimmedTop(capturePreview_?159:68).removeFromTop(64));
 #endif
@@ -157,6 +181,60 @@ public:
     }
 
 private:
+#if defined(VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW)
+    void openPairedPreview() {
+        if(!isShowing() || leaving_ || pairCoversDevicePage_ || !pairedPreview_ ||
+           !folderReview_ || folderReview_->pendingPicker()) return;
+        refreshPairedReview(); // freeze the actual display-only observation before obscuring its controls
+        pairCoversDevicePage_=true;
+        const std::array<juce::Component*,9> behind{&refresh_,&input_,&output_,&note_,
+            privacy_.get(),capturePreview_.get(),consentCheck_.get(),folderReview_.get(),&pairedPreviewOpen_};
+        for(std::size_t index=0;index<behind.size();++index) {
+            auto* component=behind[index];
+            if(!component) continue;
+            covered_[index]={component,component->isVisible(),component->isEnabled(),component->isAccessible()};
+            component->setEnabled(false);
+            component->setAccessible(false);
+            component->setVisible(false);
+        }
+        pairedPreview_->enter();
+        pairedPreview_->toFront(false);
+    }
+    void closePairedPreview(bool restoreFocus) {
+        if(!pairCoversDevicePage_) return;
+        pairCoversDevicePage_=false;
+        pairedPreview_->leave();
+        for(const auto state:std::exchange(covered_,{})) {
+            if(!state.component) continue;
+            state.component->setAccessible(state.accessible);
+            state.component->setEnabled(state.enabled);
+            state.component->setVisible(state.visible);
+        }
+        if(restoreFocus && isShowing() && !leaving_) {
+            update(); // restore already-presented state; no refresh/permission/chooser request
+            if(pairedPreviewOpen_.isShowing() && pairedPreviewOpen_.isEnabled())
+                pairedPreviewOpen_.grabKeyboardFocus();
+        }
+    }
+    void refreshPairedReview() {
+        if(!pairedPreview_ || !capturePreview_ || !folderReview_ || !isShowing() || leaving_) return;
+        if(pairCoversDevicePage_) {
+            // A late invalidation/review callback while behind the pane may
+            // retire the frozen observation, never upgrade it or start work.
+            pairedPreview_->follow({},WinPairedRecordingPreview::FolderStatus::none);
+            return;
+        }
+        pairedPreviewOpen_.setEnabled(!folderReview_->pendingPicker());
+        const auto exact=capturePreview_->currentConsentRow();
+        const auto folder=folderReview_->displayReview({exact.catalog,exact.slot,exact.visit});
+        using Status=WinPairedRecordingPreview::FolderStatus;
+        WinPairedRecordingPreview::Scope scope{exact.catalog,exact.slot,exact.visit,folder.observedVisit};
+#if defined(VOXGLEAM_WIN_MIC_CONSENT_FIXTURE)
+        if(folder.file) {scope.fixtureVolume=folder.file->volume;scope.fixtureFile=folder.file->file;}
+#endif
+        pairedPreview_->follow(scope,folder.observedVisit?Status::observed:folder.failed?Status::unavailable:Status::none);
+    }
+#endif
     static voxgleam::recording::windows_capture::RefreshPorts nativeCapturePreview() {
 #if defined(_WIN32) && defined(VOXGLEAM_ENABLE_WINDOWS_CAPTURE_INTERFACE_PREVIEW) && VOXGLEAM_ENABLE_WINDOWS_CAPTURE_INTERFACE_PREVIEW
         using namespace voxgleam::recording::windows_capture;
@@ -167,6 +245,9 @@ private:
     }
     static juce::String t(const char* s) { return juce::String::fromUTF8(s); }
     void refresh() {
+#if defined(VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW)
+        if(pairCoversDevicePage_) return;
+#endif
         if (running_ || leaving_ || !reader_) return;
         if (worker_.joinable()) worker_.join(); // completion callback already arrived
         if (privacy_) privacy_->invalidate();
@@ -194,6 +275,9 @@ private:
         update();
     }
     void select(Flow flow,juce::ComboBox& box) {
+#if defined(VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW)
+        if(pairCoversDevicePage_) return;
+#endif
         if (!model_.select(revision_,flow,static_cast<std::size_t>(box.getSelectedId())))
             box.setSelectedId(static_cast<int>(model_.selected(flow)),juce::dontSendNotification);
         update();
@@ -227,6 +311,12 @@ private:
         return category(row.kind())+juce::String(row.label().c_str());
     }
     void update() {
+#if defined(VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW)
+        if(pairCoversDevicePage_) {
+            if(isShowing() && !leaving_) return;
+            closePairedPreview(false);
+        }
+#endif
         using S=Picker::State;
         refresh_.setEnabled(!running_ && !leaving_);
         input_.setEnabled(input_.getNumItems()>0);
@@ -263,6 +353,12 @@ private:
         // While a departing inventory waits for acknowledgement this must
         // stay hidden even if the device page remains on screen.
         const bool active=isShowing() && !leaving_;
+#if defined(VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW)
+        if(pairCoversDevicePage_) {
+            if(active) return;
+            closePairedPreview(false);
+        }
+#endif
 #if defined(VG_HAS_MIC_CONSENT_CHECK)
         if (consentCheck_) {
             consentCheck_->setVisible(active);
@@ -275,6 +371,13 @@ private:
         if(folderReview_) {
             folderReview_->setVisible(active);
             if(!active) folderReview_->follow({});
+        }
+#endif
+#if defined(VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW)
+        if(pairedPreview_) {
+            pairedPreviewOpen_.setEnabled(active);
+            if(active) refreshPairedReview();
+            else pairedPreview_->leave();
         }
 #endif
     }
@@ -292,6 +395,13 @@ private:
 #endif
 #if defined(VG_HAS_MIC_CONSENT_CHECK)
     std::unique_ptr<WinMicConsentCheck> consentCheck_;
+#endif
+#if defined(VOXGLEAM_WIN_PAIRED_RECEIPT_PREVIEW)
+    struct CoveredChild {juce::Component* component{};bool visible{},enabled{},accessible{};};
+    std::array<CoveredChild,9> covered_{};
+    bool pairCoversDevicePage_{};
+    juce::TextButton pairedPreviewOpen_;
+    std::unique_ptr<WinPairedRecordingPreview> pairedPreview_;
 #endif
     bool running_{},leaving_{};
     std::jthread worker_;
