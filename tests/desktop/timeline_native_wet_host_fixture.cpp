@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MIT
 // C++20 -I. -Icore/dsp/include; isolated private Linux or APFS fixture only.
 #include "apps/desktop/timeline_native_wet_host.hpp"
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+#include "apps/desktop/timeline_selected_pair_session.hpp"
+#if defined(VG_TEST_MOUNTED_TIMELINE_PREVIEW)
+#include "apps/timeline-audition-preview/visit.hpp"
+#endif
+#endif
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -121,6 +127,30 @@ Take source(const fs::path& root,int parent,const char* name,
     return {std::move(exact),root/name,std::move(raw),std::move(wet),*receipt,volume,sealed,
             {project,owner,100u+id,11u+id},50u+id,70u+id};
 }
+#if defined(VG_TEST_MOUNTED_TIMELINE_PREVIEW)
+namespace v=voxgleam::desktop::timeline_audition_preview;
+struct Backend {
+    unsigned started{},closed{};
+    bool allowClose{true};
+    v::mac::Acquire acquire;
+    v::mac::Cookie exact;
+    std::shared_ptr<const v::mac::ProcessPermit> permit;
+    [[nodiscard]] bool begin(const v::mac::Selected& output,const v::mac::Cookie& cookie) {
+        expect(!exact && output.endpoint.uid=="synthetic.stereo.output","mount uses one explicit exact endpoint");
+        permit=acquire(output,cookie);expect(bool(permit) && permit->current(output,cookie),"actual shared process-slot grant");
+        exact=cookie;++started;return true;
+    }
+    [[nodiscard]] bool drain(const v::mac::Selected&,const v::mac::Cookie& cookie) {
+        if(!exact)return true;
+        expect(exact==cookie && !cookie->maySubmit(),"drain receives only the originally fenced callback");
+        ++closed;
+        if(!allowClose)return false;
+        exact.reset();permit.reset();return true;
+    }
+    [[nodiscard]] bool occupied()const noexcept{return bool(exact);}
+};
+#endif
+
 }
 int main(int argc,char** argv) {
     if(argc!=2 || !fs::is_empty(argv[1]))return 2;
@@ -224,6 +254,153 @@ int main(int argc,char** argv) {
            "all original source bytes and pair receipts untouched, stage cleaned");
 #ifdef VG_WRAP_PREAD
     watch=false;
+#endif
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+    // Same real native chooser verification/typed adoption used by the
+    // dedicated Workbench profile. No fake source authority or device.
+    namespace session=voxgleam::desktop::timeline_selected_pair_session;
+    using Host=session::Owner;
+    const auto host=std::make_shared<Host>(project,902);
+    const auto install=[&](const Take& source,w::Id chooser,std::stop_token stop={},bool cancelAfterVerify=false) {
+        const auto scope=host->scope(chooser);
+        expect(bool(scope),"real owner supplied exact chooser scope");
+        const auto current=[&](const g::Scope& expected,g::Id handoff){
+            return expected==*scope && handoff==scope->chooser && host->scope(chooser)==scope;
+        };
+        auto verified=n::verifyChosen({*scope,scope->chooser,source.exact.get(),source.volume,true},*store,scope->catalog,current);
+        expect(bool(verified),"real owner prepared exact independently registered pair");
+        std::stop_source late;
+        if(cancelAfterVerify)late.request_stop();
+        if(cancelAfterVerify || !stop.stop_possible())stop=late.get_token();
+        return host->installNative(*scope,std::move(*verified),store,stop);
+    };
+    std::stop_source chooserA,chooserB;
+    expect(install(a,100,{},true)==Host::Install::cancelled && !host->snapshot().confirmed,
+           "cancellation after verification cannot publish a native grant");
+    expect(install(a,101,chooserA.get_token())==Host::Install::accepted &&
+           host->newFromOnlySource(),"real Workbench seeds the first exact source");
+    chooserA.request_stop();
+    const auto media=Host::auditionMedia(host);
+    auto windowA=w::Window{host->snapshot().view,902,1,{3,9}};
+    const auto announceA=[&]{return std::optional{windowA};};
+    const auto first=media.render(windowA,announceA,{});
+    const auto grantedA=media.prove(first.authority,announceA,{});
+    expect(first.status==w::Status::ready && grantedA && grantedA->size()==1 &&
+           !grantedA->front().lifetime.stop_requested(),"transient chooser does not retire the first approved lease");
+    expect(install(b,102,chooserB.get_token())==Host::Install::accepted &&
+           !grantedA->front().lifetime.stop_requested() && !media.prove(first.authority,announceA,{}),
+           "second select preserves the first source token but invalidates old project generation");
+    chooserB.request_stop();
+    const t::SourceStamp sa{1,a.sealed.incarnation,a.sealed.rate,a.sealed.firstFrame,a.sealed.frames};
+    const t::SourceStamp sb{2,b.sealed.incarnation,b.sealed.rate,b.sealed.firstFrame,b.sealed.frames};
+    const std::array nativeStamps{sa,sb};
+    const std::array nativeClips{t::Clip{1,sa,{4,9},100},t::Clip{2,sb,{5,10},110}};
+    auto actual=t::Editor::create(48000,nativeClips,nativeStamps);
+    expect(actual && host->adopt(host->snapshot().view,std::move(*actual)),"real Workbench adopts this multi-clip Editor");
+    const auto projection=host->auditionProject();
+    expect(projection.owner==902 && projection.rate==48000 && projection.extent==w::Range{100,115},
+           "worker and screen see canonical absolute project bounds including silence");
+    const w::Window chosen{projection.view,projection.owner,2,{102,113}};
+    const auto announce=[&]{return std::optional{chosen};};
+    const auto rendered=media.render(chosen,announce,{});
+    const auto proof=media.prove(rendered.authority,announce,{});
+    expect(rendered.status==w::Status::ready && rendered.rendered.startFrame==102 && rendered.rendered.frames==11 &&
+           proof && proof->size()==2 && proof->at(0).lifetime==grantedA->front().lifetime,
+           "both true native sources render through real locked Editor; leases not fabricated from files/selection");
+    const auto exact=std::span(rendered.rendered.wav).subspan(44);
+    const auto equal=[](auto bytes,auto raw){return std::ranges::equal(bytes,raw,[](auto a,auto b){
+        return std::uint8_t(a)==std::uint8_t(b);});};
+    expect(equal(exact.first(3*6),std::span(a.wet).subspan(44+6*6,3*6)) &&
+           std::ranges::all_of(exact.subspan(3*6,5*6),[](auto b){return b==0;}) &&
+           equal(exact.last(3*6),std::span(b.wet).subspan(44+5*6,3*6)),"exact stereo samples and gap survive the real owner");
+    expect(install(b,103)==Host::Install::duplicate &&
+           !proof->at(0).lifetime.stop_requested() && proof->at(1).lifetime.stop_requested(),
+           "same-source explicit reselection revokes exactly B before new source is visible");
+    auto newer=chosen;newer.editor=host->snapshot().view;++newer.selection;
+    const auto announceNew=[&]{return std::optional{newer};};
+    const auto refreshed=media.render(newer,announceNew,{});
+    const auto proofNew=media.prove(refreshed.authority,announceNew,{});
+    expect(proofNew && proofNew->at(1).exact.stamp==proof->at(1).exact.stamp &&
+           proofNew->at(1).exact.exactLease>proof->at(1).exact.exactLease &&
+           proofNew->at(1).lifetime!=proof->at(1).lifetime,
+           "stable project stamp with never-reused exact native lease and stop");
+#if defined(VG_TEST_MOUNTED_TIMELINE_PREVIEW)
+    const auto backend=std::make_shared<Backend>();
+    unsigned scans{};
+    const v::graph::ep::Endpoint speaker{"synthetic.stereo.output",71,"Endpoint A",{},{2,1},
+        v::graph::ep::Transport::builtIn,48000};
+    const auto visit=v::Visit<Backend>::make(2,[&]{return host->auditionProject();},Host::auditionMedia(host),[&](auto) {
+        ++scans;return v::graph::ep::Snapshot{true,{speaker}};
+    },[&](auto permit){backend->acquire=std::move(permit);return backend;});
+    expect(visit && visit->enter() && !scans && !backend->started,"actual mounted visit remains silent at launch and entry");
+    const auto available=visit->review(v::graph::Review::open);
+    expect(available.choices.size()==1 && scans==1 && !backend->started,"explicit output chooser lists only");
+    expect(visit->chooseOutput(available.choices[0].key) && !backend->started,"commit exact speaker remains silent");
+    const auto active=visit->project();
+    expect(visit->chooseRange({active,{102,113},1}) && !backend->started,"actual selected interval remains silent");
+    const auto auditionOwner=visit->owner();
+    v::audition::a::State ui;
+    auto refresh=[&] {
+        visit->service();
+        if(const auto t=ui.refresh(auditionOwner->projection()))auditionOwner->discard(*t);
+    };
+    const auto prepare=[&] {
+        refresh();
+        const auto ticket=ui.begin();expect(bool(ticket),"actual selected range enables Prepare");
+        auto wet=auditionOwner->render(*ticket);
+        expect(ui.complete(*ticket,wet).stage,"rendered known native PCM through mount");
+        auditionOwner->stage(*ticket,std::move(wet));refresh();
+    };
+    const auto command=[&](auto op) {
+        refresh();const auto press=ui.issue(op);expect(bool(press),"mounted explicit gesture");
+        return auditionOwner->command(*press);
+    };
+    prepare();
+    expect(!backend->started && command(v::audition::a::Operation::seekBegin) && !backend->started &&
+           command(v::audition::a::Operation::play) && backend->started==1,"only Play starts exact fake native output");
+    std::array left{9.f},right{9.f};
+    expect(backend->exact->render(left,right,48000).committed==1 &&
+           left.front()!=right.front() && auditionOwner->projection().window.extent==w::Range{102,113},
+           "actual selected stereo PCM reaches synthetic packet");
+    expect(command(v::audition::a::Operation::pause) && backend->closed==1 &&
+           auditionOwner->projection().playhead==103,"Pause drains exactly and preserves project frame");
+    expect(command(v::audition::a::Operation::play) && backend->started==2,"fresh Play resumes same authoritative cursor");
+    const auto old=backend->exact;
+    auto fence=visit->beginMutation();
+    expect(fence && !old->maySubmit(),"Workspace mutation synchronously seals packet before editor touch");
+    visit->service();
+    expect(!backend->occupied() && !visit->chooseRange({active,{102,113},2}),
+           "pending actual Owner mutation cannot resume previous preview");
+    const auto pressWhileMutating=ui.issue(v::audition::a::Operation::play);
+    expect(!pressWhileMutating || !auditionOwner->command(*pressWhileMutating),"queued old Play cannot enter native under mutation");
+    namespace edit=voxgleam::desktop::timeline_clip_edit;
+    expect(host->editClips({active.view,edit::Command::trim,1,0,{101,105},active.owner})==t::Status::ok &&
+           visit->project().view.revision==active.view.revision+1,
+           "actual Owner publishes new Editor revision only while exact mutation guard is held");
+    fence.reset();refresh();
+    expect(!visit->chooseRange({active,{103,110},3}),"old displayed revision cannot reacquire the route");
+    expect(visit->chooseRange({visit->project(),{103,110},4}),"fresh explicit range after actual edit");
+    prepare();
+    expect(command(v::audition::a::Operation::play) && backend->started==3,"fresh exact Play after edit fencing clears");
+    auto activeCallback=backend->exact;
+    backend->allowClose=false;
+    visit->retire();
+    expect(!activeCallback->maySubmit() && backend->closed==2,"Back immediately denies packets without native close on GUI");
+    visit->service();
+    expect(!visit->settled() && backend->closed==3 && backend->occupied(),"negative native close retains exact endpoint and slot");
+    visit->service();
+    expect(!visit->settled() && backend->closed==3 && backend->started==3,
+           "timer service does not retry negative close or reopen");
+    backend->allowClose=true;visit->service(true);
+    expect(visit->settled() && backend->closed==4 && !backend->occupied() && scans==1,
+           "explicit same-cookie release settles; no default, rescan or new route");
+#endif
+    host->retire();
+    expect(proofNew->at(0).lifetime.stop_requested() && proofNew->at(1).lifetime.stop_requested() &&
+           !media.prove(refreshed.authority,announceNew,{}) && !host->auditionProject().owner,
+           "owner retire synchronously stops both real runtime grants before any worker visit");
+    expect(bytes(a.path/"wet.wav")==a.wet && bytes(b.path/"wet.wav")==b.wet,
+           "actual owner path has not changed either Wet source");
 #endif
     expect(::renameat(b.exact.get(),"wet.wav",b.exact.get(),"old-wet.wav")==0,"remove synthetic exact old object");
     create(b.exact.get(),"wet.wav",b.wet);

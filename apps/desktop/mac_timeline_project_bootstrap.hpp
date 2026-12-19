@@ -103,7 +103,11 @@ namespace product=mac_timeline_project_controller;
 // UI thread, after Workbench rechecks the same explicitly requested page and
 // previously released Rack and Analysis routes. Writer and reader capability
 // use this identical Project key/catalog; never construct either from WAVs.
-[[nodiscard]] inline std::unique_ptr<product::Workspace> mount(const base::Project& loaded,const Worker& worker) {
+[[nodiscard]] inline std::unique_ptr<product::Workspace> mount(const base::Project& loaded,const Worker& worker
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+                                                                      ,std::function<std::shared_ptr<void>()> fence
+#endif
+                                                                      ) {
     static std::atomic<timeline::Id> owner{0};
     auto seen=owner.load();
     for(;;) {
@@ -113,6 +117,9 @@ namespace product=mac_timeline_project_controller;
     product::Workspace::Init config;
     config.project=loaded.key;config.freshOwner=seen+1;
     config.catalog=loaded.catalog;config.enqueue=worker.queue();
+#if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+    config.beforeAuditionChange=std::move(fence);
+#endif
     return product::Workspace::create(std::move(config));
 }
 #endif
