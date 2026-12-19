@@ -1,0 +1,44 @@
+name: Apple Silicon shared Timeline output slot and Workbench host
+'on':
+  push:
+    branches: ['verify/mac-timeline-output-slot-host-20261220']
+permissions:
+  contents: read
+jobs:
+  slot-host:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    env:
+      EXACT_SOURCE: 'c618a15460ee650338bb96765dcc375ac47385e7'
+      EXACT_TREE: '9bef348ae5c980dea6359f43bdf1fbb5ceeb0342'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact scope and check shared slot, Workbench, and callback boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(uname -m)" = arm64
+          case "$(xcrun --sdk macosx --show-sdk-version)" in 27|27.*) ;; *) exit 2;; esac
+          test "$(git rev-parse HEAD^1)" = "$EXACT_SOURCE"
+          test "$(git rev-parse 'HEAD^1^{tree}')" = "$EXACT_TREE"
+          test "$(git diff --name-status HEAD^1 HEAD)" = "$(printf 'A\t%s' '.github/workflows/mac-timeline-output-slot-host-proof.yml')"
+          printf 'source %s tree %s\n' "$EXACT_SOURCE" "$EXACT_TREE"
+          if git grep -n -E 'timeline_mac_output_slot_bridge\.hpp|timeline_workbench_audition_session\.hpp|timeline_workbench_native_media\.hpp' -- CMakeLists.txt apps/desktop/CMakeLists.txt apps/desktop/main.cpp; then exit 1; fi
+          root="$(mktemp -d "$RUNNER_TEMP/vg-slot-host.XXXXXXXX")"
+          cxx() { xcrun --sdk macosx clang++ -std=c++20 -arch arm64 -mmacosx-version-min=27.0 -O2 -Wall -Wextra -Werror -pthread -I. -Icore/dsp/include "$@"; }
+          cxx -fsyntax-only -DVOXGLEAM_ENABLE_MAC_TIMELINE_NATIVE_OUTPUT_SEAM=1 tests/desktop/timeline_mac_native_output_sdk_compile.cpp
+          cxx -fsyntax-only tests/desktop/mac_paired_output_fixture.cpp
+          echo 'PASS native SDK and existing Pair compile-only; neither linked nor run'
+          for file in tests/desktop/timeline_mac_output_slot_bridge_fixture.cpp tests/desktop/timeline_workbench_audition_session_fixture.cpp tests/desktop/timeline_mac_output_boundary_fixture.cpp tests/desktop/mac_output_lease_test.cpp; do
+            exe="$root/$(basename "$file" .cpp)"
+            cxx "$file" -o "$exe"
+            test "$(/usr/bin/lipo -archs "$exe")" = arm64
+            /usr/bin/nm -u "$exe" > "$exe.imports"
+            if grep -E 'AudioObject(GetProperty|AddPropertyListener)|AudioComponent(FindNext|InstanceNew)|AudioOutputUnit(Start|Stop)|AudioUnit(Initialize|Render)|AudioDevice(Start|Stop|CreateIOProcID)|AudioQueue(Start|New)|AudioServicesPlaySystemSound|OBJC_CLASS_.*(AVCaptureDevice|AVCaptureSession|AVAudioEngine|AVAudioRecorder|AVAudioPlayer)' "$exe.imports"; then exit 1; fi
+            "$exe"
+          done
+          echo 'Synthetic fixtures only; no real input/output opened.'
