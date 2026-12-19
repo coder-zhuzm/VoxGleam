@@ -2,6 +2,8 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "core/recording/windows_folder_acl_observation.hpp"
 #include <functional>
+#include <limits>
+#include <utility>
 
 namespace voxgleam::recording::windows_destination_identity {
 // Private build: one display-only receipt. Does not expose a handle or
@@ -136,9 +138,14 @@ private:
     void confirm() {
         if(!current() || pending_ || candidate_==juce::File{} || checked_ || failed_) return;
         const auto path=candidate_.getFullPathName();
-        checked_=Review::inspect(path.toWideCharPointer());
-        failed_=!checked_;
-        render();
+        const auto visit=visit_;
+        const auto selected=row_;
+        const juce::Component::SafePointer<WinDestinationReadReview> safe(this);
+        auto observation=Review::inspect(path.toWideCharPointer());
+        if(!safe || safe->visit_!=visit || safe->row_!=selected || !safe->current()) return;
+        safe->checked_=std::move(observation);
+        safe->failed_=!safe->checked_;
+        safe->render();
     }
     void render() {
         const bool live=static_cast<bool>(row_) && !exhausted_;
