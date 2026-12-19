@@ -2,6 +2,9 @@
 #include "core/recording/raw_input_take.hpp"
 #if defined(__APPLE__) && defined(VOXGLEAM_BUILD_MAC_RAW_INPUT) && VOXGLEAM_BUILD_MAC_RAW_INPUT
 #include "core/recording/native_raw_identity.hpp"
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+#include "core/recording/mac_printed_vocal.hpp"
+#endif
 #endif
 #include <cmath>
 #include <string>
@@ -94,7 +97,11 @@ public:
 
     [[nodiscard]] Start start(const Selected&,const std::filesystem::path& explicitNewDirectory,
                               bool userPressedRecord,bool ownsExclusiveInputTransport,
-                              std::optional<native_raw_identity::FolderGrant> reviewedPrivateFolder={}) noexcept;
+                              std::optional<native_raw_identity::FolderGrant> reviewedPrivateFolder={}
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+                              ,std::optional<mac_printed_vocal::Settings> printed={}
+#endif
+                              ) noexcept;
     [[nodiscard]] bool stop() noexcept; // momentary intent; keep polling until terminal
     void cancel() noexcept;
     void service() noexcept; // owner poll, <=100 ms apart while recording

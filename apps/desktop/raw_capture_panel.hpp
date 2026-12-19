@@ -97,13 +97,13 @@ private:
 
 class RawCapturePanel final : public juce::Component {
 public:
-    explicit RawCapturePanel(std::weak_ptr<Port> port,bool offerSavedPathCopy=false)
-        : port_(std::move(port)),offerSavedPathCopy_(offerSavedPathCopy) {
-        setTitle(t("录制原始干声"));
+    explicit RawCapturePanel(std::weak_ptr<Port> port,bool offerSavedPathCopy=false,bool vocalPair=false)
+        : port_(std::move(port)),offerSavedPathCopy_(offerSavedPathCopy),vocalPair_(vocalPair) {
+        setTitle(t(vocalPair_?"录制干声与湿声":"录制原始干声"));
         setFocusContainerType(FocusContainerType::keyboardFocusContainer);
         setOpaque(true);
-        label(title_,t("录制原始干声"),18,paper_,true);
-        label(format_,t("WAV · 24-bit · MONO"),12,muted_);
+        label(title_,getTitle(),18,paper_,true);
+        label(format_,t(vocalPair_?"WAV · 24-bit · 1ch + 2ch":"WAV · 24-bit · MONO"),12,muted_);
         format_.setJustificationType(juce::Justification::centredRight);
         label(permissionLabel_,t("麦克风权限"),13,muted_);
         label(inputLabel_,t("输入设备"),13,muted_);
@@ -120,7 +120,7 @@ public:
         field(folder_,"raw.path",t("所选保存位置"),4);
         button(transport_,"raw.record",5);
         button(cancel_,"raw.cancel",6);
-        field(receipt_,"raw.saved-path",t("已保存的原始干声路径"),7);
+        field(receipt_,"raw.saved-path",t(vocalPair_?"已保存的双轨文件夹":"已保存的原始干声路径"),7);
         if (offerSavedPathCopy_) {
             button(copyPath_,"raw.copy-saved-path",8);
             copyPath_.setTooltip(t("只复制已保存录音的本地路径，不会打开或播放录音。"));
@@ -137,7 +137,7 @@ public:
         const auto shown=p?p->snapshot():Display{};
         const auto& v=shown.state;
         const bool active=isShowing() && p && v.version && v.next!=capture::Need::hidden;
-        title_.setText(shown.synthetic?t("录制原始干声 · 合成验收"):t("录制原始干声"),juce::dontSendNotification);
+        title_.setText(getTitle()+(shown.synthetic?t(" · 合成验收"):juce::String{}),juce::dontSendNotification);
 
         content(permission_,active?permissionText(v):t("未接入"));
         auto input=v.input.input?shown.inputName:t("未选择麦克风");
@@ -148,12 +148,12 @@ public:
         content(input_,active?input:t("未选择麦克风"));
         const auto path=active?displayPath(v.folder):juce::String{};
         setField(folder_,path);
-        const auto finalPath=active && v.stage==saved?displayPath(v.publishedRaw):juce::String{};
+        const auto finalPath=active && v.stage==saved?displayPath(savedPath(v)):juce::String{};
         setField(receipt_,finalPath);
         receipt_.setVisible(finalPath.isNotEmpty());
         if (offerSavedPathCopy_) {
             copyPath_.setVisible(finalPath.isNotEmpty());
-            bind(copyPath_,active,v,Action::copySavedPath,t("复制录音路径"));
+            bind(copyPath_,active,v,Action::copySavedPath,t(vocalPair_?"复制双轨目录":"复制录音路径"));
         }
         content(status_,active?statusText(v,finalPath.isNotEmpty()):t("录音未接入"));
         status_.setColour(juce::Label::textColourId,
@@ -164,7 +164,7 @@ public:
         bind(source_,active,v,Action::chooseInput,t("选麦克风"));
         bind(location_,active,v,Action::chooseFolder,t("选择位置"));
         bind(transport_,active,v,v.stage==recording?Action::stop:Action::start,
-             v.stage==recording?t("停止并保存"):t("开始录音"));
+             v.stage==recording?t("停止并保存"):t(vocalPair_?"开始双轨录音":"开始录音"));
         bind(cancel_,active,v,Action::cancel,t("取消录音"));
     }
 
@@ -204,7 +204,10 @@ private:
     static juce::String t(const char* v) {return juce::String::fromUTF8(v);}
     auto buttons() -> std::array<detail::Button*,6> {return {&authorization_,&source_,&location_,&transport_,&cancel_,&copyPath_};}
 
-    static bool allowed(const capture::View& v,Action a) noexcept {
+    [[nodiscard]] const std::filesystem::path& savedPath(const capture::View& v) const noexcept {
+        return vocalPair_?v.publishedVocalPair:v.publishedRaw;
+    }
+    bool allowed(const capture::View& v,Action a) const noexcept {
         using P=capture::PermissionAction;
         using S=capture::Stage;
         if(!v.version || v.next==capture::Need::hidden) return false;
@@ -216,7 +219,7 @@ private:
             case Action::start: return v.mayStart;
             case Action::stop: return v.mayStop && v.stage==S::recording;
             case Action::cancel: return v.stage==S::opening || v.stage==S::recording || v.stage==S::stopping;
-            case Action::copySavedPath: return v.stage==S::saved && !v.publishedRaw.empty();
+            case Action::copySavedPath: return v.stage==S::saved && !savedPath(v).empty();
             default: return false;
         }
     }
@@ -230,7 +233,7 @@ private:
             // This is only the current writer receipt text, not authority to
             // reopen the path or proof of the file currently at that location.
             if (offerSavedPathCopy_) {
-                const auto path=displayPath(present.publishedRaw);
+                const auto path=displayPath(savedPath(present));
                 if (path.isNotEmpty()) juce::SystemClipboard::copyTextToClipboard(path);
             }
             return;
@@ -258,16 +261,16 @@ private:
         if(v.permission==P::showSystemSettings) return t("查看系统设置");
         return v.access==capture::Access::granted?t("已授权"):t("麦克风权限");
     }
-    static juce::String statusText(const capture::View& v,bool haveResult) {
+    juce::String statusText(const capture::View& v,bool haveResult) const {
         using S=capture::Stage;
         using N=capture::Need;
         switch(v.stage) {
             case S::opening: return t("正在准备录音");
-            case S::recording: return t("录音中 · 原始干声");
+            case S::recording: return t(vocalPair_?"录音中 · 干声与湿声":"录音中 · 原始干声");
             case S::stopping: return t("正在停止 · 等待保存");
             case S::aborting: return t("正在取消 · 不保存");
             case S::failed: return t("未保存录音");
-            case S::saved: return haveResult?t("已保存 · raw.wav"):t("保存未确认");
+            case S::saved: return haveResult?t(vocalPair_?"已保存 · raw.wav + wet.wav":"已保存 · raw.wav"):t("保存未确认");
             case S::idle: break;
         }
         switch(v.next) {
@@ -320,7 +323,7 @@ private:
         box.setFont(juce::Font(juce::FontOptions(13.f)));
         if(&box==&folder_) box.setTextToShowWhenEmpty(t("未选择位置"),muted_);
     }
-    static void bind(detail::Button& b,bool attached,const capture::View& v,Action a,const juce::String& caption) {
+    void bind(detail::Button& b,bool attached,const capture::View& v,Action a,const juce::String& caption) {
         const auto enabled=attached && allowed(v,a);
         b.present(enabled?detail::Intent{a,v.version}:detail::Intent{});
         b.setButtonText(caption);
@@ -334,7 +337,7 @@ private:
     }
 
     std::weak_ptr<Port> port_;
-    const bool offerSavedPathCopy_;
+    const bool offerSavedPathCopy_,vocalPair_;
     juce::Label title_,format_,permissionLabel_,inputLabel_,folderLabel_,permission_,input_,status_;
     juce::TextEditor folder_,receipt_;
     detail::Button authorization_,source_,location_,transport_,cancel_,copyPath_;

@@ -98,6 +98,9 @@ int main(int argc,char** argv) {
         wrong = a.done;
         wrong.writer.status = rec::TakeStatus::writeFailed;
         CHECK(!handoff::Seal::pin(a.scope,raw::Drain::closedAndDrained,wrong,48000,a.sha,a.dir.get(),a.file.get()));
+        wrong = a.done;
+        wrong.kind = raw::RecordingKind::rawAndPrintedVocal;
+        CHECK(!handoff::Seal::pin(a.scope,raw::Drain::closedAndDrained,wrong,48000,a.sha,a.dir.get(),a.file.get()));
         CHECK(!handoff::Seal::pin(a.scope,raw::Drain::closedAndDrained,a.done,48000,"",a.dir.get(),a.file.get()));
         Fd writable(::openat(a.dir.get(),"raw.wav",O_WRONLY|O_CLOEXEC|O_NOFOLLOW));
         CHECK(writable && !handoff::Seal::pin(a.scope,raw::Drain::closedAndDrained,a.done,48000,a.sha,a.dir.get(),writable.get()));

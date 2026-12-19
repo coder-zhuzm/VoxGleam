@@ -20,7 +20,7 @@ struct Prompt final {
 
 enum class InputStatus {
     selectable, identity, transport, channelCount, unknownRate, unsupportedRate,
-    streamLayout, format, unreadable, noInput, scanFailed
+    streamLayout, format, capturePeriod, unreadable, noInput, scanFailed
 };
 
 // Read-only HAL facts. Property reads and transport remain separately
@@ -45,6 +45,9 @@ struct Backend {
     virtual bool request(std::weak_ptr<Prompt>) noexcept=0;
     virtual endpoints::Snapshot readInputs() noexcept=0;
     virtual bool supported(const mac_raw::Selected&) noexcept=0;
+    [[nodiscard]] virtual raw_input::RecordingKind recordingKind() const noexcept {
+        return raw_input::RecordingKind::rawOnly;
+    }
     virtual InputStatus inspectInput(const mac_raw::Selected& input) noexcept {
         return supported(input)?InputStatus::selectable:InputStatus::format;
     }
@@ -90,7 +93,8 @@ public:
     };
     using Lease=std::shared_ptr<const TransportLease>;
     explicit Bridge(std::unique_ptr<Backend> backend)
-        : backend_(std::move(backend)),workflow_(ui::Platform::mac,backend_!=nullptr) {}
+        : backend_(std::move(backend)),workflow_(ui::Platform::mac,backend_!=nullptr,
+              backend_?backend_->recordingKind():raw_input::RecordingKind::rawOnly) {}
     Bridge(const Bridge&)=delete;
     Bridge& operator=(const Bridge&)=delete;
     ~Bridge() {
@@ -372,6 +376,12 @@ private:
 // Leave unset for the ordinary/default recording path. An opt-in provider
 // must only return an exact held directory from the current explicit chooser.
 using ReviewedPrivateFolderProvider=std::function<std::optional<native_raw_identity::FolderGrant>(const fs::path&)>;
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+using PrintedVocalProvider=std::function<std::optional<mac_printed_vocal::Settings>()>;
+[[nodiscard]] std::unique_ptr<Backend> makeNativeBackend(ReviewedPrivateFolderProvider={},
+                                                         PrintedVocalProvider={});
+#else
 [[nodiscard]] std::unique_ptr<Backend> makeNativeBackend(ReviewedPrivateFolderProvider={});
+#endif
 #endif
 }

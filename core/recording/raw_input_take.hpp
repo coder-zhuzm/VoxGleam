@@ -1,6 +1,8 @@
 #pragma once
 
 #include "core/recording/stem_take.hpp"
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <filesystem>
 #include <limits>
@@ -32,21 +34,40 @@ struct Packet {
 };
 enum class Phase : unsigned {
     idle, opening, ready, capturing, stopping, sealed, empty, revoked, wrongInput,
-    invalidBlock, frameGap, writeFailed
+    invalidBlock, frameGap, writeFailed, processorFailed
 };
 enum class Feed { ignored, queued, stopBoundary, rejected };
 enum class Drain { unknown, closedAndDrained };
+enum class RecordingKind { rawOnly, rawAndPrintedVocal };
+
+// Recorder-only tap: process the selected physical mono lane from THIS
+// callback. Write the complete post-chain vocal, including any enabled FX
+// returns, into both lanes. Never include backing, monitor, or streaming
+// mixes. The pointer/context belong to the native lease and must remain
+// alive through its verified drain; the callback is RT bounded, with no
+// allocation, file/device operations or waits, and must not retain spans.
+// Sample rate and latency are positive evidence from the configured rack
+// itself, not a label or assumed device latency. V1 only supports proven
+// zero-frame rack latency; there is no implicit compensation or tail flush.
+struct PrintedVocalProcessor {
+    unsigned sampleRate{};
+    std::optional<unsigned> latencyFrames;
+    void* context{};
+    bool (*process)(void*, Samples, std::span<float>, std::span<float>) noexcept{};
+};
 struct Finished {
     Id lease{};
     Phase completion{Phase::idle}; // Preserve the exact gate outcome after releasing the lease.
     TakeReport writer{};
     std::uint64_t firstFrame{},endFrame{}; // exact half-open source interval; success only
+    RecordingKind kind{RecordingKind::rawOnly};
 };
 
 // Platform adapter owns authorization, actual handle, event subscriptions and
-// stopping/draining them; this class can only write a RAW capture. No output
-// handle or render callback, no implicit open/reopen, no gain, mix, resampling,
-// index fallback, system default changes or permission requests.
+// stopping/draining them. By default only RAW is written. Optionally print
+// vocal within the same known input callback. No output handle, second
+// timebase, implicit open/reopen, resampling, index fallback, system
+// default changes or permission requests.
 // - One serialized owner: reserve, prepared, start, stop, service, close.
 // - One real-time producer: feed. Events and feed can revoke by exact lease.
 // - Retain this context until no input callback or notification can return.
@@ -81,27 +102,18 @@ public:
     // attempt on an unverified path does not arm capture or guess a fallback.
     [[nodiscard]] bool start(Id id,const std::filesystem::path& destination,
                              const Observation& fresh,std::shared_ptr<RawTakeSink> rawOnlySink={}) noexcept {
-        if(!id || id!=owner_ || phase(id)!=Phase::ready) return false;
-        if(!exact(selected_,fresh)) {
-            retire(id,fresh.existingSystemPermission?Phase::wrongInput:Phase::revoked);
-            return false;
-        }
-        try {
-            namespace fs=std::filesystem;
-            if(!destination.is_absolute() || destination.filename().empty() ||
-               destination.filename()=="." || destination.filename()=="..") return false;
-            const auto root=destination.parent_path();
-            std::error_code error;
-            const auto resolved=fs::canonical(root,error);
-            if(error || resolved!=root || !fs::is_directory(resolved,error) || error) return false;
-            writer_=std::make_unique<StemTake>(destination,
-                TakeConfig{selected_.rate,std::nullopt,{true,false,false,false},false},std::move(rawOnlySink));
-            auto before=word(id,Phase::ready);
-            if(writer_->status()==TakeStatus::capturing &&
-               gate_.compare_exchange_strong(before,word(id,Phase::capturing),std::memory_order_acq_rel)) return true;
-            writer_.reset(); // no callback can have acquired this rejected writer
-        } catch(...) {}
-        return false;
+        return startConfigured(id,destination,fresh,std::move(rawOnlySink),{},{});
+    }
+
+    // The platform owner must supply a fresh staging directory name below
+    // its verified, private, still-owned staging parent. A product route
+    // supplies a native sink that pins both WAVs and owns the final rename.
+    // Without it, completion certifies only the group in private staging
+    // (used by fixtures). Never use a pinned single-RAW sink for a pair.
+    [[nodiscard]] bool startPrinted(Id id,const std::filesystem::path& destination,
+                                    const Observation& fresh,PrintedVocalProcessor processor,
+                                    std::shared_ptr<PrintedTakeSink> printedSink={}) noexcept {
+        return startConfigured(id,destination,fresh,{},processor,std::move(printedSink));
     }
 
     // First valid callback after this request acknowledges the stop at its
@@ -134,7 +146,24 @@ public:
                                                   std::memory_order_acq_rel)
                 ?Feed::stopBoundary:Feed::ignored;
         }
-        if(!writer_->push({p.firstFrame,n,raw,{},{},{}})) return fail(Phase::writeFailed);
+        Stereo wet{};
+        if(printed_) {
+            auto left=std::span(printed_->left).first(n);
+            auto right=std::span(printed_->right).first(n);
+            // A processor must initialize both complete lanes every block.
+            // Incomplete output must not become old audio, zeroes or RAW.
+            std::ranges::fill(left,std::numeric_limits<float>::quiet_NaN());
+            std::ranges::fill(right,std::numeric_limits<float>::quiet_NaN());
+            const auto& processor=printed_->processor;
+            const auto finite=[](float s) noexcept {return std::isfinite(s);};
+            if(!processor.process(processor.context,raw,left,right) ||
+               !std::ranges::all_of(left,finite) || !std::ranges::all_of(right,finite))
+                return fail(Phase::processorFailed);
+            const auto after=phase(id);
+            if(after!=Phase::capturing && after!=Phase::stopping) return Feed::ignored;
+            wet={left,right};
+        }
+        if(!writer_->push({p.firstFrame,n,raw,{},wet,{}})) return fail(Phase::writeFailed);
         if(!haveFrames_) {first_=p.firstFrame; haveFrames_=true;}
         end_=p.firstFrame+n;
         return Feed::queued; // committed only after exact close and writer success
@@ -176,9 +205,11 @@ public:
         }
         const bool saved=outcome.status==TakeStatus::published;
         if(!saved) {outcome.frames=0; outcome.clippedSamples={};}
-        const auto receipt=Finished{id,p,outcome,saved?first_:0,saved?end_:0};
+        const auto kind=printed_?RecordingKind::rawAndPrintedVocal:RecordingKind::rawOnly;
+        const auto receipt=Finished{id,p,outcome,saved?first_:0,saved?end_:0,kind};
         gate_.store(0,std::memory_order_release);
         writer_.reset();
+        printed_.reset();
         owner_=0;
         return receipt;
     }
@@ -187,7 +218,7 @@ private:
     static constexpr unsigned shift=4;
     static constexpr auto mask=(Id{1}<<shift)-1;
     static constexpr auto maxId=std::numeric_limits<Id>::max()>>shift;
-    static_assert(static_cast<unsigned>(Phase::writeFailed)<=mask);
+    static_assert(static_cast<unsigned>(Phase::processorFailed)<=mask);
     static_assert(std::atomic<Id>::is_always_lock_free);
     static constexpr Id word(Id id,Phase p) noexcept {return (id<<shift)|static_cast<Id>(p);}
     static bool exact(const Choice& s,const Observation& o) noexcept {
@@ -202,9 +233,48 @@ private:
             if(gate_.compare_exchange_weak(before,word(id,fault),std::memory_order_acq_rel)) return;
         }
     }
+    struct PrintState {
+        explicit PrintState(PrintedVocalProcessor p) noexcept : processor(p) {}
+        const PrintedVocalProcessor processor;
+        std::array<float,StemTake::maxFrames> left{},right{};
+    };
+    [[nodiscard]] bool startConfigured(Id id,const std::filesystem::path& destination,
+                                      const Observation& fresh,std::shared_ptr<RawTakeSink> rawOnlySink,
+                                      std::optional<PrintedVocalProcessor> processor,
+                                      std::shared_ptr<PrintedTakeSink> printedSink) noexcept {
+        if(!id || id!=owner_ || phase(id)!=Phase::ready) return false;
+        if(!exact(selected_,fresh)) {
+            retire(id,fresh.existingSystemPermission?Phase::wrongInput:Phase::revoked);
+            return false;
+        }
+        if(processor && (rawOnlySink || !processor->process || processor->sampleRate!=selected_.rate ||
+                         processor->latencyFrames!=0u)) return false;
+        try {
+            namespace fs=std::filesystem;
+            if(!destination.is_absolute() || destination.filename().empty() ||
+               destination.filename()=="." || destination.filename()=="..") return false;
+            const auto root=destination.parent_path();
+            std::error_code error;
+            const auto resolved=fs::canonical(root,error);
+            if(error || resolved!=root || !fs::is_directory(resolved,error) || error) return false;
+            auto printed=processor?std::make_unique<PrintState>(*processor):nullptr;
+            writer_=std::make_unique<StemTake>(destination,
+                TakeConfig{selected_.rate,std::nullopt,{true,false,processor.has_value(),false},false},
+                std::move(rawOnlySink),std::move(printedSink));
+            printed_=std::move(printed);
+            auto before=word(id,Phase::ready);
+            if(writer_->status()==TakeStatus::capturing &&
+               gate_.compare_exchange_strong(before,word(id,Phase::capturing),std::memory_order_acq_rel)) return true;
+            writer_.reset(); // no callback can have acquired this rejected writer
+            printed_.reset();
+        } catch(...) {}
+        return false;
+    }
+
     Id serial_{},owner_{};
     Choice selected_{};
     std::unique_ptr<StemTake> writer_;
+    std::unique_ptr<PrintState> printed_;
     // Producer-owned from start until the owner has confirmed quiescence.
     bool haveFrames_{};
     std::uint64_t first_{},end_{};

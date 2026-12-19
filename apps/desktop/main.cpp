@@ -22,6 +22,11 @@
 #else
 #define VG_MAC_RACK_CAPTURE_APP 0
 #endif
+#if VG_MAC_RACK_CAPTURE_APP && defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+#define VG_MAC_PRINTED_VOCAL_APP 1
+#else
+#define VG_MAC_PRINTED_VOCAL_APP 0
+#endif
 #define VG_MAC_CAPTURE_WORKSPACE (VG_MAC_RAW_CAPTURE_APP || VG_MAC_RACK_CAPTURE_APP)
 #if VG_MAC_CAPTURE_WORKSPACE || VOXGLEAM_ENABLE_DIRECTION_DEVICE_PICKER || (defined(__APPLE__) && VOXGLEAM_ENABLE_MAC_DEVICE_WORKSPACE) || (defined(_WIN32) && VOXGLEAM_ENABLE_WINDOWS_DEVICE_WORKSPACE)
 #define VOXGLEAM_HAS_DEVICE_WORKSPACE 1
@@ -2631,6 +2636,8 @@ class MainWindow final : public DocumentWindow {
 public:
 #if defined(VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD) && VOXGLEAM_ENABLE_DESKTOP_STARTUP_GUARD
     MainWindow() : DocumentWindow(voxgleam::desktop::singleton::desktopTitle, bg, DocumentWindow::allButtons) {
+#elif VG_MAC_PRINTED_VOCAL_APP
+    MainWindow() : DocumentWindow("VoxGleam Vocal Pair Test", bg, DocumentWindow::allButtons) {
 #elif VG_MAC_RACK_CAPTURE_APP
     MainWindow() : DocumentWindow("VoxGleam Rack Capture Test", bg, DocumentWindow::allButtons) {
 #elif VG_MAC_RAW_CAPTURE_APP
@@ -2652,7 +2659,9 @@ public:
 class App final : public JUCEApplication {
 public:
     const String getApplicationName() override {
-#if VG_MAC_RACK_CAPTURE_APP
+#if VG_MAC_PRINTED_VOCAL_APP
+        return "VoxGleam Vocal Pair Test";
+#elif VG_MAC_RACK_CAPTURE_APP
         return "VoxGleam Rack Capture Test";
 #elif VG_MAC_RAW_CAPTURE_APP
         return "VoxGleam Capture Test";

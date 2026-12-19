@@ -27,7 +27,15 @@ ui::Access readAccess() noexcept {
 constinit std::atomic_bool asking{};
 class Native final : public Backend {
 public:
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+    explicit Native(ReviewedPrivateFolderProvider review,PrintedVocalProvider print)
+        :reviewPrivateFolder_(std::move(review)),printVocal_(std::move(print)) {}
+    [[nodiscard]] raw_input::RecordingKind recordingKind() const noexcept override {
+        return printVocal_?raw_input::RecordingKind::rawAndPrintedVocal:raw_input::RecordingKind::rawOnly;
+    }
+#else
     explicit Native(ReviewedPrivateFolderProvider review):reviewPrivateFolder_(std::move(review)) {}
+#endif
     ui::Access access() noexcept override { return readAccess(); }
     bool request(std::weak_ptr<Prompt> target) noexcept override {
         @autoreleasepool {
@@ -70,6 +78,10 @@ public:
         AudioStreamBasicDescription format{};
         if (!get(device,streams,stream) || !stream || !get(stream,property(kAudioStreamPropertyVirtualFormat),format))
             return InputStatus::unreadable;
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+        if (printVocal_ && !mac_printed_vocal::acceptablePeriod(c.rate,period))
+            return InputStatus::capturePeriod;
+#endif
         return assessStream({period,nominal,format.mSampleRate,format.mChannelsPerFrame,format.mFramesPerPacket,
                              format.mBytesPerFrame,format.mBitsPerChannel,format.mFormatID==kAudioFormatLinearPCM},
                             c.rate,c.channels);
@@ -84,9 +96,19 @@ public:
             reviewed=reviewPrivateFolder_(destination.parent_path());
             if(!reviewed || !reviewed->explicitlyChosen) return Open::notOpened;
         }
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+        std::optional<mac_printed_vocal::Settings> printed;
+        if (printVocal_) {
+            if (!reviewed || !(printed=printVocal_())) return Open::notOpened;
+        }
+#endif
         recorder_=std::make_unique<mac_raw::Recorder>();
         intent_=intent;
-        const auto started=recorder_->start(input,destination,true,true,reviewed);
+        const auto started=recorder_->start(input,destination,true,true,reviewed
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+                                            ,std::move(printed)
+#endif
+        );
         if (started==mac_raw::Recorder::Start::started) return Open::entered;
         return drained()?Open::notOpened:Open::mayOwn;
     } catch (...) { return drained()?Open::notOpened:Open::mayOwn; }
@@ -111,10 +133,19 @@ private:
     std::unique_ptr<mac_raw::Recorder> recorder_;
     Id intent_{};
     ReviewedPrivateFolderProvider reviewPrivateFolder_;
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+    PrintedVocalProvider printVocal_;
+#endif
 };
 }
+#if defined(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE) && VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE
+std::unique_ptr<Backend> makeNativeBackend(ReviewedPrivateFolderProvider review,PrintedVocalProvider print) {
+    return std::make_unique<Native>(std::move(review),std::move(print));
+}
+#else
 std::unique_ptr<Backend> makeNativeBackend(ReviewedPrivateFolderProvider review) {
     return std::make_unique<Native>(std::move(review));
 }
+#endif
 }
 #endif

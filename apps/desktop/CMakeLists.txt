@@ -1,6 +1,11 @@
 option(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP "Build the separate Apple Silicon raw-capture test app" OFF)
 option(VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP "Build the separate Apple Silicon classic-rack plus capture test app" OFF)
 option(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL "Enable transient snapshot diagnosis in the combined Mac trial only" OFF)
+option(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE "Build the separate macOS RAW + processed-vocal developer trial" OFF)
+if(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE AND
+   (NOT VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP OR VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL))
+  message(FATAL_ERROR "The paired vocal trial requires Mac Rack Capture Test with the raw-only snapshot panel OFF.")
+endif()
 if(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL AND NOT VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP)
   message(FATAL_ERROR "The snapshot panel requires the combined native Mac Rack Capture Test profile.")
 endif()
@@ -21,7 +26,12 @@ if(VOXGLEAM_BUILD_MAC_RAW_CAPTURE_APP OR VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP)
   if(NOT CMAKE_OBJCXX_COMPILER_LOADED)
     enable_language(OBJCXX)
   endif()
-  if(VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP)
+  if(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE)
+    set(_vg_rack_desktop_identity PRODUCT_NAME "VoxGleam Vocal Pair Test"
+      BUNDLE_ID "app.voxgleam.desktop.vocal-pair-test"
+      MICROPHONE_PERMISSION_ENABLED TRUE
+      MICROPHONE_PERMISSION_TEXT "Records paired raw and processed vocals after you select an input and press Record. No monitoring or streaming.")
+  elseif(VOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP)
     set(_vg_rack_desktop_identity PRODUCT_NAME "VoxGleam Rack Capture Test"
       BUNDLE_ID "app.voxgleam.desktop.rack-capture-test"
       MICROPHONE_PERMISSION_ENABLED TRUE
@@ -40,6 +50,17 @@ unset(_vg_rack_desktop_identity)
 target_sources(VoxGleamDesktop PRIVATE main.cpp)
 if(VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL)
   target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_ENABLE_MAC_CAPTURE_SNAPSHOT_PANEL=1)
+endif()
+if(VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE)
+  target_compile_definitions(VoxGleamDesktop PRIVATE VOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE=1)
+  if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+    add_executable(vg_mac_printed_vocal_fixture "${PROJECT_SOURCE_DIR}/tests/recording/mac_printed_vocal_fixture.cpp")
+    target_compile_features(vg_mac_printed_vocal_fixture PRIVATE cxx_std_20)
+    target_include_directories(vg_mac_printed_vocal_fixture PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/dsp/include")
+    target_link_libraries(vg_mac_printed_vocal_fixture PRIVATE Threads::Threads)
+    add_test(NAME vg_mac_printed_vocal_fixture COMMAND vg_mac_printed_vocal_fixture)
+  endif()
 endif()
 
 target_compile_features(VoxGleamDesktop PRIVATE cxx_std_20)
