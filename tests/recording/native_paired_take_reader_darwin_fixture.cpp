@@ -30,8 +30,20 @@ const auto project=n::detail::key(704,713),take=n::detail::key(1704,1713);
 constexpr int readFlags=O_RDONLY|O_NOFOLLOW|O_NOFOLLOW_ANY|O_CLOEXEC|O_NONBLOCK;
 fd::Fd privateDir(int at,const char* name) {
     fd::Fd d(::openat(at,name,readFlags|O_DIRECTORY));
+    const auto openError=errno;
     struct stat info{};
-    check(d && fd::privateDirectory(d.get(),info),"read private local writable APFS directory (0700, no external ACL)");
+    const bool eligible=d && fd::privateDirectory(d.get(),info);
+    if(!eligible) {
+        if(!d) std::cerr<<"private fixture "<<(at==AT_FDCWD?"root":"child")<<" open errno="<<openError<<'\n';
+        else {
+            const auto local=fd::local(d.get());
+            const auto acl=fd::noExternalAcl(d.get());
+            std::cerr<<"private fixture "<<(at==AT_FDCWD?"root":"child")<<" mode="<<std::oct<<(info.st_mode&07777)
+                <<std::dec<<" owner="<<(info.st_uid==::geteuid())<<" linked="<<(info.st_nlink>0)
+                <<" localAPFS="<<local<<" noExtendedACL="<<acl<<'\n';
+        }
+    }
+    check(eligible,"read private local writable APFS directory (0700, no external ACL)");
     return d;
 }
 fd::Fd leaf(int at,const char* name) {
