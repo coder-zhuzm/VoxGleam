@@ -91,6 +91,11 @@ public:
     virtual ~PrintedTakeSink()=default;
     virtual bool appendPackedPairTrack(bool wet,std::span<const char>) noexcept=0;
     virtual TakeStatus publishPair(std::uint64_t frames) noexcept=0;
+    // A linked writer may need the actual first accepted timestamp for its
+    // staged receipt. Existing pair sinks keep their exact original call.
+    virtual TakeStatus publishPairAt(std::uint64_t firstFrame,std::uint64_t frames) noexcept {
+        (void)firstFrame;return publishPair(frames);
+    }
     virtual void abandon() noexcept=0;
 };
 
@@ -321,7 +326,7 @@ private:
             return;
         }
         if(rawSink_ || printedSink_) {
-            const auto outcome=rawSink_?rawSink_->publishRaw(written_):printedSink_->publishPair(written_);
+            const auto outcome=rawSink_?rawSink_->publishRaw(written_):printedSink_->publishPairAt(*first_,written_);
             if(outcome==TakeStatus::published) state_.store(outcome,std::memory_order_release);
             else fail(outcome==TakeStatus::destinationExists || outcome==TakeStatus::writeFailed?
                       outcome:TakeStatus::publishFailed);
