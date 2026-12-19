@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Freeze exact source and verify controls default off
         shell: bash
@@ -26,9 +26,9 @@ jobs:
           test "$(uname -m)" = arm64
           case "$(xcrun --sdk macosx --show-sdk-version)" in 27|27.*) ;; *) exit 2;; esac
           [[ "$EXPECTED_SOURCE" =~ ^[0-9a-f]{40}$ && "$EXPECTED_TREE" =~ ^[0-9a-f]{40}$ ]]
-          test "$(git rev-parse HEAD^1)" = "$EXPECTED_SOURCE"
-          test "$(git rev-parse 'HEAD^1^{tree}')" = "$EXPECTED_TREE"
-          test "$(git diff --name-status HEAD^1 HEAD)" = "$(printf 'A\t%s' "$PROOF_FILE")"
+          test "$(git rev-parse HEAD~2)" = "$EXPECTED_SOURCE"
+          test "$(git rev-parse 'HEAD~2^{tree}')" = "$EXPECTED_TREE"
+          test "$(git diff --name-status HEAD~2 HEAD)" = "$(printf 'A\t%s' "$PROOF_FILE")"
           test -z "$(git status --porcelain --untracked-files=no)"
           printf 'source %s tree %s\n' "$EXPECTED_SOURCE" "$EXPECTED_TREE"
           probe="$(mktemp -d "$RUNNER_TEMP/vg-wet-default.XXXXXXXX")"
@@ -98,7 +98,7 @@ jobs:
           export VG_JUCE="$root/juce" VG_REPO="$GITHUB_WORKSPACE"
           cat > "$root/project/CMakeLists.txt" <<'CMAKE'
           cmake_minimum_required(VERSION 3.24)
-          project(VGIsolatedP1WetMount LANGUAGES C CXX OBJC OBJCXX)
+          project(VGIsolatedP1WetMount VERSION 0.1.0 LANGUAGES C CXX OBJC OBJCXX)
           if(NOT APPLE OR NOT CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
             message(FATAL_ERROR "Only native Apple Silicon is proof")
           endif()
