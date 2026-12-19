@@ -211,7 +211,8 @@ public:
     [[nodiscard]] bool drain(const Selected& exact,const Cookie& cookie) noexcept try {
         if(!active_)return true; // no unit or callback acquired
         auto& a=*active_;
-        if(a.exact!=exact || a.callback.route!=cookie)return false;
+        if(a.exact!=exact || !cookie || a.callback.route.get()!=cookie.get() ||
+           a.callback.route.owner_before(cookie) || cookie.owner_before(a.callback.route))return false;
         CallbackRegistry::revoke(a.callback.token);
         // Undo attempted phases in safe order, never advance past negative
         // acknowledgments. SDK teardown methods are exact and idempotent.
