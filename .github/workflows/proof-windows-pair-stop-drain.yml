@@ -1,0 +1,32 @@
+name: VoxGleam Windows paired stop and drain native proof
+on:
+  push:
+    branches: [verify/windows-pair-stop-drain-20261219]
+permissions: {}
+jobs:
+  account-private-pair:
+    runs-on: windows-2022
+    timeout-minutes: 9
+    steps:
+      - name: Pin exact public development source
+        shell: pwsh
+        run: |
+          $id = '9c1a63b6722fdb8ce58661b1a7a44f9b7e4269cb'
+          git init source
+          if ($LASTEXITCODE -ne 0) { throw 'init failed' }
+          git -C source fetch --depth=1 --no-tags https://github.com/coder-zhuzm/VoxGleam.git $id
+          if ($LASTEXITCODE -ne 0) { throw 'fetch failed' }
+          git -C source checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'checkout failed' }
+          $actual = git -C source rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $id) { throw 'wrong source' }
+          Write-Host "Exact development source: $actual"
+      - name: Run synthetic Stop and drain and disposable NTFS checks
+        shell: pwsh
+        run: |
+          cmake -S source/tests/windows_pair_session -B proof -G 'Visual Studio 17 2022' -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'configure failed' }
+          cmake --build proof --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'compile failed' }
+          ctest --test-dir proof -C Release -V --no-tests=error
+          if ($LASTEXITCODE -ne 0) { throw 'native fixture failed' }
