@@ -8,6 +8,9 @@
 #include "apps/desktop/win_mic_consent_check.hpp"
 #define VG_HAS_MIC_CONSENT_CHECK 1
 #endif
+#if defined(VOXGLEAM_WIN_DESTINATION_READ_REVIEW)
+#include "apps/desktop/win_destination_read_review.hpp"
+#endif
 #include <functional>
 #include <memory>
 #include <thread>
@@ -28,6 +31,9 @@ public:
         voxgleam::recording::windows_capture::RefreshPorts capturePreview{};
 #if defined(VG_HAS_MIC_CONSENT_CHECK)
         ConsentHostPorts consentCheck{};
+#endif
+#if defined(VOXGLEAM_WIN_DESTINATION_READ_REVIEW) && defined(VOXGLEAM_WIN_MIC_CONSENT_FIXTURE)
+        WinDestinationReadReview::Present fakeFolderChooser{};
 #endif
     };
 #if defined(_WIN32)
@@ -84,6 +90,23 @@ public:
                     const auto s=preview?preview->currentConsentRow():WinCaptureInterfacePreview::Selection{};
                     return WinMicConsentCheck::ViewRow{s.catalog,s.slot,s.visit};
                 };
+#if defined(VOXGLEAM_WIN_DESTINATION_READ_REVIEW)
+                WinDestinationReadReview::Present test;
+#if defined(VOXGLEAM_WIN_MIC_CONSENT_FIXTURE)
+                test=std::move(readers.fakeFolderChooser);
+                // The synthetic test target must never launch a real chooser.
+                if(!test) test=[](auto complete){complete({});};
+#endif
+                folderReview_=std::make_unique<WinDestinationReadReview>([preview] {
+                    const auto s=preview?preview->currentConsentRow():WinCaptureInterfacePreview::Selection{};
+                    return WinDestinationReadReview::Row{s.catalog,s.slot,s.visit};
+                },std::move(test));
+                addAndMakeVisible(*folderReview_);
+                const juce::Component::SafePointer<WinDestinationReadReview> pane(folderReview_.get());
+                capturePreview_->folderReviewScopeChanged=[pane](const auto& s) {
+                    if(pane) pane->follow({s.catalog,s.slot,s.visit});
+                };
+#endif
             }
 #endif
         }
@@ -128,6 +151,9 @@ public:
         if (privacy_) privacy_->setBounds(getLocalBounds().withTrimmedTop(68).removeFromTop(105));
         if (capturePreview_)
             capturePreview_->setBounds(getLocalBounds().withTrimmedTop(privacy_?181:68).removeFromTop(86));
+#if defined(VOXGLEAM_WIN_DESTINATION_READ_REVIEW)
+        if(folderReview_) folderReview_->setBounds(getLocalBounds().withTrimmedTop(230).removeFromTop(62));
+#endif
     }
 
 private:
@@ -245,6 +271,12 @@ private:
 #endif
         if (privacy_) privacy_->setVisible(active);
         if (capturePreview_) capturePreview_->ownerVisible(active);
+#if defined(VOXGLEAM_WIN_DESTINATION_READ_REVIEW)
+        if(folderReview_) {
+            folderReview_->setVisible(active);
+            if(!active) folderReview_->follow({});
+        }
+#endif
     }
 
     Reader reader_;
@@ -255,6 +287,9 @@ private:
     juce::Label note_;
     std::unique_ptr<WinMicPrivacyPanel> privacy_;
     std::unique_ptr<WinCaptureInterfacePreview> capturePreview_;
+#if defined(VOXGLEAM_WIN_DESTINATION_READ_REVIEW)
+    std::unique_ptr<WinDestinationReadReview> folderReview_;
+#endif
 #if defined(VG_HAS_MIC_CONSENT_CHECK)
     std::unique_ptr<WinMicConsentCheck> consentCheck_;
 #endif

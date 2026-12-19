@@ -4,6 +4,10 @@
 #include <chrono>
 #include <cstdio>
 #include <stdexcept>
+#if defined(VOXGLEAM_WIN_DESTINATION_READ_REVIEW)
+#include <filesystem>
+#include <random>
+#endif
 
 namespace wa=voxgleam::rack::wasapi;
 namespace c=voxgleam::recording::windows_mic_consent;
@@ -66,6 +70,27 @@ struct ExactFake final : cap::RefreshReader {
 void run() {
     auto counts=std::make_shared<Counts>();unsigned identityQueries{};
     std::atomic_uint reads{};
+#if defined(VOXGLEAM_WIN_DESTINATION_READ_REVIEW)
+    namespace fs=std::filesystem;
+    struct Temp {
+        fs::path root;
+        Temp() {
+            const auto where=fs::canonical(fs::temp_directory_path());
+            std::random_device random;
+            for(unsigned i=0;i<12;++i) {
+                auto p=where/("vg-win-destination-review-"+std::to_string(random()));
+                if(fs::create_directory(p)){root=std::move(p);return;}
+            }
+            throw std::runtime_error("could not acquire a distinct disposable directory");
+        }
+        ~Temp(){std::error_code ignored;fs::remove_all(root,ignored);}
+    } temp;
+    const auto folder=temp.root/"folder-A", moved=temp.root/"observed-move";
+    need(fs::create_directory(folder),"fixture folder");
+    const juce::File chosen(juce::String(folder.c_str()));
+    desktop::WinDestinationReadReview::Complete pendingFolder;
+    unsigned folderRequests{};
+#endif
 #ifdef VOXGLEAM_WIN_EXACT_CONSENT_ROW
     auto exact=std::make_shared<ExactFake>();
 #endif
@@ -86,15 +111,26 @@ void run() {
         {
           [&](void* h){++identityQueries;return desktop::ConsentIdentity{3,5,h?7u:0u};},
           [counts](void*) {++counts->made;return std::make_unique<Fake>(counts);}
-        }});
+        }
+#if defined(VOXGLEAM_WIN_DESTINATION_READ_REVIEW)
+        , [&](auto complete){++folderRequests;pendingFolder=std::move(complete);}
+#endif
+        });
     auto& page=*pageOwner;
-    page.setBounds(50,50,670,250);page.addToDesktop(juce::ComponentPeer::windowHasTitleBar);page.setVisible(true);
+    page.setBounds(50,50,670,310);page.addToDesktop(juce::ComponentPeer::windowHasTitleBar);page.setVisible(true);
     auto& ask=get<juce::Button>(page,"winConsent.request");
     auto& status=get<juce::Label>(page,"winConsent.result");
     auto& refresh=get<juce::Button>(page,"winDevice.refresh");
     auto& input=get<juce::ComboBox>(page,"winDevice.input");
     auto& output=get<juce::ComboBox>(page,"winDevice.output");
     need(!ask.isEnabled() && !reads && !identityQueries && !counts->made,"startup queried Windows");
+#if defined(VOXGLEAM_WIN_DESTINATION_READ_REVIEW)
+    auto& folderChoose=get<juce::Button>(page,"winFolderRead.choose");
+    auto& folderConfirm=get<juce::Button>(page,"winFolderRead.confirm");
+    auto& folderStatus=get<juce::Label>(page,"winFolderRead.status");
+    need(!folderChoose.isEnabled() && !folderConfirm.isEnabled() && !folderRequests,
+         "destination card chose or read without exact row and explicit action");
+#endif
     auto select=[&] {
         refresh.onClick();until([&]{return input.getNumItems()!=0;},"no synthetic catalog");
         input.setSelectedId(input.getItemId(0),juce::sendNotificationSync);
@@ -137,6 +173,42 @@ void run() {
     list.setSelectedId(list.getItemId(1),juce::sendNotificationSync);
     pointer(ask,false);
     need(!counts->made && !counts->started,"A-B-A exact-row change reused stale gesture");
+#endif
+#if defined(VOXGLEAM_WIN_DESTINATION_READ_REVIEW)
+    need(folderChoose.isEnabled() && !folderConfirm.isEnabled() && !folderRequests,
+         "exact row did not merely enable manual folder selection");
+    folderChoose.onClick();
+    need(folderRequests==1 && pendingFolder && !folderConfirm.isEnabled(),"folder path was defaulted");
+    auto old=std::exchange(pendingFolder,{});
+    list.setSelectedId(list.getItemId(0),juce::sendNotificationSync);
+    list.setSelectedId(list.getItemId(1),juce::sendNotificationSync);
+    old(chosen);
+    need(!folderConfirm.isEnabled(),"late folder reply reached A-B-A scope");
+    folderChoose.onClick();
+    need(pendingFolder && folderRequests==2,"fresh manual folder visit did not arrive");
+    std::exchange(pendingFolder,{})(juce::File{});
+    need(!folderConfirm.isEnabled(),"cancelled folder could be read");
+    folderChoose.onClick();
+    need(pendingFolder && folderRequests==3,"new folder visit");
+    std::exchange(pendingFolder,{})(chosen);
+    need(folderConfirm.isEnabled() &&
+         MoveFileExW(folder.c_str(),moved.c_str(),0) && MoveFileExW(moved.c_str(),folder.c_str(),0),
+         "folder was pinned before manual confirmation");
+    folderConfirm.onClick();
+    const auto blockedMove=MoveFileExW(folder.c_str(),moved.c_str(),0);
+    const auto moveStatus=GetLastError();
+    need(!blockedMove && (moveStatus==ERROR_ACCESS_DENIED || moveStatus==ERROR_SHARING_VIOLATION) &&
+         !folderConfirm.isEnabled() && folderStatus.getText().contains(juce::String::fromUTF8("已固定目录")) &&
+         !counts->made && !counts->started && fs::is_empty(folder),
+         "confirmed object not retained or folder action altered consent or disk");
+    clear.onClick();
+    need(!folderChoose.isEnabled() && !folderConfirm.isEnabled() &&
+         MoveFileExW(folder.c_str(),moved.c_str(),0) && MoveFileExW(moved.c_str(),folder.c_str(),0),
+         "clearing input did not retire its read-only pin");
+    list.setSelectedId(list.getItemId(1),juce::sendNotificationSync);
+    until([&]{return ask.isEnabled() && folderChoose.isEnabled();},"electing again did not reset scope");
+    std::puts("PASS real opt-in device page: manual fixed-folder read confirmation, stale A-B-A/cancel ignored, "
+              "no chmod/WAV/consent start, verified native pin released on clear");
 #endif
     ask.triggerClick();pump();
     need(!counts->made&&!counts->started,"programmatic click issued request");
