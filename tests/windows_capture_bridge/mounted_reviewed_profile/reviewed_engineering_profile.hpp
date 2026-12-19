@@ -60,13 +60,13 @@ class Profile final : public ju::Component, private ju::Timer {
 public:
     // The only possible choices are these already created disposable
     // fixture folders; there is no path textbox, Explorer, or user data.
-    Profile(w::fs::path approvedFixture,w::fs::path occupiedFixture)
+    Profile(w::fs::path approvedFixture,w::fs::path occupiedFixture,w::fs::path reparseFixture)
         : backend_(std::make_shared<ReviewOnly>()),permission_(std::make_shared<Grant>()),
           bridge_(std::make_shared<w::Bridge>(backend_,std::make_shared<Cookies>(),permission_,
                    true,w::Mode::retainedReviewCandidate,
                    w::RefreshPorts{std::make_shared<Reader>(backend_),std::make_shared<Executor>()})),
           host_(bridge_,{[this](auto complete){present(std::move(complete));},{}},true),
-          folders_{std::move(approvedFixture),std::move(occupiedFixture)} {
+          folders_{std::move(approvedFixture),std::move(occupiedFixture),std::move(reparseFixture)} {
         backend_->fake.guard=permission_;
         banner_.setText(txt("Windows 工程验证 · 合成设备和权限 · 不开启麦克风、不写 WAV"),ju::dontSendNotification);
         banner_.setColour(ju::Label::textColourId,ju::Colours::orange);
@@ -91,6 +91,7 @@ public:
         choices_.setTextWhenNothingSelected(txt("选择一个预置测试目录"));
         choices_.addItem(txt("空测试目录"),1);
         choices_.addItem(txt("非空测试目录"),2);
+        choices_.addItem(txt("重解析测试目录"),3);
         existing_.onClick=[this]{enter();};
         back_.onClick=[this]{leave();};
         confirm_.onClick=[this]{confirmFolder();};
@@ -108,9 +109,17 @@ public:
                backend_->fake.state.ports || backend_->fake.state.readmitted || backend_->fake.legacyTakes;
     }
     [[nodiscard]] const w::Bridge& bridge() const noexcept {return *bridge_;}
-    [[nodiscard]] bool hasReviewedFixtureFolder() const noexcept {
-        return reviewed_ && reviewed_->directory.sameReviewedSelection(reviewed_->receipt,reviewed_->epoch);
+    [[nodiscard]] std::optional<di::FileIdentity> pendingFixtureIdentity() const noexcept {
+        if(!pending_.queued || !pending_.directory || !pending_.identity ||
+           pending_.directory->current()!=pending_.identity) return {};
+        return pending_.identity;
     }
+    [[nodiscard]] std::optional<di::FileIdentity> reviewedFixtureIdentity() const noexcept {
+        if(!reviewed_ || reviewed_->directory.current()!=reviewed_->identity ||
+           !reviewed_->directory.sameReviewedSelection(reviewed_->receipt,reviewed_->epoch)) return {};
+        return reviewed_->identity;
+    }
+    [[nodiscard]] bool hasReviewedFixtureFolder() const noexcept {return reviewedFixtureIdentity().has_value();}
     void leave() noexcept {
         visible_=false;
         pending_={};
@@ -138,11 +147,14 @@ private:
         di::Directory directory;
         di::EmptyFolderReceipt receipt;
         Id epoch;
+        di::FileIdentity identity;
     };
     struct Pending {
         Id epoch{};
         pane::Host::Services::Complete complete;
         bool queued{};
+        std::optional<di::Directory> directory;
+        std::optional<di::FileIdentity> identity;
     };
     void visibilityChanged() override {updateControls();}
     void timerCallback() override {updateControls();}
@@ -169,7 +181,7 @@ private:
             return;
         }
         reviewed_.reset();
-        pending_={++folderEpoch_,std::move(complete),false};
+        pending_={++folderEpoch_,std::move(complete),false,{},{}};
         choices_.setSelectedId(0,ju::dontSendNotification);
         note_.setText(txt("明确选择并确认已有的测试目录。"),ju::dontSendNotification);
         updateControls();
@@ -178,6 +190,14 @@ private:
         const auto chosen=choices_.getSelectedId();
         if(!visible_ || !pending_.complete || pending_.queued || chosen<=0 ||
            static_cast<unsigned>(chosen)>folders_.size()) return;
+        // Bind the object on explicit confirmation, not on the deferred
+        // reply. The predeclared path is now only display data for the Host.
+        // Holding the read-only chain also lets Back release this exact pin.
+        auto byChoice=di::openExisting(folders_[static_cast<unsigned>(chosen-1)].native());
+        if(byChoice.status==di::Status::ready && byChoice.directory) {
+            pending_.identity=byChoice.directory->current();
+            if(pending_.identity) pending_.directory=std::move(byChoice.directory);
+        }
         pending_.queued=true;
         const auto visit=pending_.epoch;
         updateControls();
@@ -189,28 +209,27 @@ private:
     }
     void finishFolder(Id visit,unsigned index) {
         if(!visible_ || !isShowing() || !visit || visit!=pending_.epoch ||
-           !pending_.complete || index>=folders_.size()) return;
-        auto complete=std::move(pending_.complete);
-        pending_={};
+           !pending_.queued || !pending_.complete || index>=folders_.size()) return;
+        auto bound=std::exchange(pending_,Pending{});
         const auto& path=folders_[index];
-        auto opened=di::openExisting(path.native());
-        if(opened.status==di::Status::ready && opened.directory) {
-            auto result=opened.directory->reviewDedicatedFolder(di::DedicatedChoice::ownerConfirmed,visit);
+        if(bound.directory && bound.identity && bound.directory->current()==bound.identity) {
+            auto result=bound.directory->reviewDedicatedFolder(di::DedicatedChoice::ownerConfirmed,visit);
             if(result.status==di::DedicatedStatus::emptyNow && result.receipt &&
-               opened.directory->sameReviewedSelection(*result.receipt,visit))
-                reviewed_.emplace(Reviewed{std::move(*opened.directory),std::move(*result.receipt),visit});
+               bound.directory->current()==bound.identity &&
+               bound.directory->sameReviewedSelection(*result.receipt,visit))
+                reviewed_.emplace(Reviewed{std::move(*bound.directory),std::move(*result.receipt),visit,*bound.identity});
         }
         const auto verified=hasReviewedFixtureFolder();
         note_.setText(txt(verified?"已只读核对：测试专用目录在核对时为空；不会录音。":
                                      "目录未通过空目录核验。"),ju::dontSendNotification);
-        complete({verified?path:w::fs::path{},true,verified});
+        bound.complete({verified?path:w::fs::path{},true,verified});
         updateControls();
     }
     std::shared_ptr<ReviewOnly> backend_;
     std::shared_ptr<Grant> permission_;
     std::shared_ptr<w::Bridge> bridge_;
     pane::Host host_;
-    const std::array<w::fs::path,2> folders_;
+    const std::array<w::fs::path,3> folders_;
     ju::Label banner_,note_;
     ju::TextButton existing_,back_,confirm_;
     ju::ComboBox choices_;
