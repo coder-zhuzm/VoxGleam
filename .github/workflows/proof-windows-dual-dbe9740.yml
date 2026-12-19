@@ -1,0 +1,36 @@
+name: VoxGleam isolated Windows source packet proof dbe9740
+on:
+  push:
+    branches:
+      - verify/windows-dual-dbe9740-native-proof-20261219
+permissions: {}
+jobs:
+  msvc-source-packet:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - name: Fetch exact public source without credentials
+        shell: pwsh
+        run: |
+          $fixed = 'dbe974043d894490c3fb6b7e326f80e8cc547c1e'
+          git init source
+          if ($LASTEXITCODE -ne 0) { throw 'git init failed' }
+          git -C source fetch --no-tags --depth=1 https://github.com/coder-zhuzm/VoxGleam.git $fixed
+          if ($LASTEXITCODE -ne 0) { throw 'pinned source fetch failed' }
+          git -C source checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'pinned checkout failed' }
+          $actual = git -C source rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $fixed) { throw 'unexpected source SHA' }
+          Write-Host "Exact source: $actual"
+      - name: Exact packet and legacy RAW regressions
+        shell: pwsh
+        run: |
+          foreach ($fixture in @('windows_input_transport_msvc', 'windows_raw_input_msvc')) {
+            $out = "build-$fixture"
+            cmake -S "source/tests/recording/$fixture" -B $out -G 'Visual Studio 17 2022' -A x64
+            if ($LASTEXITCODE -ne 0) { throw "Configure failed: $fixture" }
+            cmake --build $out --config Release --parallel 2
+            if ($LASTEXITCODE -ne 0) { throw "Build failed: $fixture" }
+            ctest --test-dir $out -C Release -V --no-tests=error
+            if ($LASTEXITCODE -ne 0) { throw "Tests failed: $fixture" }
+          }
