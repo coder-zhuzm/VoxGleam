@@ -1,0 +1,45 @@
+name: Compile macOS paired vocal readback (no device access)
+on:
+  push:
+    branches: ['verify/mac-vocal-pair-read-evidence-20261219']
+permissions:
+  contents: read
+jobs:
+  native-proof:
+    runs-on: xcode-27
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Compile native trial and verify synthetic readback without microphone
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          case "$(xcrun --sdk macosx --show-sdk-version)" in 27|27.*) ;; *) exit 2;; esac
+          test "$(git rev-parse HEAD^1)" = f653c05015cd3c567d9804790df20c8336239672
+          test "$(git rev-parse 'HEAD^1^{tree}')" = ebae2ee136a1334d9080d96f790e981297279654
+          test "$(git diff --name-only HEAD^1 HEAD)" = '.github/workflows/mac-vocal-pair-readback-proof.yml'
+          cxx=(xcrun --sdk macosx clang++ -std=c++20 -O2 -arch arm64 -I. -Icore/dsp/include)
+          "${cxx[@]}" -DVOXGLEAM_BUILD_MAC_RAW_INPUT=1 -DVOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE=1 tests/recording/mac_vocal_pair_readback_fixture.cpp -o "$RUNNER_TEMP/pair-readback"
+          "$RUNNER_TEMP/pair-readback"
+          "${cxx[@]}" tests/desktop/completed_vocal_pair_fixture.cpp -o "$RUNNER_TEMP/pair-review"
+          "$RUNNER_TEMP/pair-review"
+          "${cxx[@]}" -DVOXGLEAM_BUILD_MAC_RAW_INPUT=1 tests/mac_capture_bridge/bridge.cpp -o "$RUNNER_TEMP/raw-identity"
+          "$RUNNER_TEMP/raw-identity"
+          git clone --depth 1 --branch 8.0.8 https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/juce-pinned"
+          test "$(git -C "$RUNNER_TEMP/juce-pinned" rev-parse HEAD)" = d6181bde38d858c283c3b7bf699ce6340c050b5d
+          build="$RUNNER_TEMP/voxgleam-vocal-pair-proof"
+          cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 \
+            -DBUILD_TESTING=ON -DVOXGLEAM_JUCE_SOURCE_DIR="$RUNNER_TEMP/juce-pinned" \
+            -DVOXGLEAM_BUILD_DESKTOP=ON -DVOXGLEAM_BUILD_MAC_RACK_CAPTURE_APP=ON \
+            -DVOXGLEAM_ENABLE_MAC_PRINTED_VOCAL_CAPTURE=ON
+          cmake --build "$build" --parallel 3 --target VoxGleamDesktop vg_mac_printed_vocal_fixture vg_raw_input_take vg_stem_take
+          ctest --test-dir "$build" --output-on-failure -R '^vg_(mac_printed_vocal_fixture|raw_input_take|stem_take)$'
+          app="$build/apps/desktop/VoxGleamDesktop_artefacts/Release/VoxGleam Vocal Pair Test.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")" = app.voxgleam.desktop.vocal-pair-test
+          test "$(/usr/bin/lipo -archs "$app/Contents/MacOS/VoxGleam Vocal Pair Test")" = arm64
+          printf '%s\n' 'Compiled readback trial; no app launch, devices, signing, packaging, secrets or artifact uploads.'
