@@ -27,7 +27,7 @@ void check(bool ok,const char* why) {
 constexpr unsigned rate=48000;
 constexpr auto frames=96'001u;
 const auto project=n::detail::key(704,713),take=n::detail::key(1704,1713);
-constexpr int readFlags=O_RDONLY|O_NOFOLLOW|O_NOFOLLOW_ANY|O_CLOEXEC|O_NONBLOCK;
+constexpr int readFlags=O_RDONLY|O_NOFOLLOW_ANY|O_CLOEXEC|O_NONBLOCK;
 fd::Fd privateDir(int at,const char* name) {
     fd::Fd d(::openat(at,name,readFlags|O_DIRECTORY));
     const auto openError=errno;
@@ -105,7 +105,7 @@ void noMaterializeRoundTrip() {
     check(::getiopolicy_np(policy,scope)==before,"restore caller thread materialization policy");
 }
 void create(int parent,const char* name,std::span<const std::uint8_t> bytes) {
-    fd::Fd out(::openat(parent,name,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_NOFOLLOW_ANY|O_CLOEXEC,0600));
+    fd::Fd out(::openat(parent,name,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW_ANY|O_CLOEXEC,0600));
     check(out && n::nc::detail::writeAll(out.get(),bytes) && n::nc::detail::sync(out.get()) && out.close(),
           "new bounded synthetic test file");
 }

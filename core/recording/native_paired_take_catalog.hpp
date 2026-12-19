@@ -70,9 +70,13 @@ using Name=std::array<char,70>; // 64 key chars, ".vgr" and NUL; no user path
     return k==0;
 }
 
-constexpr auto openFlags=O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK|O_NOCTTY
+// Darwin rejects combining O_NOFOLLOW with O_NOFOLLOW_ANY (EINVAL).
+// Keep the stricter all-components guard there, with no permissive fallback.
+constexpr auto openFlags=O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOCTTY
 #if defined(__APPLE__)
     |O_NOFOLLOW_ANY
+#else
+    |O_NOFOLLOW
 #endif
     ;
 class Pending final {
