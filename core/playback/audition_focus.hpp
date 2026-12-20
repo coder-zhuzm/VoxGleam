@@ -46,7 +46,7 @@ inline double fraction(Moment a) noexcept {
 
 // Work off the audio callback and away from interactive event processing.
 // Linear scan over at most 180 s of mono audio (the offline selection cap).
-// 50 ms blocks, starts every 250 ms; no copies or writes to audio. Requires
+// 50 ms blocks, starts every 250 ms plus the exact final legal start; no copies or writes to audio. Requires
 // both clips active on at least 80% of the candidate window. Block activity
 // is signal support, not voicing: each track needs adequate RMS and both
 // must exceed the absolute amplitude floor on at least 10% of its frames.
@@ -97,27 +97,51 @@ inline double fraction(Moment a) noexcept {
     }
     const auto global=focus_detail::fraction(full);
     if (global<=0) return {};
-    const auto fullBlocks=a.size()/step;
+    const std::size_t windowFrames=windowBlocks*step;
     double best=0.;
     std::size_t bestAt=0,bestActive=0;
-    for (std::size_t at=0;at+windowBlocks<=fullBlocks;at+=stepBlocks) {
-        if (stop.stop_requested()) return {};
+    const auto consider=[&](std::size_t at) {
         focus_detail::Moment local;
         std::size_t active=0;
-        for (std::size_t i=at;i<at+windowBlocks;++i) {
-            if (!blocks[i].active) continue;
-            ++active;
-            local+=blocks[i].moment;
+        const auto end=at+windowFrames;
+        for (auto pos=at;pos<end;) {
+            const auto index=pos/step, base=index*step;
+            const auto& block=blocks[index];
+            const auto limit=std::min(end,base+block.frames);
+            if (pos==base && limit==base+block.frames) {
+                if (block.active) { local+=block.moment; active+=block.frames; }
+            } else {
+                // Only the exact final start can split a cached block.
+                // Count actual contributing frames, never invent silent padding.
+                focus_detail::Moment part;
+                std::size_t support=0;
+                for (auto i=pos;i<limit;++i) {
+                    const double x=a[i], y=b[i], xx=x*x, yy=y*y;
+                    part.xx+=xx; part.xy+=x*y; part.yy+=yy;
+                    support+=(xx>=minPower && yy>=minPower);
+                }
+                const auto frames=limit-pos;
+                if (10*support>=frames && part.xx>=gateX*frames && part.yy>=gateY*frames) {
+                    local+=part; active+=frames;
+                }
+            }
+            pos=limit;
         }
-        if (5*active<4*windowBlocks) continue;
+        if (5*active<4*windowFrames) return;
         const auto value=focus_detail::fraction(local);
         // Keep earliest start if two candidate values differ only by rounding.
         if (value>=minResidual && value>=global*minConcentration && value>best+1.e-12) {
             best=value; bestAt=at; bestActive=active;
         }
+    };
+    const auto last=a.size()-windowFrames, stride=stepBlocks*step;
+    for (std::size_t at=0;at<=last;at+=stride) {
+        if (stop.stop_requested()) return {};
+        consider(at);
     }
+    if (last%stride && !stop.stop_requested()) consider(last);
     if (best==0 || stop.stop_requested()) return {};
-    return AuditionFocus{{bestAt*step,windowBlocks*step},10.*std::log10(best),10.*std::log10(global),
-                         static_cast<double>(bestActive)/static_cast<double>(windowBlocks)};
+    return AuditionFocus{{bestAt,windowFrames},10.*std::log10(best),10.*std::log10(global),
+                         static_cast<double>(bestActive)/static_cast<double>(windowFrames)};
 }
 } // namespace voxgleam::playback

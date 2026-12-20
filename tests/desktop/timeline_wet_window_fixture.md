@@ -4,7 +4,7 @@ The old take arrangement worker is deliberately single sealed Pair, with an
 extent that contains all its cuts. The project editor is now multi-take and can
 be reopened, so an explicit selection needs source-relative spans across
 different authenticated Wet leases. This worker bridge uses the existing
-Editor resolution rules, render limit, PCM24 mixer and exclusive WAV writer.
+Editor resolution rules and PCM24 mixer; audition and file export have separate size limits.
 
 - Input: a serialized active workspace/Editor instance, editor revision, media
   generation, explicit selection ID, and fresh exact Wet lease for each
@@ -17,11 +17,14 @@ Editor resolution rules, render limit, PCM24 mixer and exclusive WAV writer.
   recheck the preview authority before presenting an asynchronous result.
 - Semantics: preserve gaps as silence, clip contributions to the selected
   half-open timeline interval, keep native 44.1/48 kHz, no backing, no
-  resample, no current playhead/device changes; 180 seconds maximum per window.
-  Only the replacement-free existing writer touches the explicit output path.
-- This is not mounted in the app. native_paired_take_reader::Prepared still
-  returns independently verified metadata only; a separate native exact Wet
-  read capability plus Workbench UI/transport wiring is required for users.
+  resample, no current playhead/device changes; audition remains limited to 180 seconds. An explicit file save streams
+  the selected range in blocks of at most 8192 stereo frames up to the
+  standard RIFF size limit. A gap is silence, not a loop or a cut. No
+  full-song stereo or WAV allocation; the final destination is not replaced.
+  The owner must keep the explicitly reviewed local parent stable and serialize
+  the live chooser check and publication. This is not a hostile-filesystem
+  or power-loss guarantee.
+- The native leased Wet host exercises this exact save worker with authenticated source reads. The preview app does not yet expose a long-edit export chooser; this is not a new menu or an ordinary release.
 
 From repo root on a supported local filesystem:
 
@@ -30,4 +33,4 @@ From repo root on a supported local filesystem:
     d="$(mktemp -d /tmp/vg-wet-window.XXXXXX)"
     /tmp/vg-wet-window "$d"
 
-This creates only synthetic inputs and one verified new WAV in that directory.
+The fixture writes synthetic inputs and exercises one short WAV, a 180 s + 31 frame 48 kHz export (all PCM samples checked), and a simulated conflicting target. Allow about 120 MB free in temporary storage for staging and output. No audio device or source recordings needed.

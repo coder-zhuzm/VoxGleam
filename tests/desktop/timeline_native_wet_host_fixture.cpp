@@ -253,6 +253,29 @@ int main(int argc,char** argv) {
            bytes(b.path/"pair.receipt")==Bytes(b.receipt.begin(),b.receipt.end()) &&
            std::distance(fs::directory_iterator(root),fs::directory_iterator{})==4,
            "all original source bytes and pair receipts untouched, stage cleaned");
+    // Real registered leases in a long edited timeline: preview is still
+    // capped, but an explicit file export retains the distant end clip.
+    constexpr t::Frame last=48000ull*180+1;
+    const std::array farClips{t::Clip{1,stampA,{2,4},0},t::Clip{2,stampB,{5,7},last-2}};
+    auto farEditor=t::Editor::create(48000,farClips,stamps);
+    expect(bool(farEditor),"long native linked take edit");
+    const w::Window farWindow{{project,9,1,23},owner,1005,{0,last}};
+    h::Active farState{farWindow,&*farEditor,{leaseA,leaseB}};
+    const w::ExportChoice farChoice{farWindow,{14,12,root/"long-selection.wav",true}};
+    expect(h::preview(farWindow,[&]{return farState;}).status==w::Status::invalidExtent,
+           "long export does not expand preview cap");
+    const auto farResult=h::saveSelection({farChoice,true},[&]{return h::ExportActive{farChoice,farState};});
+    expect(farResult.result.status==w::io::SaveStatus::saved && fs::file_size(farChoice.destination.path)==44+last*6,
+           "two verified native sources, one long edit WAV");
+    {
+        std::ifstream in(farChoice.destination.path,std::ios::binary);
+        std::array<std::uint8_t,12> first{},end{};
+        in.seekg(44);in.read(reinterpret_cast<char*>(first.data()),12);
+        in.seekg(44+(last-2)*6);in.read(reinterpret_cast<char*>(end.data()),12);
+        expect(in && std::equal(first.begin(),first.end(),a.wet.begin()+44+2*6) &&
+               std::equal(end.begin(),end.end(),b.wet.begin()+44+5*6),
+               "first and last stereo samples match original registered Wet pair B beyond 180s");
+    }
 #ifdef VG_WRAP_PREAD
     watch=false;
 #endif
