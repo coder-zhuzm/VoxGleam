@@ -1,0 +1,32 @@
+name: Windows local paired review builder proof
+'on':
+  push:
+    branches: ['verify/windows-local-paired-build-20261220']
+permissions:
+  contents: read
+jobs:
+  win:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Execute Windows PowerShell 5.1 exact build-only script
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((git rev-parse 'HEAD^1') -cne 'd4a6ccb2797acfe1922c41f0b20b8a1cf993a472') { throw 'Wrong source' }
+          if ((git rev-parse 'HEAD^1^{tree}') -cne 'b6b2bc1cdb74f2c23cf46625a3603cc2253dbe77') { throw 'Wrong tree' }
+          $delta=@(git diff --name-only 'HEAD^1' HEAD)
+          if ($delta.Count -ne 1 -or $delta[0] -cne '.github/workflows/windows-local-paired-build-proof.yml') { throw 'Unexpected proof changes' }
+          Write-Host 'Source d4a6ccb2797acfe1922c41f0b20b8a1cf993a472 tree b6b2bc1cdb74f2c23cf46625a3603cc2253dbe77'
+          if ($PSVersionTable.PSVersion.Major -ne 5) { throw 'Not Windows PowerShell 5.x' }
+          & './ops-review/windows-consent-local-build/test-paired-review-profile.ps1'
+          & './ops-review/windows-consent-local-build/build-win-consent.ps1' -BuildOnly -PairedReview
+          $receipts = @(Get-ChildItem ([IO.Path]::GetTempPath()) -Filter 'vg-consent-*' -Directory | ForEach-Object { Join-Path $_.FullName 'build-receipt.json' } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+          if ($receipts.Count -ne 1) { throw 'Expected exactly one build receipt' }
+          $receipt = Get-Content -Raw -LiteralPath $receipts[0] | ConvertFrom-Json
+          if ($receipt.profile -cne 'windows-x64-local-paired-review-readonly' -or $receipt.source -cne '915000fb554275b1afeb6e9eb54b8e4fcf9d9a1c') { throw 'Wrong receipt' }
+          Write-Host 'PASS native Windows PowerShell paired preview build-only receipt'
