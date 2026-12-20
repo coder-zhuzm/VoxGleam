@@ -1,0 +1,26 @@
+name: Mac local timeline build entry point proof
+'on':
+  push:
+    branches: ['verify/mac-local-timeline-build-20261220']
+permissions:
+  contents: read
+jobs:
+  build-preview:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Run preflight and exact local build entry point
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = '194eb9bb6311a294a4140a96b56c41dc78bfa220'
+          test "$(git rev-parse 'HEAD^1^{tree}')" = 'df80ea04ea2c021451791d976177d9eaa7e100b0'
+          test "$(git diff --name-status HEAD^1 HEAD)" = "$(printf 'A\t%s' '.github/workflows/mac-local-timeline-build-proof.yml')"
+          printf 'Source %s tree %s\n' '194eb9bb6311a294a4140a96b56c41dc78bfa220' 'df80ea04ea2c021451791d976177d9eaa7e100b0'
+          /bin/bash ops-review/mac-timeline-audition-local-build/build.sh --check
+          /bin/bash ops-review/mac-timeline-audition-local-build/build.sh --build-only "$RUNNER_TEMP" | tee "$RUNNER_TEMP/vg-preview.log"
+          grep -E '^构建并核对成功（未启动）：.+\.app$' "$RUNNER_TEMP/vg-preview.log"
