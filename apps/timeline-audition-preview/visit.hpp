@@ -3,6 +3,7 @@
 #pragma once
 #include "apps/desktop/timeline_mac_output_graph.hpp"
 #include "apps/desktop/timeline_workbench_audition_session.hpp"
+#include "apps/timeline-audition-preview/pinned_wet_destination.hpp"
 
 namespace voxgleam::desktop::timeline_audition_preview {
 namespace graph=timeline_mac_output_graph;
@@ -25,6 +26,14 @@ class Visit final : public std::enable_shared_from_this<Visit<Output>> {
 public:
     using BuildOutput=std::function<std::shared_ptr<Output>(mac::Acquire)>;
     using Projection=std::function<audition::Project()>;
+    struct ExportTicket {
+        audition::Project project;
+        audition::w::Window window;
+        std::stop_token stop;
+        friend bool operator==(const ExportTicket&,const ExportTicket&)=default;
+    };
+    using ExportWorker=std::function<audition::w::Saved(const audition::w::Window&,const wet_export::Picked&,
+        const std::function<bool()>&,wet_export::Gate,std::stop_token)>;
 
     // The app supplies a non-reused visit number and holds exactly ONE Visit
     // through positive drain. No second active profile or implicit route.
@@ -62,6 +71,11 @@ public:
     // Approves nothing: immutable, cheap cross-thread prevention of further
     // admission. Final native close is performed only by serialized service.
     void retire() noexcept {
+        {
+            std::scoped_lock lock(mutation_);
+            ended_=true;
+            exportStop_.request_stop();
+        }
         life_.request_stop(); // propagates to exact current callback/slot
         slot_.retire();
         if(session_)session_->retireNow();
@@ -71,13 +85,37 @@ public:
     [[nodiscard]] std::shared_ptr<void> beginMutation() noexcept try {
         auto guard=std::make_shared<Mutation>(this->shared_from_this());
         std::scoped_lock lock(mutation_);
-        if(retired() || mutationSerial_==std::numeric_limits<Id>::max())return {};
+        if(ended_ || retired() || mutationSerial_==std::numeric_limits<Id>::max())return {};
         if(writers_==std::numeric_limits<unsigned>::max())return {};
+        exportStop_.request_stop(); // exact outstanding export only
         graphDirty_=true;
         ++mutationSerial_;++writers_;guard->marked=true;
         coordinator_->sealForEdit();
         return guard;
     } catch(...) {return {};}
+
+    // Use the editable frame fields as a fresh export gesture, independently
+    // of the audition selection, output grant or staged preview.
+    [[nodiscard]] std::optional<ExportTicket> beginExport(const audition::Project& displayed,
+                                                         audition::w::Range range) noexcept try {
+        const std::scoped_lock lock(mutation_);
+        constexpr auto maxRiffFrames=(std::numeric_limits<std::uint32_t>::max()-36u)/6u;
+        if(ended_ || graphDirty_ || writers_ || exportBusy_ || displayed!=project() ||
+           !displayed.owner || !displayed.view.instance || !displayed.view.revision || !displayed.view.media ||
+           (displayed.rate!=44100 && displayed.rate!=48000) || !range.valid() ||
+           !displayed.extent.valid() || range.begin<displayed.extent.begin || range.end>displayed.extent.end ||
+           range.end-range.begin>maxRiffFrames || exportThrough_==std::numeric_limits<Id>::max())return {};
+        exportStop_.request_stop();
+        exportStop_=std::stop_source{};
+        exactExport_=ExportTicket{displayed,{displayed.view,displayed.owner,++exportThrough_,range},
+                                  exportStop_.get_token()};
+        exportUsed_=false;
+        return exactExport_;
+    } catch(...) {return {};}
+    void cancelExport(const ExportTicket& t) noexcept {
+        const std::scoped_lock lock(mutation_);
+        if(exactExport_==t)exportStop_.request_stop();
+    }
 
     // Remaining methods use the single project serial executor.
     [[nodiscard]] bool enter() noexcept {
@@ -131,6 +169,37 @@ public:
         session_->service();
         return true;
     }
+    [[nodiscard]] audition::w::Saved saveWet(const ExportTicket& ticket,const ExportWorker& worker,
+                                             const std::shared_ptr<const wet_export::Picked>& picked) noexcept try {
+        using namespace wet_export;
+        // A long worker must not block Pause/Stop on the same executor.
+        const bool occupied=route_->occupied();
+        {
+            const std::scoped_lock lock(mutation_);
+            if(!exportCurrent(ticket) || exportUsed_)return rejected(S::stale);
+            exportUsed_=true; // a refusal, wrong chooser or collision also consumes the grant
+            if(occupied || !worker)return rejected(S::failed);
+            if(!picked || !picked->forTicket(ticket.stop) || picked->metadata().chooserRevision!=ticket.window.selection)
+                return rejected(S::invalidDestination);
+            exportBusy_=true;
+        }
+        struct Finish {
+            Visit& visit;
+            ~Finish() {const std::scoped_lock lock(visit.mutation_);visit.exportBusy_=false;}
+        } finish{*this};
+        return worker(ticket.window,*picked,[&] {
+            const std::scoped_lock lock(mutation_);
+            return exportCurrent(ticket);
+        },[&](const Commit& commit) {
+            // Only final folder/stage rechecks and descriptor-relative
+            // publish here; no source scan, copying or wait on a worker.
+            // Order the atomic rename against a newer
+            // choice, edit, Back/hide/quit and explicit cancel.
+            const std::scoped_lock lock(mutation_);
+            return exportCurrent(ticket)?commit():S::stale;
+        },ticket.stop);
+    } catch(...) {return wet_export::rejected(wet_export::S::failed);}
+
     [[nodiscard]] graph::Menu review(graph::Review request,std::stop_token stop={}) noexcept {
         service();
         return retired()?graph::Menu{}:coordinator_->review(request,true,stop);
@@ -141,6 +210,10 @@ public:
     }
     void dismissOutput() noexcept {coordinator_->dismiss();}
 private:
+    [[nodiscard]] bool exportCurrent(const ExportTicket& t) const noexcept {
+        return !ended_ && !writers_ && !graphDirty_ && exactExport_==t &&
+               !t.stop.stop_requested() && project()==t.project;
+    }
     Visit(Id appVisit,Projection project,const audition::Project& p,graph::Inventory inventory)
         :project_(std::move(project)),
          coordinator_(std::make_shared<graph::Coordinator>(
@@ -154,6 +227,10 @@ private:
     std::shared_ptr<audition::Session> session_;
     std::atomic_bool settled_{};
     std::mutex mutation_;
+    std::stop_source exportStop_;
+    std::optional<ExportTicket> exactExport_;
+    Id exportThrough_{};
+    bool exportUsed_{},exportBusy_{},ended_{};
     Id mutationSerial_{};
     unsigned writers_{};
     bool graphDirty_{};

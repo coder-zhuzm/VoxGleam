@@ -357,11 +357,106 @@ int main(int argc,char** argv) {
         ++scans;return v::graph::ep::Snapshot{true,{speaker}};
     },[&](auto permit){backend->acquire=std::move(permit);return backend;});
     expect(visit && visit->enter() && !scans && !backend->started,"actual mounted visit remains silent at launch and entry");
+    namespace exports=v::wet_export;
+    const auto writer=Host::wetExport(host);
+    const auto pickExport=[&](const auto& ticket,const fs::path& path) {
+        return exports::Picked::pin(ticket.window.selection,path,true,ticket.stop);
+    };
+    const auto shortProject=visit->project();
+    expect(!visit->beginExport(shortProject,{99,113}),"can't export outside the actual editor");
+    const auto press=visit->beginExport(shortProject,{102,113});
+    expect(press.has_value(),"visible editor permits actual separate Save Wet action");
+    std::stop_source withdrawn;
+    const auto withdrawnChoice=exports::Picked::pin(99,root/"withdrawn.wav",true,withdrawn.get_token());
+    expect(bool(withdrawnChoice),"one local chooser lease before cancellation");
+    withdrawn.request_stop();
+    exports::Transaction withdrawnTransaction(*withdrawnChoice,[](const exports::Commit& commit){return commit();});
+    expect(withdrawnTransaction.begin()==exports::S::cancelled &&
+           withdrawnTransaction.publish(withdrawn.get_token())==exports::S::cancelled &&
+           !fs::exists(root/"withdrawn.wav"),"revoked exact chooser is cancellation, not invalid folder");
+    const auto target=pickExport(*press,root/"edited wet.wav");
+    expect(target && !exports::Picked::pin(press->window.selection,root/"missing-leaf.wav",false,press->stop),
+           "pin only an explicitly completed new exact chooser");
+    const auto exported=visit->saveWet(*press,writer,target);
+    const auto exportBytes=bytes(root/"edited wet.wav");
+    expect(exported.result.status==exports::S::saved && exported.result.file &&
+           exported.result.file->startFrame==102 && exported.result.file->frames==11 &&
+           equal(exportBytes,rendered.rendered.wav) && !scans && !backend->started &&
+           !visit->owner()->projection().window.selection,
+           "no preview selection or audio device needed: real Visit exports exact edited Wet bytes and gap");
+    expect(visit->saveWet(*press,writer,target).result.status==exports::S::stale &&
+           bytes(root/"edited wet.wav")==exportBytes,"one chooser gesture is one-use");
+    const auto collision=visit->beginExport(shortProject,{102,113});
+    expect(collision && visit->saveWet(*collision,writer,target).result.status==exports::S::invalidDestination &&
+           bytes(root/"edited wet.wav")==exportBytes,"a pinned folder from another exact gesture can't be repurposed");
+    const auto noOverwrite=visit->beginExport(shortProject,{102,113});
+    expect(noOverwrite && visit->saveWet(*noOverwrite,writer,pickExport(*noOverwrite,root/"edited wet.wav")).result.status
+               ==exports::S::alreadyExists && bytes(root/"edited wet.wav")==exportBytes,"different gesture still never overwrites");
+    const auto cancel=visit->beginExport(shortProject,{102,113});
+    bool atCommit=false;
+    const auto stopBeforePublish=[&](auto window,const auto& picked,const auto& live,auto gate,auto stop) {
+        return writer(window,picked,live,[&](const exports::Commit& commit) {
+            atCommit=true;visit->cancelExport(*cancel);
+            return gate(commit);
+        },stop);
+    };
+    expect(cancel && visit->saveWet(*cancel,stopBeforePublish,pickExport(*cancel,root/"cancel.wav")).result.status==
+           exports::S::stale && atCommit && !fs::exists(root/"cancel.wav"),"exact cancel after completed staging prevents publication");
+    expect(std::ranges::none_of(fs::directory_iterator(root),[](const auto& entry){
+        return entry.path().filename().native().starts_with(".voxgleam-native-pending-");
+    }),"cancel removes only its private staging directory");
+    expect(::mkdirat(parent.get(),"save-directory",0700)==0,"fresh chosen save folder");
+    const auto displaced=visit->beginExport(shortProject,{102,113});
+    const auto staleFolder=[&](auto window,const auto& picked,const auto& live,auto gate,auto stop) {
+        return writer(window,picked,live,[&](const exports::Commit& commit) {
+            expect(::renameat(parent.get(),"save-directory",parent.get(),"moved-save-directory")==0 &&
+                   ::mkdirat(parent.get(),"save-directory",0700)==0,"fixture swaps exact approved destination");
+            return gate(commit);
+        },stop);
+    };
+    expect(displaced && visit->saveWet(*displaced,staleFolder,pickExport(*displaced,root/"save-directory/test.wav"))
+          .result.status==exports::S::invalidDestination && fs::is_empty(root/"save-directory") &&
+          fs::is_empty(root/"moved-save-directory"),"late replacement cannot receive output or leave abandoned staging");
+    const auto exportEdit=visit->beginExport(shortProject,{102,113});
+    auto fenceExport=visit->beginMutation();
+    expect(exportEdit && fenceExport && exportEdit->stop.stop_requested() &&
+           !visit->beginExport(shortProject,{102,113}),"project mutation revokes exactly the outstanding export");
+    expect(visit->saveWet(*exportEdit,writer,{}).result.status==exports::S::stale,"old job cannot use mutated scope");
+    // Let the short visit's graph fence settle without touching devices.
+    fenceExport.reset();
+    visit->service();
+    constexpr w::Frame longEnd=180ULL*48000+119;
+    const std::array longClips{t::Clip{1,sa,{4,9},100},t::Clip{2,sb,{5,10},longEnd}};
+    auto longEditor=t::Editor::create(48000,longClips,nativeStamps);
+    {
+        const auto editing=visit->beginMutation();
+        expect(editing && longEditor && host->adopt(shortProject.view,std::move(*longEditor)),"mount long exact editor");
+    }
+    visit->service();
+    const auto longProject=visit->project();
+    const auto longPress=visit->beginExport(longProject,{102,longEnd+3});
+    expect(longPress && !visit->chooseRange({longProject,{102,longEnd+3},1}) &&
+           visit->saveWet(*longPress,writer,pickExport(*longPress,root/"long-edited.wav")).result.status==exports::S::saved,
+           "same real entry keeps long export separate from bounded audition");
+    const auto longIdx=longEnd-102;
+    std::ifstream longFile(root/"long-edited.wav",std::ios::binary);
+    std::array<char,18> lastWet{};
+    longFile.seekg(static_cast<std::streamoff>(44+6*longIdx));
+    longFile.read(lastWet.data(),lastWet.size());
+    expect(longFile && equal(lastWet,std::span(b.wet).subspan(44+5*6,3*6)) &&
+           fs::file_size(root/"long-edited.wav")==44+6*(longEnd+3-102) && !scans && !backend->started,
+           "output contains actual second stereo Wet beyond 180s, no output called");
+    auto shortAgain=t::Editor::create(48000,nativeClips,nativeStamps);
+    {
+        const auto restoring=visit->beginMutation();
+        expect(restoring && shortAgain && host->adopt(longProject.view,std::move(*shortAgain)),"restore short fixture project");
+    }
+    visit->service();
     const auto available=visit->review(v::graph::Review::open);
     expect(available.choices.size()==1 && scans==1 && !backend->started,"explicit output chooser lists only");
     expect(visit->chooseOutput(available.choices[0].key) && !backend->started,"commit exact speaker remains silent");
     const auto active=visit->project();
-    expect(visit->chooseRange({active,{102,113},1}) && !backend->started,"actual selected interval remains silent");
+    expect(visit->chooseRange({active,{102,113},2}) && !backend->started,"actual selected interval remains silent");
     const auto auditionOwner=visit->owner();
     v::audition::a::State ui;
     auto refresh=[&] {
@@ -393,7 +488,7 @@ int main(int argc,char** argv) {
     auto fence=visit->beginMutation();
     expect(fence && !old->maySubmit(),"Workspace mutation synchronously seals packet before editor touch");
     visit->service();
-    expect(!backend->occupied() && !visit->chooseRange({active,{102,113},2}),
+    expect(!backend->occupied() && !visit->chooseRange({active,{102,113},3}),
            "pending actual Owner mutation cannot resume previous preview");
     const auto pressWhileMutating=ui.issue(v::audition::a::Operation::play);
     expect(!pressWhileMutating || !auditionOwner->command(*pressWhileMutating),"queued old Play cannot enter native under mutation");
@@ -402,11 +497,18 @@ int main(int argc,char** argv) {
            visit->project().view.revision==active.view.revision+1,
            "actual Owner publishes new Editor revision only while exact mutation guard is held");
     fence.reset();refresh();
-    expect(!visit->chooseRange({active,{103,110},3}),"old displayed revision cannot reacquire the route");
-    expect(visit->chooseRange({visit->project(),{103,110},4}),"fresh explicit range after actual edit");
+    expect(!visit->chooseRange({active,{103,110},4}),"old displayed revision cannot reacquire the route");
+    expect(visit->chooseRange({visit->project(),{103,110},5}),"fresh explicit range after actual edit");
     prepare();
     expect(command(v::audition::a::Operation::play) && backend->started==3,"fresh exact Play after edit fencing clears");
     auto activeCallback=backend->exact;
+    const auto whilePlaying=visit->beginExport(visit->project(),{103,110});
+    expect(whilePlaying && visit->saveWet(*whilePlaying,writer,pickExport(*whilePlaying,root/"busy.wav"))
+            .result.status==exports::S::failed && !fs::exists(root/"busy.wav") && activeCallback->maySubmit(),
+            "a queued export cannot start or delay Pause while exact output is playing");
+    const auto beforeHide=visit->beginExport(visit->project(),{103,110});
+    expect(beforeHide.has_value(),"new exact export chooser gesture before hide");
+    const auto afterHide=pickExport(*beforeHide,root/"hidden.wav");
     backend->allowClose=false;
     // Same exact preview-parent signal as both the real AppKit observer
     // and the JUCE ancestor watcher. No OS UI, audio or device is touched.
@@ -423,6 +525,8 @@ int main(int argc,char** argv) {
            "actual preview-parent hide immediately denies packets before native close on worker");
     projectWindow.shown=true;
     expect(!activeCallback->maySubmit() && !visit->enter(),"show cannot revive the retired visit");
+    expect(beforeHide->stop.stop_requested() && visit->saveWet(*beforeHide,writer,afterHide)
+           .result.status==exports::S::stale && !fs::exists(root/"hidden.wav"),"same hide revokes queued Save Wet gesture");
     visit->service();
     expect(!visit->settled() && backend->closed==3 && backend->occupied(),"negative native close retains exact endpoint and slot");
     visit->service();

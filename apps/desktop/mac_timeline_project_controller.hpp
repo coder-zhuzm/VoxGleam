@@ -70,9 +70,11 @@ public:
     struct AuditionMedia {
         std::function<ses::audition::Project()> project;
         ses::audition::MediaPorts worker;
+        ses::Owner::WriteWet exportWet;
     };
     [[nodiscard]] AuditionMedia audition() const {
-        return {[owner=owner_]{return owner->auditionProject();},ses::Owner::auditionMedia(owner_)};
+        return {[owner=owner_]{return owner->auditionProject();},ses::Owner::auditionMedia(owner_),
+                ses::Owner::wetExport(owner_)};
     }
 #endif
     // Workbench calls before Back/Close/project replacement. Embed a new

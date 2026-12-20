@@ -24,7 +24,7 @@ Editor resolution rules and PCM24 mixer; audition and file export have separate 
   The owner must keep the explicitly reviewed local parent stable and serialize
   the live chooser check and publication. This is not a hostile-filesystem
   or power-loss guarantee.
-- The native leased Wet host exercises this exact save worker with authenticated source reads. The preview app does not yet expose a long-edit export chooser; this is not a new menu or an ordinary release.
+- The native leased Wet host exercises this exact save worker with authenticated source reads. The separate opt-in audition preview supplies a pinned native destination transaction for the same bounded renderer; this is not an ordinary release.
 
 From repo root on a supported local filesystem:
 

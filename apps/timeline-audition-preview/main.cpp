@@ -2,129 +2,18 @@
 // This translation unit belongs only to the separate output-only application.
 #include "apps/desktop/mac_timeline_project_bootstrap.hpp"
 #include "apps/desktop/timeline_project_entry_dialog.hpp"
-#include "apps/desktop/timeline_workbench_audition_ports.hpp"
 #include "apps/desktop/timeline_mac_output_inventory.hpp"
-#include "apps/desktop/timeline_mac_output_chooser.hpp"
-#include "apps/timeline-audition-preview/visit.hpp"
+#include "apps/timeline-audition-preview/workbench.hpp"
 #include "apps/timeline-audition-preview/mac_visibility.hpp"
 
 namespace voxgleam::desktop::timeline_audition_preview {
 namespace boot=mac_timeline_project_bootstrap;
 namespace entry=timeline_project_entry;
-namespace controls=timeline_workbench_audition;
 using Workspace=boot::product::Workspace;
 using ExactVisit=Visit<mac::CoreAudioOutput>;
 using Queue=boot::Worker::Queue;
-static juce::String tr(const char* s){return juce::String::fromUTF8(s);}
 
-[[nodiscard]] static std::optional<audition::Frame> frame(const juce::String& field) {
-    return timeline_clip_edit::frame(field.toStdString());
-}
-
-class Workbench final : public juce::Component {
-public:
-    Workbench(std::unique_ptr<Workspace> editor,std::shared_ptr<ExactVisit> visit,Queue queue)
-        :editor_(std::move(editor)),visit_(std::move(visit)),queue_(std::move(queue)),
-         audition_(controls::controls(visit_->owner(),queue_,[safe=SafePointer<Workbench>(this)] {
-             if(safe)safe->refresh();
-         })),
-         output_(graph::OutputChooser::Host{
-             [visit=visit_,queue=queue_](graph::Review event,std::stop_token stop,graph::OutputChooser::Reviewed done) {
-                 return queue([visit,event,stop,done=std::move(done)] {
-                     if(!stop.stop_requested() && done)done(visit->review(event,stop));
-                 });
-             },
-             [visit=visit_,queue=queue_](graph::RowKey key,std::stop_token stop,graph::OutputChooser::Chosen done) {
-                 return queue([visit,key,stop,done=std::move(done)] {
-                     if(!stop.stop_requested() && done)done(visit->chooseOutput(key));
-                 });
-             },
-             [visit=visit_,queue=queue_]{(void)queue([visit]{visit->dismissOutput();});}
-         }) {
-        startTitle_.setText(tr("起始帧（含）"),juce::dontSendNotification);
-        endTitle_.setText(tr("结束帧（不含）"),juce::dontSendNotification);
-        first_.setComponentID("timeline.preview.absolute-start");last_.setComponentID("timeline.preview.absolute-end");
-        first_.setInputRestrictions(20,"0123456789");last_.setInputRestrictions(20,"0123456789");
-        choose_.setButtonText(tr("选定试听区间"));choose_.setComponentID("timeline.preview.choose");
-        choose_.onClick=[this]{changeRange();};
-        addAndMakeVisible(*editor_);addAndMakeVisible(audition_);addAndMakeVisible(output_);
-        for(auto* component:std::initializer_list<juce::Component*>{
-            &startTitle_,&endTitle_,&first_,&last_,&choose_,&status_})addAndMakeVisible(*component);
-        refresh();
-    }
-    ~Workbench() override {retire();}
-    void retire() noexcept {
-        if(closed_)return;
-        closed_=true;
-        visit_->retire();
-        audition_.retire();
-        output_.retire();
-        editor_->retire();
-    }
-    void visibilityChanged() override {
-        if(!isShowing() && hasShown_)retire();
-        else if(isShowing())hasShown_=true;
-    }
-    void resized() override {
-        auto area=getLocalBounds().reduced(6);
-        audition_.setBounds(area.removeFromBottom(controls::a::Controls::preferredHeight));
-        auto row=area.removeFromBottom(58).reduced(5,2);
-        auto labels=row.removeFromTop(20);
-        startTitle_.setBounds(labels.removeFromLeft(160));
-        endTitle_.setBounds(labels.removeFromLeft(160));
-        first_.setBounds(row.removeFromLeft(160).reduced(3,0));
-        last_.setBounds(row.removeFromLeft(160).reduced(3,0));
-        choose_.setBounds(row.removeFromLeft(132).reduced(3,0));
-        status_.setBounds(row);
-        output_.setBounds(area.removeFromBottom(graph::OutputChooser::preferredHeight));
-        editor_->setBounds(area);
-    }
-    void refresh() {
-        if(closed_)return;
-        const auto shown=visit_->project();
-        if(shown!=displayed_) {
-            displayed_=shown;
-            first_.setText(shown.extent.valid()?number(shown.extent.begin):juce::String{},false);
-            const auto stop=shown.extent.valid()&&shown.rate?
-                shown.extent.begin+std::min<audition::Frame>(shown.extent.end-shown.extent.begin,30u*shown.rate):0;
-            last_.setText(shown.extent.valid()?number(stop):juce::String{},false);
-            say(shown.extent.valid()?"选择帧区间，准备后再播放。":"请先打开或新建有片段的剪辑工程。");
-        }
-        choose_.setEnabled(!queued_ && isShowing() && shown.extent.valid() &&
-                           (shown.rate==44100 || shown.rate==48000));
-        audition_.refresh();
-    }
-private:
-    static juce::String number(audition::Frame f){return juce::String(static_cast<juce::uint64>(f));}
-    void say(const char* s){status_.setText(tr(s),juce::dontSendNotification);}
-    void changeRange() {
-        if(closed_ || !isShowing() || queued_ || serial_==std::numeric_limits<Id>::max())return;
-        const auto begin=frame(first_.getText()),stop=frame(last_.getText());
-        if(!begin || !stop || *begin>=*stop){say("输入有效的起止帧。");return;}
-        const audition::Choose exact{displayed_,{*begin,*stop},++serial_};
-        queued_=true;
-        if(!queue_([safe=SafePointer<Workbench>(this),visit=visit_,exact] {
-            const auto chosen=visit->chooseRange(exact);
-            juce::MessageManager::callAsync([safe,chosen] {
-                if(!safe || safe->closed_)return;
-                safe->queued_=false;safe->refresh();
-                safe->say(chosen?"已选定区间。":"工程已变或选区无效，未使用该区间。");
-            });
-        })) {queued_=false;say("剪辑工作器暂不可用。");}
-        refresh();
-    }
-    std::unique_ptr<Workspace> editor_;
-    std::shared_ptr<ExactVisit> visit_;
-    Queue queue_;
-    controls::a::Controls audition_;
-    graph::OutputChooser output_;
-    juce::Label startTitle_,endTitle_,status_;
-    juce::TextEditor first_,last_;
-    juce::TextButton choose_;
-    audition::Project displayed_{};
-    Id serial_{};
-    bool queued_{},hasShown_{},closed_{};
-};
+using MountedWorkbench=Workbench<Workspace,ExactVisit>;
 
 class Launcher final : public juce::Component,private juce::Timer {
 public:
@@ -171,7 +60,7 @@ private:
                 }
             },juce::Colour(0xff22252a));
             const auto exact=SafePointer<entry::Window>(dialog_.get());
-            dialog_->setResizeLimits(750,540,1500,1000);
+            dialog_->setResizeLimits(750,572,1500,1000);
             dialog_->centreAroundComponent(this,1010,690);
             dialog_->enterModalState(true,juce::ModalCallbackFunction::create([life,exact](int) {
                 if(life && exact && exact.getComponent()==life->dialog_.get())life->closeEntry();
@@ -209,8 +98,9 @@ private:
             });
         auto visibility=WindowVisibility::watch(*dialog_,once);
         if(!visibility || candidate->retired())return {};
-        auto page=std::make_unique<Workbench>(std::move(workspace),candidate,worker_->queue());
-        const auto safe=SafePointer<Workbench>(page.get());
+        auto page=std::make_unique<MountedWorkbench>(std::move(workspace),candidate,worker_->queue(),
+                                              std::move(services.exportWet));
+        const auto safe=SafePointer<MountedWorkbench>(page.get());
         if(!worker_->queue()([candidate]{(void)candidate->enter();}))return {};
         visit_=std::move(candidate);
         visibility_=std::move(visibility);
@@ -269,7 +159,7 @@ private:
     std::shared_ptr<ExactVisit> visit_;
     std::unique_ptr<entry::Window> dialog_;
     std::unique_ptr<WindowVisibility> visibility_;
-    SafePointer<Workbench> shown_;
+    SafePointer<MountedWorkbench> shown_;
     juce::TextButton open_,retry_;
     juce::Label status_;
     Id through_{};
