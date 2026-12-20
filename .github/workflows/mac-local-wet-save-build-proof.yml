@@ -1,0 +1,27 @@
+name: Mac local Wet save build entry point proof
+'on':
+  push:
+    branches: ['verify/mac-local-wet-save-build-20261220']
+permissions:
+  contents: read
+jobs:
+  build-preview:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Run preflight and exact local build entry point
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = '1a3817205b48602ea75810da65537dc4608803f4'
+          test "$(git rev-parse 'HEAD^1^{tree}')" = 'c72deae597fbe3ccea8dfc00fb4fd7928594d1aa'
+          test "$(git diff --name-status HEAD^1 HEAD)" = "$(printf 'A\t%s' '.github/workflows/mac-local-wet-save-build-proof.yml')"
+          printf 'Source %s tree %s\n' '1a3817205b48602ea75810da65537dc4608803f4' 'c72deae597fbe3ccea8dfc00fb4fd7928594d1aa'
+          /bin/bash ops-review/mac-timeline-audition-local-build/build.sh --check
+          /bin/bash ops-review/mac-timeline-audition-local-build/build.sh --build-only "$RUNNER_TEMP" | tee "$RUNNER_TEMP/vg-preview.log"
+          grep -E '^构建并核对成功（未启动）：.+\.app$' "$RUNNER_TEMP/vg-preview.log"
+          grep -F 'f159867eaef3742a1a3eba7ae2a22fcfed57898a' "$RUNNER_TEMP/vg-preview.log"
