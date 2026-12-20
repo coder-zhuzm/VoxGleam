@@ -164,5 +164,91 @@ int main(int argc,char** argv) {
     expect(bytes(originalRaw)==rawBefore && bytes(originalWet)==wetBefore &&
            std::distance(fs::directory_iterator(root),fs::directory_iterator{})==3,
            "original files untouched; only explicit selected WAV published");
+    // The preview limit is an in-memory policy, not an export limit. Emit
+    // real PCM for >180s and examine it a block at a time. A and B include
+    // signed endpoints and distinct channels; no whole-duration test buffer.
+    constexpr t::Frame ns=48000ull*180+31, start=(1ull<<40), offset=(1ull<<35);
+    const t::SourceStamp sa{17,41,48000,7,ns+offset},sb{34,66,48000,17,77};
+    const std::array extended{sa,sb};
+    const std::array layout{t::Clip{1,sa,{offset,offset+ns-11},start+2},t::Clip{2,sb,{5,10},start+ns-7}};
+    auto le=t::Editor::create(48000,layout,extended);
+    expect(bool(le),"long source and 64-bit edit position");
+    const w::Window window{{{34},13,1,26},104,231,{start,start+ns}};
+    auto song=w::ExportChoice{window,{18,45,root/"song.wav",true}};
+    unsigned calls{};
+    unsigned failure{};
+    bool retired{};
+    std::stop_source songStop;
+    const auto sample=[](bool b,t::Frame at,bool right)->int {
+        return b?(right?2709:-1023):((at%31==0)?(right?0x7fffff:-0x800000):int(at%8191)*(right?-89:47));
+    };
+    const auto channel=[&](bool b)->w::ReadWet {
+        return [&,b](t::Frame at,std::span<float> l,std::span<float> r,std::stop_token) {
+            ++calls;
+            if(l.size()>8192 || l.size()!=r.size())std::abort();
+            if(failure && calls==3) {
+                if(failure==1)retired=true;
+                if(failure==2)return l.size()-1;
+                if(failure==4)songStop.request_stop();
+                if(failure==5)std::ofstream(song.destination.path,std::ios::binary)<<"KEEP THIS OUTPUT";
+            }
+            for(std::size_t k=0;k<l.size();++k) {
+                l[k]=float(sample(b,at+k,false))/8388608.f;r[k]=float(sample(b,at+k,true))/8388608.f;
+            }
+            if(failure==3 && calls==3)r.back()=1.f;
+            return l.size();
+        };
+    };
+    const auto songLive=[&] {
+        w::Observation o{song.window,&*le,{{{sa,614},channel(false)},{{sb,733},channel(true)}}};
+        if(retired)++o.active.selection;
+        return w::ExportObservation{song,std::move(o)};
+    };
+    const auto songResult=w::saveSelection({song,true},songLive).result;
+    expect(songResult.status==Saved::saved && songResult.file && songResult.file->startFrame==start &&
+           songResult.file->frames==ns && songResult.samplePeak==1. && calls>1000 &&
+           fs::file_size(song.destination.path)==44+ns*6,"long edit is streamed and retains absolute start receipt");
+    std::ifstream input(song.destination.path,std::ios::binary);
+    const auto hdr=voxgleam::recording::pcm24::header(48000,2,ns*6);
+    std::array<char,44> actualHeader{};
+    input.read(actualHeader.data(),actualHeader.size());
+    expect(hdr==actualHeader,"single RIFF header describes the complete program");
+    std::array<char,4096*6> block{};
+    bool matches=true;
+    for(t::Frame at=0;at<ns;) {
+        const auto count=std::min<t::Frame>(4096,ns-at);
+        input.read(block.data(),static_cast<std::streamsize>(count*6));
+        matches=matches && bool(input);
+        for(unsigned j=0;j<count && matches;++j)for(unsigned side=0;side<2;++side) {
+            const auto i=at+j;
+            const int expectedSample=i>=2 && i<ns-9?sample(false,offset+i-2,side):
+                                     i>=ns-7 && i<ns-2?sample(true,5+i-(ns-7),side):0;
+            matches=matches && pcm(block,6*j+3*side)==expectedSample;
+        }
+        at+=count;
+    }
+    expect(matches,"every stereo frame, block seam, leading/interior/trailing silence and second take checked");
+    input.close();
+    expect(w::saveSelection({song,true},songLive).result.status==Saved::alreadyExists,"song no overwrite");
+    song.destination.path=root/"rejected.wav";
+    for(failure=1;failure<=3;++failure) {
+        calls=0;retired=false;
+        const auto failed=w::saveSelection({song,true},songLive);
+        expect(failed.result.status==(failure==1?Saved::stale:Saved::renderRejected) && !failed.result.file && !fs::exists(song.destination.path) &&
+               std::distance(fs::directory_iterator(root),fs::directory_iterator{})==4,
+               "late retired/short/overrange block never publishes or keeps partial stage");
+    }
+    failure=4;retired=false;calls=0;
+    expect(w::saveSelection({song,true},songLive,songStop.get_token()).result.status==Saved::cancelled &&
+           !fs::exists(song.destination.path),"mid-song cancellation discards the staged header and earlier blocks");
+    failure=5;calls=0;
+    expect(w::saveSelection({song,true},songLive).result.status==Saved::alreadyExists &&
+           bytes(song.destination.path)==Bytes({'K','E','E','P',' ','T','H','I','S',' ','O','U','T','P','U','T'}) &&
+           std::distance(fs::directory_iterator(root),fs::directory_iterator{})==5,
+           "late destination collision preserves competing bytes and cleans the staged song");
+    song.destination.path=root/"too-large.wav";
+    failure=0;retired=false;calls=0;song.window.extent.end=start+1+(std::numeric_limits<std::uint32_t>::max()-36u)/6u;
+    expect(w::saveSelection({song,true},songLive).composition==Ready::invalidExtent && calls==0 &&
+           !fs::exists(song.destination.path),"unrepresentable RIFF size rejected before reads or staging");
     std::cout<<"PASS "<<checks<<" multi-clip Wet window checks\n";
 }
