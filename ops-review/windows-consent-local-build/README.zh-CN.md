@@ -50,3 +50,17 @@ notepad.exe $recipe
 **没有验证**：安装/签名、在你的 Windows 10/11/Server 桌面打开、系统实际弹窗、允许/拒绝、内建麦克风/耳机输入、录音和播放。构建成功不等于这些通过。不要用本地回执替代用户在真实设备上的判断，也不要将试验 EXE 当成正式发行版。
 
 明确要进行人工授权检查时，请独立参照[开发试验验收单](../../docs/acceptance/D6-windows-mic-consent-host.zh-CN.md)；实际点击可能弹出 Windows 授权界面或改变此应用的授权状态。构建不自动进入该步。
+
+## 私测新版：双轨只读预览 + 同一应用权限页（x64）
+
+上面的冻结下载版**没有**双轨预览。要测试新版，使用含本节的仓库检出，先审阅同目录脚本；不传新参数仍复现原来的许可试验。从仓库根目录、普通 x64 Windows PowerShell 中执行：
+
+```powershell
+& '.\ops-review\windows-consent-local-build\build-win-consent.ps1' -BuildOnly -PairedReview
+```
+
+新版固定产品源码 [915000f](https://github.com/coder-zhuzm/VoxGleam/commit/915000fb554275b1afeb6e9eb54b8e4fcf9d9a1c)。构建脚本验证 **Release|x64 的 VoxGleamDesktop** 同时包含精确设备行、前台应用级许可宿主、目录只读检查和双轨预览，排除注入的测试夹具；仍检查本机 x64 EXE、配套响度 DLL、同目标原生链接映射。保留输出的本地回执，确认 `profile` 为 `windows-x64-local-paired-review-readonly`。这不是微软签名、运行时包身份或任何权限证明。
+
+- **「双轨录音预览」**：只读核对输入和保存目录，不索取授权；开始录音不可用。不应期待得到 WAV。
+- **同一 EXE 的许可页**：与双轨页分开。若另行决定实测，按[应用级许可验收清单](../../docs/acceptance/D6-windows-mic-consent-host.zh-CN.md)操作；不要用独立测试程序或别的分发身份代替。即便同一对象复查允许，仍不足以证明指定麦克风能录音。
+- 只想检查脚本判别规则，可运行 `& '.\ops-review\windows-consent-local-build\test-paired-review-profile.ps1'`。它只解析本地配方并在临时 MSBuild XML 上检查 10 种情形，不编译、不运行产品，也不证明 Windows 10/11 真机已通过。
