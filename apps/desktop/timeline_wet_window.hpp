@@ -196,8 +196,52 @@ using ObserveExport=std::function<ExportObservation()>;
 // serialize its final observation against workspace/media/chooser mutation,
 // keeping the explicitly chosen private local directory stable, as required
 // by take_arrangement_save. No replacement, retry, permissions or path scan.
-[[nodiscard]] inline Saved saveSelection(const ExportIntent& request,const ObserveExport& observe,
-                                         std::stop_token stop={}) noexcept try {
+namespace detail {
+// A transaction owns its staging output and the final no-replace operation;
+// the long renderer never opens a destination directly. PathOutput remains
+// the explicit stable-folder contract for non-UI callers.
+class PathOutput {
+public:
+    explicit PathOutput(const ExportChoice& choice): d_(choice.destination.path) {}
+    [[nodiscard]] io::SaveStatus begin() {
+        using S=io::SaveStatus;
+        if(!io::detail::plainParent(d_.parent_path()))return S::invalidDestination;
+        if(app::detail::existsEntry(d_))return S::alreadyExists;
+        try {
+            stage_.emplace(d_,false);
+            std::string leaf="mix.wav";
+            temp_=stage_->stage/leaf;
+            stage_->produced.reserve(1);
+            file_.emplace(temp_);
+            if(!*file_)return S::failed;
+            stage_->produced.push_back(std::move(leaf));
+            return S::saved; // staging ready, not committed
+        } catch(...) {return collision();}
+    }
+    [[nodiscard]] bool append(std::span<const char> block) {return file_->append(block);}
+    [[nodiscard]] bool finish() {return file_->finish();}
+    [[nodiscard]] io::SaveStatus publish(std::stop_token stop) {
+        using S=io::SaveStatus;
+        try {
+            if(!io::detail::plainParent(d_.parent_path()))return S::invalidDestination;
+            if(stop.stop_requested())return S::cancelled;
+            app::detail::renameNoReplace(temp_,d_);
+            return S::saved;
+        } catch(...) {return collision();}
+    }
+private:
+    [[nodiscard]] io::SaveStatus collision() const {
+        return app::detail::existsEntry(d_)?io::SaveStatus::alreadyExists:io::SaveStatus::failed;
+    }
+    const io::fs::path& d_;
+    io::fs::path temp_;
+    std::optional<app::detail::Batch> stage_;
+    std::optional<io::detail::NewFile> file_;
+};
+
+template<class Output>
+[[nodiscard]] inline Saved saveSelectionThrough(const ExportIntent& request,const ObserveExport& observe,
+                                                Output& file,std::stop_token stop) noexcept try {
     using S=io::SaveStatus;
     if(!request.explicitlySaveSelection || stop.stop_requested())return {Status::cancelled,{S::cancelled,{},{},0.}};
     const auto& d=request.choice.destination;
@@ -229,16 +273,8 @@ using ObserveExport=std::function<ExportObservation()>;
     const io::Program program{w.owner,w.editor.revision,w.selection,{w.owner,w.editor.media},std::nullopt};
     // Construct everything which could allocate for the result BEFORE publishing.
     Saved saved{Status::ready,{S::saved,io::FileReceipt{d.path,program,source.rate,w.extent.begin,frames},Mix::ready,0.}};
-    if(!io::detail::plainParent(d.path.parent_path()))return rejected(Status::ready,S::invalidDestination);
-    if(app::detail::existsEntry(d.path))return rejected(Status::ready,S::alreadyExists);
-    try {
-        app::detail::Batch stage(d.path,false);
-        std::string leaf="mix.wav";
-        const auto temp=stage.stage/leaf;
-        stage.produced.reserve(1);
-        io::detail::NewFile file(temp);
-        if(!file)return rejected(Status::storageUnavailable,S::failed);
-        stage.produced.push_back(std::move(leaf));
+    if(const auto staged=file.begin();staged!=S::saved)return rejected(Status::storageUnavailable,staged);
+    {
         const auto header=recording::pcm24::header(source.rate,2,static_cast<std::uint32_t>(frames*6));
         if(!file.append(header))return rejected(Status::storageUnavailable,S::failed);
 
@@ -276,13 +312,16 @@ using ObserveExport=std::function<ExportObservation()>;
             if(used+count==piece->frames)++index;
         }
         if(!file.finish())return rejected(Status::storageUnavailable,S::failed);
-        if(!io::detail::plainParent(d.path.parent_path()))return rejected(Status::ready,S::invalidDestination);
         if(auto failed=interrupted())return *failed;
-        app::detail::renameNoReplace(temp,d.path);
-        return saved;
-    } catch(...) {
-        if(app::detail::existsEntry(d.path))return rejected(Status::ready,S::alreadyExists);
-        return rejected(Status::storageUnavailable,S::failed);
+        const auto status=file.publish(stop);
+        return status==S::saved?std::move(saved):rejected(
+            status==S::cancelled?Status::cancelled:status==S::stale?Status::staleEdit:Status::storageUnavailable,status);
     }
 } catch(...) {return {Status::storageUnavailable,{io::SaveStatus::failed,{},{},0.}};}
+} // namespace detail
+[[nodiscard]] inline Saved saveSelection(const ExportIntent& request,const ObserveExport& observe,
+                                         std::stop_token stop={}) noexcept {
+    detail::PathOutput file(request.choice);
+    return detail::saveSelectionThrough(request,observe,file,stop);
+}
 } // namespace voxgleam::desktop::timeline_wet_window

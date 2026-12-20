@@ -7,6 +7,7 @@
 #include <mutex>
 #if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
 #include "apps/desktop/timeline_workbench_native_media.hpp"
+#include "apps/timeline-audition-preview/pinned_wet_destination.hpp"
 #endif
 
 #if (defined(__linux__) && defined(SYS_renameat2)) || \
@@ -21,6 +22,7 @@ using Id=timeline::Id;
 #if defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
 namespace audition=timeline_workbench_audition_session;
 namespace native=timeline_native_wet_host;
+namespace wet_export=timeline_audition_preview::wet_export;
 #endif
 
 class Owner final {
@@ -142,6 +144,34 @@ public:
                 std::scoped_lock lock(owner->serial_);
                 return audition::nativeMedia([&]{return owner->nativeSourcesLocked();}).prove(proof,window,stop);
             }
+        };
+    }
+
+    using WriteWet=std::function<audition::w::Saved(const audition::w::Window&,const wet_export::Picked&,
+        const std::function<bool()>&,wet_export::Gate,std::stop_token)>;
+    [[nodiscard]] static WriteWet wetExport(std::shared_ptr<Owner> owner) {
+        return [owner=std::move(owner)](const audition::w::Window& window,const wet_export::Picked& picked,
+                const std::function<bool()>& liveIntent,wet_export::Gate gate,std::stop_token stop) {
+            using namespace wet_export;
+            if(!owner || !liveIntent || !gate || !stop.stop_possible())return rejected(S::stale);
+            std::scoped_lock lock(owner->serial_);
+            if(stop.stop_requested())return rejected(S::cancelled);
+#if defined(__APPLE__)
+            const app::suggestion_file::detail::NoMaterialize noHydration;
+            if(!noHydration.ready)return rejected(S::invalidDestination);
+#endif
+            if(!picked.current())return rejected(S::invalidDestination);
+            const audition::w::ExportChoice choice{window,picked.metadata()};
+            Transaction transaction(picked,std::move(gate));
+            const audition::NativeNow source=[&]{return owner->nativeSourcesLocked();};
+            const audition::WindowNow wanted=[&]()->std::optional<audition::w::Window>{
+                if(stop.stop_requested() || !liveIntent() || !picked.current())return {};
+                return window;
+            };
+            return native::saveSelectionThrough({choice,true},[&]()->native::ExportActive {
+                const auto active=audition::detail::active(source,wanted);
+                return active.editor?native::ExportActive{choice,active}:native::ExportActive{};
+            },transaction,stop);
         };
     }
 #endif

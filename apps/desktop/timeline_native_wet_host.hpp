@@ -172,20 +172,27 @@ namespace detail {
     return !stop.stop_requested() && prior.current(detail::ports(prior.window,observe,stop)) && !stop.stop_requested();
 } catch(...) {return false;}
 
-[[nodiscard]] inline w::Saved saveSelection(const w::ExportIntent& request,const ObserveExport& observe,
-                                            std::stop_token stop={}) noexcept try {
+template<class Output>
+[[nodiscard]] inline w::Saved saveSelectionThrough(const w::ExportIntent& request,const ObserveExport& observe,
+                                                   Output& destination,std::stop_token stop) noexcept try {
     const ObserveActive scheduled=[&] {
         if(!observe)return Active{};
         auto now=observe();
         return now.choice==request.choice ? std::move(now.work):Active{};
     };
-    return w::saveSelection(request,[&] {
+    return w::detail::saveSelectionThrough(request,[&] {
         if(!observe)return w::ExportObservation{};
         auto now=observe();
         if(now.choice!=request.choice)return w::ExportObservation{};
         return w::ExportObservation{now.choice,detail::ports(request.choice.window,scheduled,stop)};
-    },stop);
+    },destination,stop);
 } catch(...) {return {w::Status::storageUnavailable,{w::io::SaveStatus::failed,{},{},0.}};}
+
+[[nodiscard]] inline w::Saved saveSelection(const w::ExportIntent& request,const ObserveExport& observe,
+                                            std::stop_token stop={}) noexcept {
+    w::detail::PathOutput destination(request.choice);
+    return saveSelectionThrough(request,observe,destination,stop);
+}
 #else
 inline constexpr bool supported=false;
 #endif
