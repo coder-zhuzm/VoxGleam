@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <numbers>
 #if JUCE_MAC
 #define VOXGLEAM_SYNTHETIC_MAC_ANALYSIS 1
 #include "core/playback/mac_output_lease.hpp"
@@ -229,6 +230,52 @@ struct ProjectOpenFixture {
         if (!w.clipsReady || w.session==prevSession)
             throw std::runtime_error("generation did not publish a fresh blind session: "+w.status.getText().toStdString());
     }
+    // Synthetic pitch-varying voiced phrase. Changing a single harmonic changes the
+    // recommendation evidence, not the generator or dedup threshold under test.
+    static void checkCandidateCountFeedback(Workbench& w,const File& root) {
+        constexpr unsigned rate=48000;
+        constexpr double tau=2.*std::numbers::pi;
+        const auto opens=w.output.opens;
+        for (const auto kind:{0,1,2}) {
+            const double harmonic=kind==0 ? .32 : .42;
+            const unsigned seconds=kind==2 ? 2 : 10;
+            const auto file=root.getChildFile("feedback-"+String(kind)+".wav");
+            Samples phrase(rate*seconds);
+            double phase=0.;
+            for (size_t n=0;n<phrase.size();++n) {
+                const double t=static_cast<double>(n)/rate;
+                phase+=tau*(170.+24.*std::sin(tau*t/2.7)+2.*std::sin(tau*5.*t))/rate;
+                phrase[n]=static_cast<float>(.2*(.92+.08*std::cos(tau*t))*
+                    (std::sin(phase)+.23*std::sin(2.*phase)+.11*std::sin(3.*phase)+harmonic*std::sin(15.*phase)));
+            }
+            check(!file.exists(),"feedback fixture requires a fresh source");
+            api::detail::write_wav(nativePath(file),rate,phrase);
+            w.load(file);
+            waitFor([&] { return w.source && w.dry==file && !w.interactionsLocked(); },"feedback source not loaded");
+            const auto gen=w.generation;
+            click(w.analyze,[&]{return w.generation!=gen;},"feedback analyze click did not start");
+            waitFor([&]{return !w.interactionsLocked();},"feedback result did not arrive");
+            const auto quality=w.diagnostics.getProperty("quality",{}).toString();
+            if (kind==0) {
+                check(quality=="usable" && w.clipsReady && w.clipsReady->count==2 &&
+                      w.diag.getText().contains(tr("先听 A–B，")) && !w.buttons[2].isEnabled() &&
+                      !w.buttons[3].isEnabled(),"two-lane guidance advertised unavailable C/D");
+            } else {
+                check(!w.clipsReady && !w.revealed && !w.play.isEnabled() &&
+                      !w.session.getChildFile("levels.json").exists(),"refused set exposed playable lanes");
+                if (kind==1) {
+                    check(quality=="usable" && w.status.getText()==tr("此选区没有不同的候选。可保留原声，或换一段比较。"),
+                          "usable source without distinct candidates prompted retaking");
+                } else {
+                    check(quality=="needs_retake" && w.status.getText()==tr("此选区未生成盲听，请查看录音诊断。") &&
+                          w.diag.getText().contains(tr("有效声音不足 8 秒，请扩大选区。")),
+                          "an insufficient excerpt looked like a clean no-candidate result");
+                }
+            }
+            check(!w.output.opened() && w.output.opens==opens,"feedback case opened output");
+        }
+        std::puts("PASS two lanes, usable no-candidate and insufficient selection use distinct feedback; unopened output");
+    }
     static void run(const File& root,const File& localized) {
         check(root.isDirectory() && fs::is_empty(nativePath(root)),"use an empty fixture folder");
         check(localized.existsAsFile() && localized.getFileName()=="localized.wav","use the generated dry focus recipe");
@@ -405,6 +452,7 @@ struct ProjectOpenFixture {
               "cancel published audio or stale focus metadata");
         std::cout<<"PASS real generated focus: no-cue no-op, positive start "<<cue.startFrame
                  <<", pending and active seek, same-frame switches, bounds, layout, cancel\n";
+        checkCandidateCountFeedback(w,root);
     }
 };
 }
