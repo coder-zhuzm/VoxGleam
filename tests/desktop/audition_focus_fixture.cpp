@@ -46,6 +46,27 @@ void verify(unsigned rate) {
         std::printf("%u Hz / %u s: start=%llu, residual=%.2f dB, all=%.2f dB, active=%.2f\n",rate,seconds,
                     static_cast<unsigned long long>(begin),found->windowResidualDb,found->excerptResidualDb,found->activeFraction);
     }
+    // The last 0.2 s (+ a possible sub-block remainder) lies beyond the
+    // last grid-aligned window, but is still a legitimate suffix to compare.
+    for (const std::size_t extra : {std::size_t(rate/5),std::size_t(rate/5+17)}) {
+        auto tail=voiced(rate,13);
+        tail.resize(12ULL*rate+extra);
+        auto variant=tail;
+        for (std::size_t i=12ULL*rate;i<variant.size();++i)
+            variant[i]+=.04f*float(std::sin(2*std::numbers::pi*6200.*double(i)/rate));
+        for (unsigned seconds:{2,3,4}) {
+            const auto cue=suggestAuditionFocus(tail,variant,rate,seconds);
+            const auto swapped=suggestAuditionFocus(variant,tail,rate,seconds);
+            check(cue && swapped && cue->range==swapped->range &&
+                  cue->range.frameCount==std::size_t(rate)*seconds &&
+                  cue->range.startFrame+cue->range.frameCount==tail.size(),
+                  "final audible-band burst missed beyond last grid window");
+        }
+        // Changes outside joint activity may not
+        // turn a predominantly silent terminal window into a suggestion.
+        std::fill(tail.begin()+9ULL*rate,tail.end(),0.f);
+        check(!suggestAuditionFocus(tail,variant,rate),"inactive tail became a cue");
+    }
     const auto same=suggestAuditionFocus(dry,local,rate);
     check(same && same->range==suggestAuditionFocus(dry,local,rate,3)->range,"default is not deterministic 3 seconds");
     check(originalDry==dry && originalLocal==local,"focus mutated output audio");

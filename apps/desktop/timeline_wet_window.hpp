@@ -70,6 +70,13 @@ struct Prepared {
     mix::PrintedVocal printed() const &&=delete;
 };
 struct Piece { std::size_t port{}; Frame sourceBegin{}, targetBegin{}, frames{}; };
+struct Plan {
+    Status status{Status::unavailableSource};
+    Authority authority{};
+    unsigned rate{};
+    std::vector<WetPort> ports{};
+    std::vector<Piece> pieces{};
+};
 
 [[nodiscard]] inline bool scoped(const Window& wanted,const Observation& now) noexcept {
     const auto& view=wanted.editor;
@@ -83,15 +90,18 @@ struct Piece { std::size_t port{}; Frame sourceBegin{}, targetBegin{}, frames{};
 // selected source leases. The window may intentionally include leading,
 // interior or trailing gaps; these are silence, never compressed out.
 using Observe=std::function<Observation()>;
-[[nodiscard]] inline Prepared prepare(const Window& chosen,const Observe& observe,std::stop_token stop) noexcept try {
+[[nodiscard]] inline Plan plan(const Window& chosen,const Observe& observe,bool forSave,std::stop_token stop) noexcept try {
     if(stop.stop_requested())return {Status::cancelled};
     if(!observe)return {Status::unavailableSource};
-    const auto before=observe();
+    auto before=observe();
     if(stop.stop_requested())return {Status::cancelled};
     if(!scoped(chosen,before))return {Status::staleEdit};
     const auto rate=before.editor->rate();
+    // Export writes a conventional RIFF/WAVE, never RF64 or a truncated preview.
+    const Frame limit=forSave?(std::numeric_limits<std::uint32_t>::max()-36u)/6u:
+                              Frame(rate)*app::maxSelectionSeconds;
     if(!chosen.extent.valid() || (rate!=44100 && rate!=48000) ||
-       chosen.extent.end-chosen.extent.begin>std::uint64_t(rate)*app::maxSelectionSeconds)
+       chosen.extent.end-chosen.extent.begin>limit)
         return {Status::invalidExtent};
     const auto clips=before.editor->clips();
     if(clips.empty())return {Status::emptyArrangement};
@@ -121,12 +131,18 @@ using Observe=std::function<Observation()>;
                          resolved->sourceRange.begin+(begin-resolved->timelineRange.begin),
                          begin-chosen.extent.begin,end-begin});
     }
+    return {Status::ready,{chosen,before.editor,std::move(selected)},rate,std::move(before.wet),std::move(pieces)};
+} catch(...) {return {Status::storageUnavailable};}
+
+[[nodiscard]] inline Prepared prepare(const Window& chosen,const Observe& observe,std::stop_token stop) noexcept try {
+    auto source=plan(chosen,observe,false,stop);
+    if(source.status!=Status::ready)return {source.status};
     const auto n=static_cast<std::size_t>(chosen.extent.end-chosen.extent.begin);
-    Prepared out{Status::ready,{chosen,before.editor,std::move(selected)},rate,
+    Prepared out{Status::ready,std::move(source.authority),source.rate,
                  std::vector<float>(n,0.f),std::vector<float>(n,0.f)};
     // Buffer only the requested window, independent of the original take
     // size. No second decoder or DSP: native Wet frames feed the same mixer.
-    for(const auto& piece:pieces) {
+    for(const auto& piece:source.pieces) {
         for(Frame at=0;at<piece.frames;) {
             if(stop.stop_requested())return {Status::cancelled};
             const auto count=std::size_t(std::min<Frame>(8192,piece.frames-at));
@@ -135,7 +151,7 @@ using Observe=std::function<Observation()>;
             const float missing=std::numeric_limits<float>::quiet_NaN();
             std::ranges::fill(l,missing);std::ranges::fill(r,missing);
             std::size_t got{};
-            try {got=before.wet[piece.port].read(piece.sourceBegin+at,l,r,stop);}
+            try {got=source.ports[piece.port].read(piece.sourceBegin+at,l,r,stop);}
             catch(...) {return {Status::unavailableSource};}
             if(stop.stop_requested())return {Status::cancelled};
             if(got!=count)return {Status::unavailableSource};
@@ -175,8 +191,8 @@ struct ExportObservation { ExportChoice choice; Observation sources; };
 struct Saved { std::optional<Status> composition; io::Result result; };
 using ObserveExport=std::function<ExportObservation()>;
 
-// Render afresh even if the same window was previewed. The same established
-// exclusive WAV writer owns render/stage/cleanup/commit. The host must
+// Render afresh even if the same window was previewed. The bounded block renderer writes through the
+// established exclusive file, staging cleanup and no-replace commit primitives. The host must
 // serialize its final observation against workspace/media/chooser mutation,
 // keeping the explicitly chosen private local directory stable, as required
 // by take_arrangement_save. No replacement, retry, permissions or path scan.
@@ -193,20 +209,80 @@ using ObserveExport=std::function<ExportObservation()>;
         if(current.choice!=request.choice)return Observation{};
         return std::move(current.sources);
     };
-    auto source=detail::prepare(request.choice.window,active,stop);
-    if(source.status!=Status::ready) {
-        const auto failed=source.status==Status::cancelled?S::cancelled:
-                          source.status==Status::staleEdit?S::stale:S::renderRejected;
-        return {source.status,{failed,{},{},0.}};
-    }
+    using Mix=mix::Status;
+    auto source=detail::plan(request.choice.window,active,true,stop);
+    const auto rejected=[](Status composition,S result,std::optional<Mix> rendering={}) {
+        return Saved{composition,{result,{},rendering,0.}};
+    };
+    const auto interrupted=[&]() -> std::optional<Saved> {
+        if(stop.stop_requested())return rejected(Status::cancelled,S::cancelled);
+        const bool fresh=source.authority.current(active());
+        if(stop.stop_requested())return rejected(Status::cancelled,S::cancelled);
+        if(!fresh)return rejected(Status::staleEdit,S::stale);
+        return {};
+    };
+    if(source.status!=Status::ready)return rejected(source.status,source.status==Status::cancelled?S::cancelled:
+            source.status==Status::staleEdit?S::stale:S::renderRejected);
+    if(auto failed=interrupted())return *failed;
     const auto& w=request.choice.window;
-    // Typed writer's source identity is this aggregate program snapshot, not
-    // an individual take. Real per-take bindings are checked by Authority.
+    const auto frames=w.extent.end-w.extent.begin;
     const io::Program program{w.owner,w.editor.revision,w.selection,{w.owner,w.editor.media},std::nullopt};
-    const io::Approval stamp{program,d.chooserRevision,d.path,true};
-    auto result=io::saveNew({stamp,true},{program,source.printed(),std::nullopt,{}},[&]{
-        return source.authority.current(active())?stamp:io::Approval{};
-    },stop);
-    return {Status::ready,std::move(result)};
+    // Construct everything which could allocate for the result BEFORE publishing.
+    Saved saved{Status::ready,{S::saved,io::FileReceipt{d.path,program,source.rate,w.extent.begin,frames},Mix::ready,0.}};
+    if(!io::detail::plainParent(d.path.parent_path()))return rejected(Status::ready,S::invalidDestination);
+    if(app::detail::existsEntry(d.path))return rejected(Status::ready,S::alreadyExists);
+    try {
+        app::detail::Batch stage(d.path,false);
+        std::string leaf="mix.wav";
+        const auto temp=stage.stage/leaf;
+        stage.produced.reserve(1);
+        io::detail::NewFile file(temp);
+        if(!file)return rejected(Status::storageUnavailable,S::failed);
+        stage.produced.push_back(std::move(leaf));
+        const auto header=recording::pcm24::header(source.rate,2,static_cast<std::uint32_t>(frames*6));
+        if(!file.append(header))return rejected(Status::storageUnavailable,S::failed);
+
+        // One plan and bounded storage for the entire edit. Each source offset is
+        // relative to the exact registered Wet. Gaps are written as real silence.
+        constexpr std::size_t block=8192;
+        std::array<float,block> left,right;
+        std::array<char,block*6> silence{};
+        std::size_t index{};
+        for(Frame at=0;at<frames;) {
+            if(auto failed=interrupted())return *failed;
+            const auto* piece=index<source.pieces.size()?&source.pieces[index]:nullptr;
+            if(!piece || at<piece->targetBegin) {
+                const auto count=std::size_t(std::min<Frame>(block,(piece?piece->targetBegin:frames)-at));
+                if(!file.append(std::span(silence).first(6*count)))return rejected(Status::storageUnavailable,S::failed);
+                at+=count;
+                continue;
+            }
+            const auto used=at-piece->targetBegin;
+            const auto count=std::size_t(std::min<Frame>(block,piece->frames-used));
+            auto l=std::span(left).first(count),r=std::span(right).first(count);
+            std::ranges::fill(l,std::numeric_limits<float>::quiet_NaN());
+            std::ranges::fill(r,std::numeric_limits<float>::quiet_NaN());
+            std::size_t got{};
+            try {got=source.ports[piece->port].read(piece->sourceBegin+used,l,r,stop);}
+            catch(...) {return rejected(Status::unavailableSource,S::renderRejected);}
+            if(stop.stop_requested())return rejected(Status::cancelled,S::cancelled);
+            if(got!=count)return rejected(Status::unavailableSource,S::renderRejected);
+            auto rendered=mix::render({{source.rate,l,r},w.extent.begin+at},std::nullopt,{},stop);
+            if(stop.stop_requested() || rendered.status==Mix::cancelled)return rejected(Status::cancelled,S::cancelled);
+            if(rendered.status!=Mix::ready)return {Status::mixRejected,{S::renderRejected,{},rendered.status,rendered.samplePeak}};
+            if(!file.append(std::span(rendered.wav).subspan(header.size())))return rejected(Status::storageUnavailable,S::failed);
+            saved.result.samplePeak=std::max(saved.result.samplePeak,rendered.samplePeak);
+            at+=count;
+            if(used+count==piece->frames)++index;
+        }
+        if(!file.finish())return rejected(Status::storageUnavailable,S::failed);
+        if(!io::detail::plainParent(d.path.parent_path()))return rejected(Status::ready,S::invalidDestination);
+        if(auto failed=interrupted())return *failed;
+        app::detail::renameNoReplace(temp,d.path);
+        return saved;
+    } catch(...) {
+        if(app::detail::existsEntry(d.path))return rejected(Status::ready,S::alreadyExists);
+        return rejected(Status::storageUnavailable,S::failed);
+    }
 } catch(...) {return {Status::storageUnavailable,{io::SaveStatus::failed,{},{},0.}};}
 } // namespace voxgleam::desktop::timeline_wet_window
