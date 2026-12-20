@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 export LC_ALL=C
-source_sha=915000fb554275b1afeb6e9eb54b8e4fcf9d9a1c
+source_sha=f159867eaef3742a1a3eba7ae2a22fcfed57898a
 juce_sha=d6181bde38d858c283c3b7bf699ce6340c050b5d
 name='VoxGleam Timeline Audition Preview'
 target=VoxGleamTimelineAuditionPreview
@@ -36,6 +36,7 @@ cv=$(cmake --version); cv=${cv%%$'\n'*}
   fail '需要 CMake 3.24 或以上。'
 nv=$(ninja --version); /usr/bin/git --version >/dev/null
 printf '%s\n' "工具链：macOS $os，${xc%%$'\n'*}，SDK $sdk，$cv，Ninja $nv"
+printf '目标：%s（含剪辑湿声另存）\n源码锁定：VoxGleam %s · JUCE %s\n' "$name" "$source_sha" "$juce_sha"
 [[ "$1" != --check ]] || exit 0
 parent=$(cd -- "$2" && pwd -P) || fail '输出父目录不存在。'
 work=$(/usr/bin/mktemp -d "$parent/VoxGleam-timeline.XXXXXXXX") || fail '新建独立构建目录失败。'
