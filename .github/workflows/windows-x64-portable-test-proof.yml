@@ -1,12 +1,12 @@
-name: One-time Windows portable workflow-call proof
+name: Windows x64 portable build for main b068991
 on:
   push:
-    branches: ['verify/windows-portable-one-build-proof-20261219']
+    branches: ['verify/windows-portable-b068991-20261220']
 permissions:
   contents: read
 jobs:
   native:
     uses: ./.github/workflows/windows-x64-portable-test.yml
     with:
-      source_sha: 1ceaf1f7f49b716ed2c42df1b990e00b69e37503
-      confirmed_upload: false
+      source_sha: b068991c193a6488b3208e523b5ba827dff1bd0d
+      confirmed_upload: true
