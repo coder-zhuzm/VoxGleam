@@ -1,0 +1,42 @@
+name: Mac timeline long Wet preview UI proof
+'on':
+  push:
+    branches: ['verify/mac-wet-save-mounted-controls-20261220']
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD^1)" = 'f73f29ca7084271e0111ac5bd833095162054f4b'
+          test "$(git rev-parse 'HEAD^1^{tree}')" = 'cf56271a876e505c9d2bed9acb82b7b18ef3e7a5'
+          test "$(git diff --name-only HEAD^1 HEAD)" = '.github/workflows/mac-wet-save-mounted-proof.yml'
+          test "$(uname -m)" = arm64
+          root="$(mktemp -d "$RUNNER_TEMP/vg-edit-save.XXXXXXXX")"
+          root="$(cd "$root" && pwd -P)"
+          mkdir -m 700 "$root/fixture"
+          xcrun clang++ -std=c++20 -arch arm64 -mmacosx-version-min=27.0 -O2 -Wall -Wextra -Werror -pthread -DVOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW=1 -DVG_TEST_MOUNTED_TIMELINE_PREVIEW=1 -I. -Icore/dsp/include tests/desktop/timeline_native_wet_host_fixture.cpp -o "$root/check"
+          "$root/check" "$root/fixture"
+          git init --quiet "$root/JUCE"
+          git -C "$root/JUCE" fetch --quiet --depth=1 https://github.com/juce-framework/JUCE.git d6181bde38d858c283c3b7bf699ce6340c050b5d
+          git -C "$root/JUCE" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$root/JUCE" rev-parse HEAD)" = 'd6181bde38d858c283c3b7bf699ce6340c050b5d'
+          cmake -S . -B "$root/build" -G Ninja -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 -DVOXGLEAM_BUILD_DESKTOP=OFF -DVOXGLEAM_BUILD_VST3=OFF -DVOXGLEAM_BUILD_MAC_TIMELINE_AUDITION_PREVIEW=ON "-DVOXGLEAM_JUCE_SOURCE_DIR=$root/JUCE"
+          cmake --build "$root/build" --target VoxGleamTimelineAuditionPreview --parallel 2
+          app="$root/build/apps/timeline-audition-preview/VoxGleamTimelineAuditionPreview_artefacts/Release/VoxGleam Timeline Audition Preview.app"
+          test "$(lipo -archs "$app/Contents/MacOS/VoxGleam Timeline Audition Preview")" = arm64
+          if /usr/libexec/PlistBuddy -c 'Print NSMicrophoneUsageDescription' "$app/Contents/Info.plist" >/dev/null 2>&1; then exit 1; fi
+          printf 'PASS linked independent arm64 preview, not launched\n'
+          cmake -S tests/desktop/timeline_wet_export_mount -B "$root/ui" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 "-DVOXGLEAM_JUCE_SOURCE_DIR=$root/JUCE"
+          cmake --build "$root/ui" --target VGTimelineWetMountFixture --parallel 3
+          mkdir -m 700 "$root/ui-data"
+          "$root/ui/VGTimelineWetMountFixture_artefacts/Release/VoxGleam Synthetic Wet Export.app/Contents/MacOS/VoxGleam Synthetic Wet Export" "$root/ui-data"
