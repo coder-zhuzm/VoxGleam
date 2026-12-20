@@ -1,0 +1,27 @@
+name: Isolated Mac stereo audition marker
+'on':
+  push:
+    branches: ['verify/mac-timeline-marker-20261220']
+permissions:
+  contents: read
+jobs:
+  marker:
+    runs-on: xcode-27
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Test synthetic registration and cold reopen without audio devices
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD^1)" = 'df54a3bdedd61abc3aac0d117be28edb3b7a7345'
+          test "$(git rev-parse 'HEAD^1^{tree}')" = 'd53c9b3426e9bc8312c64b1cb686a21b4be08174'
+          test "$(git diff --name-status HEAD^1 HEAD)" = "$(printf 'A\t%s' '.github/workflows/mac-timeline-marker-proof.yml')"
+          printf 'Source %s tree %s\n' 'df54a3bdedd61abc3aac0d117be28edb3b7a7345' 'd53c9b3426e9bc8312c64b1cb686a21b4be08174'
+          xcrun clang++ -std=c++20 -arch arm64 -mmacosx-version-min=27.0 -O2 -Wall -Wextra -Werror -pthread -I. -Icore/dsp/include ops-review/mac-timeline-marker/marker.cpp -o "$RUNNER_TEMP/marker"
+          python3 ops-review/mac-timeline-marker/check.py "$RUNNER_TEMP/marker"
