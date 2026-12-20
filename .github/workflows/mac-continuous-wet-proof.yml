@@ -1,0 +1,29 @@
+name: Continuous registered Wet export on Mac
+'on':
+  push:
+    branches: ['verify/mac-continuous-wet-20261220']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD^1)" = 'd685a7ce47343ae2b694d82e7c5d74f4387fdca9'
+          test "$(git rev-parse 'HEAD^1^{tree}')" = 'c39a7636e5062defb2315186fbd6d78a5a8a5402'
+          test "$(git diff --name-only HEAD^1 HEAD)" = '.github/workflows/mac-continuous-wet-proof.yml'
+          test "$(uname -m)" = arm64
+          root="$(mktemp -d "$RUNNER_TEMP/wet-continuous.XXXXXXXX")"
+          root="$(cd "$root" && pwd -P)"
+          mkdir -m 700 "$root/ordinary" "$root/continuous"
+          xcrun clang++ -std=c++20 -arch arm64 -mmacosx-version-min=27.0 -O2 -Wall -Wextra -Werror -pthread -DVOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW=1 -DVG_TEST_MOUNTED_TIMELINE_PREVIEW=1 -I. -Icore/dsp/include tests/desktop/timeline_native_wet_host_fixture.cpp -o "$root/check"
+          "$root/check" "$root/ordinary"
+          "$root/check" --continuous "$root/continuous"
