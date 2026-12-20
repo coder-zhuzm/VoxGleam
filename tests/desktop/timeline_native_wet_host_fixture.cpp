@@ -8,9 +8,14 @@
 #include "apps/timeline-audition-preview/visibility_fence.hpp"
 #endif
 #endif
+#include <chrono>
 #include <cstdlib>
+#if defined(__APPLE__) || defined(__linux__)
+#include <sys/resource.h>
+#endif
 #include <fstream>
 #include <iostream>
+#include <string_view>
 #if defined(__APPLE__)
 #include <sys/attr.h>
 #endif
@@ -28,6 +33,13 @@ namespace c=n::nc::catalog;
 namespace fs=std::filesystem;
 constexpr unsigned countA=129,countB=161;
 #ifdef VG_WRAP_PREAD
+struct IoCounts {
+    bool active{};
+    struct stat raw[2]{},wet[2]{},catalog{};
+    std::uint64_t rawCalls{},wetCalls{},wetBytes{},maxWetBytes{},catalogSyncs{};
+    std::chrono::steady_clock::duration syncTime{};
+};
+static IoCounts continuousIo;
 static bool watch{};
 static unsigned rawReads{},wetReads{};
 extern "C" ssize_t __real_pread(int,void*,std::size_t,off_t);
@@ -37,8 +49,32 @@ extern "C" ssize_t __wrap_pread(int handle,void* out,std::size_t bytes,off_t off
         if(s.st_size==44+3*countA+1 || s.st_size==44+3*countB+1)++rawReads;
         if(s.st_size==44+6*countA || s.st_size==44+6*countB)++wetReads;
     }
-    return __real_pread(handle,out,bytes,offset);
+    const auto got=__real_pread(handle,out,bytes,offset);
+    if(continuousIo.active && ::fstat(handle,&s)==0) {
+        for(const auto& raw:continuousIo.raw)if(n::fd::same(s,raw))++continuousIo.rawCalls;
+        for(const auto& wet:continuousIo.wet)if(n::fd::same(s,wet)) {
+            ++continuousIo.wetCalls;
+            if(got>0) {
+                continuousIo.wetBytes+=got;
+                continuousIo.maxWetBytes=std::max(continuousIo.maxWetBytes,static_cast<std::uint64_t>(got));
+            }
+        }
+    }
+    return got;
 }
+#ifdef VG_WRAP_FSYNC
+extern "C" int __real_fsync(int);
+extern "C" int __wrap_fsync(int handle) {
+    struct stat s{};
+    if(!continuousIo.active || ::fstat(handle,&s)!=0 || !n::fd::same(s,continuousIo.catalog))
+        return __real_fsync(handle);
+    const auto begin=std::chrono::steady_clock::now();
+    const auto rc=__real_fsync(handle);
+    continuousIo.syncTime+=std::chrono::steady_clock::now()-begin;
+    ++continuousIo.catalogSyncs;
+    return rc;
+}
+#endif
 #endif
 namespace {
 using Bytes=std::vector<std::uint8_t>;
@@ -150,10 +186,160 @@ struct Backend {
     }
     [[nodiscard]] bool occupied()const noexcept{return bool(exact);}
 };
+
+// Separate opt-in case: unlike the sparse, long-timeline checks below, every
+// selected frame comes from a full, independently registered source. Neither
+// fixture generation nor its reference comparison needs a whole-file buffer.
+struct ContinuousTake { Fd folder; fs::path path; r::Fields seal; r::Key volume; };
+ContinuousTake continuousTake(int parent,const fs::path& root,const char* name,const n::nc::Store& store,
+                              r::Key project,unsigned id,unsigned frames) {
+    expect(::mkdirat(parent,name,0700)==0,"fresh continuous synthetic take");
+    auto folder=dir(parent,name);
+    const auto volume=uuid(folder.get());
+    const auto lane=[&](unsigned channels) {
+        Fd fd(::openat(folder.get(),channels==1?"raw.wav":"wet.wav",
+                       O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW|O_CLOEXEC,0600));
+        const unsigned dataSize=frames*3*channels;
+        const auto header=voxgleam::recording::pcm24::header(48000,channels,dataSize);
+        expect(fd && n::nc::detail::writeAll(fd.get(),{reinterpret_cast<const std::uint8_t*>(header.data()),header.size()}),
+               "fresh PCM24 header");
+        voxgleam::recording::recovery::Sha256 hash;
+        std::array<std::uint8_t,4096*6> buffer;
+        for(unsigned f=0;f<frames;) {
+            const auto count=std::min(4096u,frames-f);
+            const auto data=std::span(buffer).first(count*3*channels);
+            for(unsigned i=0;i<count;++i)for(unsigned ch=0;ch<channels;++ch) {
+                // Dense, source-specific signed PCM: distinct channels, no zero samples.
+                const auto magnitude=1u+(((f+i)*65537u+id*3607u+channels*79u+ch*157u)&0x3fffffu);
+                const auto sample=ch ? (0u-magnitude) : magnitude;
+                for(unsigned k=0;k<3;++k)data[(i*channels+ch)*3+k]=std::uint8_t(sample>>(k*8));
+            }
+            hash.update({reinterpret_cast<const char*>(data.data()),data.size()});
+            expect(n::nc::detail::writeAll(fd.get(),data),"write bounded synthetic source block");
+            f+=count;
+        }
+        std::array<std::uint8_t,1> pad{};
+        expect(!(dataSize&1) || n::nc::detail::writeAll(fd.get(),pad),"mono odd-byte pad");
+        expect(n::nc::detail::sync(fd.get()) && fd.close(),"finish only fresh fixture source");
+        const auto result=r::decodeWriterDigest(hash.digest());
+        expect(bool(result),"complete source-payload digest");return *result;
+    };
+    const r::Fields seal{project,key(id),id*3,48000,800+id,frames,lane(1),lane(2)};
+    const auto receipt=r::encode(seal);expect(bool(receipt),"full-length synthetic pair receipt");
+    create(folder.get(),"pair.receipt",*receipt);
+    const g::Objects exact{identity(folder.get(),nullptr,volume),identity(folder.get(),"raw.wav",volume),
+                           identity(folder.get(),"wet.wav",volume)};
+    expect(c::registerNew({seal,exact},[&](auto addr,const auto& row){return store.insertNew(addr,row);})
+           ==c::Write::stored,"independent native full-length registration");
+    return {std::move(folder),root/name,seal,volume};
+}
+
+int continuous(const fs::path& root) {
+    namespace session=voxgleam::desktop::timeline_selected_pair_session;
+    using Host=session::Owner;
+    constexpr unsigned rate=48000, nA=90*rate+17, nB=91*rate+37, frames=nA+nB;
+    constexpr unsigned fromA=7,fromB=13, timelineStart=73;
+    const auto parent=dir(AT_FDCWD,root.c_str());
+    expect(::mkdirat(parent.get(),"continuous-registry",0700)==0,"new app-private test registry");
+    const auto cat=dir(parent.get(),"continuous-registry");auto pinned=n::nc::Store::pinAppPrivateDirectory(cat.get());
+    expect(bool(pinned),"pin exact synthetic catalog");
+    const auto store=std::make_shared<const n::nc::Store>(std::move(*pinned));
+    const auto project=key(92);
+    const auto a=continuousTake(parent.get(),root,"take-a",*store,project,51,nA+fromA+5);
+    const auto b=continuousTake(parent.get(),root,"take-b",*store,project,52,nB+fromB+9);
+    const auto host=std::make_shared<Host>(project,902);
+    const auto verifyAndInstall=[&](const ContinuousTake& src,unsigned chooser,Host::Install expected) {
+        const auto scope=host->scope(chooser);expect(bool(scope),"current owner chooser");
+        const auto live=[&](const g::Scope& s,g::Id handoff){return s==*scope && handoff==chooser && host->scope(chooser)==scope;};
+        auto prepared=n::verifyChosen({*scope,chooser,src.folder.get(),src.volume,true},*store,scope->catalog,live);
+        std::stop_source gesture;
+        expect(prepared && host->installNative(*scope,std::move(*prepared),store,gesture.get_token())==expected,
+               "complete RAW and Wet hashes and exact source objects confirmed");
+    };
+    verifyAndInstall(a,1,Host::Install::accepted);verifyAndInstall(b,2,Host::Install::accepted);
+    const auto stamp=[](unsigned i,const r::Fields& s){return t::SourceStamp{i,s.incarnation,s.rate,s.firstFrame,s.frames};};
+    const std::array stamps{stamp(1,a.seal),stamp(2,b.seal)};
+    const std::array clips{
+        t::Clip{1,stamps[1],{fromB,fromB+nB},timelineStart},
+        t::Clip{2,stamps[0],{fromA,fromA+nA},timelineStart+nB}
+    };
+    auto editor=t::Editor::create(rate,clips,stamps);
+    expect(editor && host->adopt(host->snapshot().view,std::move(*editor)),"two trimmed continuous clips in B/A order");
+    unsigned scans=0;const auto backend=std::make_shared<Backend>();
+    const auto visit=v::Visit<Backend>::make(1,[&]{return host->auditionProject();},Host::auditionMedia(host),
+        [&](auto){++scans;return v::graph::ep::Snapshot{};},[&](auto permit){backend->acquire=std::move(permit);return backend;});
+    expect(visit && visit->enter(),"silent mounted visit");
+    const auto displayed=visit->project();
+    const w::Range range{timelineStart,timelineStart+frames};
+    expect(displayed.extent==range && !visit->chooseRange({displayed,range,1}),"long editor range is not auditionable");
+    const auto ticket=visit->beginExport(displayed,range);expect(bool(ticket),"real separate explicit export");
+    const auto destination=root/"continuous.wav";
+    const auto picked=v::wet_export::Picked::pin(ticket->window.selection,destination,true,ticket->stop);
+    expect(bool(picked),"pin new exact output");const auto writer=Host::wetExport(host);
+#ifdef VG_WRAP_PREAD
+    const auto observeMedia=[&](const ContinuousTake& source,unsigned i){
+        expect(::fstatat(source.folder.get(),"raw.wav",&continuousIo.raw[i],AT_SYMLINK_NOFOLLOW)==0 &&
+               ::fstatat(source.folder.get(),"wet.wav",&continuousIo.wet[i],AT_SYMLINK_NOFOLLOW)==0,
+               "identify selected media for read counts");
+    };
+    observeMedia(a,0);observeMedia(b,1);
+    expect(::fstat(cat.get(),&continuousIo.catalog)==0,"identify independent catalog for sync counts");
+    continuousIo.active=true;
+#endif
+    const auto begin=std::chrono::steady_clock::now();
+    const auto saved=visit->saveWet(*ticket,writer,picked);
+    const auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count();
+#ifdef VG_WRAP_PREAD
+    continuousIo.active=false;
+    expect(continuousIo.rawCalls==0 && continuousIo.wetCalls>1 && continuousIo.wetBytes==frames*6ull &&
+           continuousIo.maxWetBytes<=6*n::maxWetReadFrames,"bounded exact physical Wet reads and no RAW rereads");
+    std::cout<<"saveWet IO: raw_preads="<<continuousIo.rawCalls<<" wet_preads="<<continuousIo.wetCalls
+             <<" max_wet_read_bytes="<<continuousIo.maxWetBytes;
+#ifdef VG_WRAP_FSYNC
+    std::cout<<" catalog_fsyncs="<<continuousIo.catalogSyncs<<" catalog_fsync_seconds="
+             <<std::chrono::duration<double>(continuousIo.syncTime).count();
+#endif
+    std::cout<<'\n';
+#endif
+    expect(saved.result.status==v::wet_export::S::saved && saved.result.file &&
+           saved.result.file->frames==frames && saved.result.file->startFrame==timelineStart &&
+           !scans && !backend->started && !backend->closed,"genuine export with no device operations");
+    std::ifstream out(destination,std::ios::binary);
+    std::array<char,44> actual{};out.read(actual.data(),actual.size());
+    expect(out && actual==voxgleam::recording::pcm24::header(rate,2,frames*6),"exact geometry and PCM24 WAV header");
+    const auto compare=[&](const ContinuousTake& original,unsigned offset,unsigned count){
+        std::ifstream src(original.path/"wet.wav",std::ios::binary);src.seekg(44+offset*6);
+        std::array<char,6144*6> reference,render;
+        while(count) {
+            const auto n=std::min(count,6144u);
+            src.read(reference.data(),6*n);out.read(render.data(),6*n);
+            expect(src && out && std::equal(reference.begin(),reference.begin()+6*n,render.begin()),
+                   "every output sample matches independently read trimmed Wet");
+            count-=n;
+        }
+    };
+    compare(b,fromB,nB);compare(a,fromA,nA);
+    expect(out.peek()==std::char_traits<char>::eof() && out.eof() && !out.bad() && fs::file_size(destination)==44+6ull*frames,
+           "exact stereo extent, including partial final chunk; no trailing data");
+    verifyAndInstall(a,3,Host::Install::duplicate);verifyAndInstall(b,4,Host::Install::duplicate);
+    rusage usage{};expect(::getrusage(RUSAGE_SELF,&usage)==0,"read process maximum RSS");
+#if defined(__APPLE__)
+    const auto peakKiB=usage.ru_maxrss/1024;
+#else
+    const auto peakKiB=usage.ru_maxrss;
+#endif
+    std::cout<<"PASS continuous registered Wet: frames="<<frames<<" pcm_bytes="<<frames*6
+             <<" save_seconds="<<elapsed<<" process_peak_rss_KiB="<<peakKiB<<" scans=0 opens=0\n";
+    return 0;
+}
 #endif
 
 }
 int main(int argc,char** argv) {
+#if defined(VG_TEST_MOUNTED_TIMELINE_PREVIEW) && defined(VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW) && VOXGLEAM_ENABLE_MAC_TIMELINE_AUDITION_PREVIEW
+    if(argc==3 && std::string_view(argv[1])=="--continuous" && fs::is_directory(argv[2]) && fs::is_empty(argv[2]))
+        return continuous(fs::canonical(argv[2]));
+#endif
     if(argc!=2 || !fs::is_empty(argv[1]))return 2;
     const auto root=fs::canonical(argv[1]);
     const auto parent=dir(AT_FDCWD,root.c_str());
