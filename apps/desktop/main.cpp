@@ -2153,10 +2153,10 @@ void Workbench::update() {
         }
         if (revealed) info += "\n\n" + revealedText;
         else if (ready) {
-#if JUCE_WINDOWS || VG_MAC_ANALYSIS
-            info += "\n\n" + tr("先听 A–D，再选偏好或无偏好。");
-#else
             const auto last = String::charToString(static_cast<juce_wchar>('A' + clipsReady->count - 1));
+#if JUCE_WINDOWS || VG_MAC_ANALYSIS
+            info += tr("\n\n先听 A–") + last + tr("，再选偏好或无偏好。");
+#else
             info += tr("\n\n外部试听：A.wav 至 ") + last + tr(".wav");
 #endif
         }
@@ -2365,7 +2365,10 @@ void Workbench::startRun() {
             } else if (result->code == api::Status::unsuitable) {
                 safe->session = result->folder;
                 safe->diagnostics = result->report;
-                safe->statusText(tr("没有可用自动预设。请看诊断或重录。"));
+                if (result->report.getProperty("quality", {}).toString() == "usable")
+                    safe->statusText(tr("此选区没有不同的候选。可保留原声，或换一段比较。"));
+                else
+                    safe->statusText(tr("此选区未生成盲听，请查看录音诊断。"));
             } else safe->statusText(result->msg.isEmpty() ? tr("无法生成盲听。") : result->msg);
             safe->update();
 #if VOXGLEAM_DESKTOP_SMOKE
