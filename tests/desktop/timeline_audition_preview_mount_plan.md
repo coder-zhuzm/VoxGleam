@@ -87,3 +87,28 @@ app.voxgleam.timeline-audition-preview. Opt-in requires
 without other desktop/audio profiles. Native validation here is a compile/link
 and plist check only. Physical endpoint enumeration, audible playback, device
 changes and actual halt/drain remain a later explicit human acceptance step.
+
+
+## Mounted JUCE Save Wet controls (no devices, no native Save dialog)
+
+Build the standalone control fixture, not the product application:
+
+    cmake -S tests/desktop/timeline_wet_export_mount -B /tmp/vg-wet-ui \
+      -DVOXGLEAM_JUCE_SOURCE_DIR=/your/pinned/JUCE -DCMAKE_BUILD_TYPE=Debug
+    cmake --build /tmp/vg-wet-ui --target VGTimelineWetMountFixture
+
+Run its executable with an existing empty canonical local 0700 directory.
+On Linux use a display or Xvfb; on macOS use an AppKit GUI session and the
+executable inside the generated fixture app bundle. A restricted runner
+without a display can pass `--headless /your/private/fixture-dir` to mount
+the same components with an in-memory JUCE peer, without a native window.
+This fixture uses the
+production Workbench controls and the same Visit, staging and publish code.
+Its build-only chooser hook cannot exist in the production application.
+It checks accessible button presses (or JUCE button actions when headless) and bounds at default/compact sizes,
+duplicate chooser replies, exact PCM bytes without audio output, collision
+and cancellation labels, disabled Save during synthetic playback, late
+chooser replies after hide/Back and an already-saved file whose parent was
+moved before display-path confirmation. It does not start CoreAudio, invoke
+Finder or access the user's files, and synthetic media here do not benchmark
+long real takes.

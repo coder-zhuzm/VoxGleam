@@ -160,7 +160,7 @@ public:
             const app::suggestion_file::detail::NoMaterialize noHydration;
             if(!noHydration.ready)return rejected(S::invalidDestination);
 #endif
-            if(!picked.current())return rejected(S::invalidDestination);
+            if(!picked.current())return rejected(stop.stop_requested()?S::cancelled:S::invalidDestination);
             const audition::w::ExportChoice choice{window,picked.metadata()};
             Transaction transaction(picked,std::move(gate));
             const audition::NativeNow source=[&]{return owner->nativeSourcesLocked();};

@@ -366,6 +366,14 @@ int main(int argc,char** argv) {
     expect(!visit->beginExport(shortProject,{99,113}),"can't export outside the actual editor");
     const auto press=visit->beginExport(shortProject,{102,113});
     expect(press.has_value(),"visible editor permits actual separate Save Wet action");
+    std::stop_source withdrawn;
+    const auto withdrawnChoice=exports::Picked::pin(99,root/"withdrawn.wav",true,withdrawn.get_token());
+    expect(bool(withdrawnChoice),"one local chooser lease before cancellation");
+    withdrawn.request_stop();
+    exports::Transaction withdrawnTransaction(*withdrawnChoice,[](const exports::Commit& commit){return commit();});
+    expect(withdrawnTransaction.begin()==exports::S::cancelled &&
+           withdrawnTransaction.publish(withdrawn.get_token())==exports::S::cancelled &&
+           !fs::exists(root/"withdrawn.wav"),"revoked exact chooser is cancellation, not invalid folder");
     const auto target=pickExport(*press,root/"edited wet.wav");
     expect(target && !exports::Picked::pin(press->window.selection,root/"missing-leaf.wav",false,press->stop),
            "pin only an explicitly completed new exact chooser");

@@ -36,7 +36,8 @@ public:
     } catch(...) {return {};}
 
     [[nodiscard]] const w::whole::Destination& metadata() const noexcept {return choice_;}
-    [[nodiscard]] bool forTicket(std::stop_token ticket) const noexcept {return stop_==ticket && !stop_.stop_requested();}
+    [[nodiscard]] bool stopped() const noexcept {return stop_.stop_requested();}
+    [[nodiscard]] bool forTicket(std::stop_token ticket) const noexcept {return stop_==ticket && !stopped();}
     [[nodiscard]] std::optional<int> current() const noexcept try {
         if(stop_.stop_requested())return {};
 #if defined(__APPLE__)
@@ -60,7 +61,7 @@ public:
         leaf_(picked.metadata().path.filename().native()){}
     [[nodiscard]] S begin() {
         const auto directory=picked_.current();
-        if(!directory || !gate_)return S::invalidDestination;
+        if(!directory || !gate_)return picked_.stopped()?S::cancelled:S::invalidDestination;
         directory_=*directory;
         struct stat target{};
         if(::fstatat(directory_,leaf_.c_str(),&target,AT_SYMLINK_NOFOLLOW)==0)return S::alreadyExists;
@@ -79,7 +80,8 @@ public:
         return out_ && host::n::nc::detail::sync(out_->get()) && checked();
     }
     [[nodiscard]] S publish(std::stop_token stop) {
-        if(picked_.current()!=directory_)return S::invalidDestination;
+        if(stop.stop_requested())return S::cancelled;
+        if(picked_.current()!=directory_)return stop.stop_requested()?S::cancelled:S::invalidDestination;
         if(!checked())return S::failed;
         bool invoked=false;
         S actual=S::stale;
@@ -90,7 +92,7 @@ public:
             if(stop.stop_requested())return actual=S::cancelled;
             // Revalidate again under the host's commit gate. An ordinary
             // rename/replacement of the shown folder must not report success.
-            if(picked_.current()!=directory_)return actual=S::invalidDestination;
+            if(picked_.current()!=directory_)return actual=stop.stop_requested()?S::cancelled:S::invalidDestination;
             if(!checked())return actual=S::failed;
 #if defined(__APPLE__)
             const auto rc=::renameatx_np(stage_->fd(),fd::Pending::wav,directory_,leaf_.c_str(),RENAME_EXCL);
