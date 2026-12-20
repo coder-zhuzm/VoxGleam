@@ -1,0 +1,45 @@
+name: Final A-D audition focus window
+'on':
+  push:
+    branches: ['verify/abcd-final-focus-20261220']
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = 'cdc72e1fc72f0ef386ff37accf60143b0ff517a5'
+          test "$(git rev-parse 'HEAD^1^{tree}')" = '1dd30a33a3feb0cbcd13696bb24ec9d3acacb592'
+          test "$(git diff --name-only HEAD^1 HEAD)" = '.github/workflows/abcd-final-focus-proof.yml'
+          test "$(uname -m)" = 'arm64'
+          xcrun clang++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I. tests/desktop/audition_focus_fixture.cpp -o "$RUNNER_TEMP/focus"
+          "$RUNNER_TEMP/focus"
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((git rev-parse 'HEAD^1') -cne 'cdc72e1fc72f0ef386ff37accf60143b0ff517a5' -or (git rev-parse 'HEAD^1^{tree}') -cne '1dd30a33a3feb0cbcd13696bb24ec9d3acacb592' -or (git diff --name-only 'HEAD^1' HEAD) -cne '.github/workflows/abcd-final-focus-proof.yml') { throw 'Wrong source tree' }
+          "cmake_minimum_required(VERSION 3.24)`nproject(focus LANGUAGES CXX)`nadd_executable(focus $env:GITHUB_WORKSPACE/tests/desktop/audition_focus_fixture.cpp)`ntarget_compile_features(focus PRIVATE cxx_std_20)`ntarget_include_directories(focus PRIVATE $env:GITHUB_WORKSPACE)" | Set-Content -Encoding Ascii CMakeLists.focus.txt
+          New-Item -ItemType Directory .vg-proof
+          Move-Item CMakeLists.focus.txt .vg-proof/CMakeLists.txt
+          cmake -S .vg-proof -B .vg-proof/build -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
+          cmake --build .vg-proof/build --config Release
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          & .vg-proof/build/Release/focus.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture failed' }
