@@ -32,6 +32,6 @@ bash ops-review/mac-timeline-audition-local-build/build.sh --build-only "$HOME"
 
 如果 VoxGleam 和 Studio One 使用同一个时间原点，记下导出起始帧与工程采样率，把导入后的事件起点放在 `起始帧 ÷ 采样率` 秒处；不要把非零起点选区默认放到歌曲开头。用相同采样率并关闭时间拉伸做位置核对。
 
-可用六秒 48 kHz 样例核对：导出 `48000` 至 `240000` 帧（不含结束帧），应得到 192000 帧（4 秒），每秒依次是左声道、静音、右声道、双声道。放到相同时间原点后的 **1.000 秒**，应与完整样例的对应位置重合。已验证 WAV 的选区相对位置，尚未在 Studio One 6 实测导入。
+可用六秒 48 kHz 样例核对：导出 `48000` 至 `240000` 帧（不含结束帧），应得到 192000 帧（4 秒），每秒依次是左声道、静音、右声道、双声道。在 48 kHz 的 Studio One Song 中，右键导入的音频事件 → **Spot** → **Timebase: Samples**，把 **Start** 设为 **48000**。若使用秒作时间基准，在同一时间原点填 **1.000 秒**。对照完整样例确认位置。[PreSonus 的 Studio One 6 Spot 演示](https://www.youtube.com/watch?v=-LgFbgNNgQM)。已验证 WAV 的选区相对位置，尚未在 Studio One 6 实测导入。
 
 如需试听，再选择明确的输出设备及不超过 180 秒的范围，确认并准备后按「播放」。[试听应用的设备范围与操作边界](../../tests/desktop/timeline_audition_preview_mount_plan.md)
