@@ -1,4 +1,4 @@
-# VoxGleam · 声择：开发手册
+# VoxGleam · 声熠：开发手册
 
 原生桌面构建见 [工作台指南](desktop.zh-CN.md)。以下是离线工具、旧版独立试听页、可选 VST3 的维护资料，不是 Windows 成品安装说明。
 

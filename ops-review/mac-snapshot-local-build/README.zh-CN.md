@@ -1,4 +1,4 @@
-# 声择 Mac 合体试装：本机构建与验收
+# 声熠 Mac 合体试装：本机构建与验收
 
 适用 **macOS 27 / Apple Silicon**。在同一个本地测试应用里检查匿名 A–D 试听、单轨干声录制和保存后的选段诊断。不是实时耳返、直播或公开安装包。之前的 ZIP 不会更新；如果手上正开着旧测试版，先退出它，再手动打开这次构建目录里的应用。
 
@@ -8,7 +8,7 @@
 
 ## 构建
 
-需要原生 arm64 终端、已选择的 Xcode 或 Apple 命令行工具及 macOS SDK 27 或以上、CMake 3.24+、Ninja 和 Python 3.10+。已安装的不需要重装。脚本只取得 [声择固定源码](https://github.com/coder-zhuzm/VoxGleam/commit/bf740c7ea6835019966c77639347c06a87bf9c74)、固定 JUCE 8.0.8 和 libebur128 1.2.6 源码，在用户目录新建独立构建目录。不会下载预编译应用、安装依赖、覆盖既有应用或启动麦克风。
+需要原生 arm64 终端、已选择的 Xcode 或 Apple 命令行工具及 macOS SDK 27 或以上、CMake 3.24+、Ninja 和 Python 3.10+。已安装的不需要重装。脚本只取得 [声熠固定源码](https://github.com/coder-zhuzm/VoxGleam/commit/bf740c7ea6835019966c77639347c06a87bf9c74)、固定 JUCE 8.0.8 和 libebur128 1.2.6 源码，在用户目录新建独立构建目录。不会下载预编译应用、安装依赖、覆盖既有应用或启动麦克风。
 
 ```bash
 (
